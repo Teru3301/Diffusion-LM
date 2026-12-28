@@ -1,0 +1,21 @@
+# Diffusion-LM — зависимости окружения
+# Python 3.12 (рекомендуется), CUDA 12.x
+# Установка: bash scripts/setup_env.sh
+
+# --- ядро ---
+# torch ставится отдельно с CUDA-индексом (см. setup_env.sh)
+numpy>=1.26,<3
+einops>=0.8
+tqdm>=4.66
+
+# --- токенизация и данные ---
+tokenizers>=0.21
+datasets>=3.0
+sentencepiece>=0.2
+
+# --- обучение / логирование ---
+tensorboard>=2.18
+pyyaml>=6.0
+
+# --- тесты ---
+pytest>=8.0

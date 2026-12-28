@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Данные и артефакты обучения
+data/
+checkpoints/
+runs/
+wandb/
+*.pt
+*.ckpt
+*.safetensors
+
+# Прочее
+.DS_Store
+.idea/
+.vscode/
