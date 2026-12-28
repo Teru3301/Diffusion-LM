@@ -9,7 +9,8 @@ einops>=0.8
 tqdm>=4.66
 
 # --- токенизация и данные ---
-tokenizers>=0.21
+# tokenizers 1.0 убрал API обучения (trainers) — фиксируем 0.x
+tokenizers>=0.21,<1.0
 datasets>=3.0
 sentencepiece>=0.2
 

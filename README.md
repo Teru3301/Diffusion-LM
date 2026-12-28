@@ -31,4 +31,5 @@ python scripts/check_env.py    # проверка CUDA / bf16
 
 ## Статус
 
-🚧 Этап 0: настройка окружения.
+🚧 Этап 1: multiscale RVQ-токенизатор (энкодер+декодер) — код готов, см. [docs/STAGE1.md](docs/STAGE1.md).
+Ветка разработки: `dev/stage1-tokenizer`.
