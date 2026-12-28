@@ -66,6 +66,7 @@ bfloat16: OK
 
 | Симптом | Причина / решение |
 |---|---|
+| `Failed to initialize NVML: Driver/library version mismatch` | драйвер обновился, а в ядре загружен старый модуль: `sudo pacman -Syu` и **перезагрузка** |
 | `CUDA доступна: False` | драйвер не загружен (`nvidia-smi`), либо torch поставился CPU-версией — переустановите с CUDA-индексом |
 | `nvidia-smi` не найден | `sudo pacman -S nvidia nvidia-utils`, перезагрузка |
 | OOM при обучении | уменьшаем batch size / включаем gradient checkpointing — сообщите мне, подстрою конфиг |

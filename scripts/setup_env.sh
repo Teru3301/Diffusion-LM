@@ -9,7 +9,12 @@ PY_BIN="${PY_BIN:-python3.12}"
 
 echo "==> [1/5] Проверка драйвера NVIDIA"
 if command -v nvidia-smi >/dev/null 2>&1; then
-    nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
+    if ! nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader; then
+        echo "ВНИМАНИЕ: nvidia-smi завершился с ошибкой."
+        echo "Если это 'Driver/library version mismatch' (частое на Arch после обновления):"
+        echo "  sudo pacman -Syu && reboot  — после перезагрузки модуль ядра совпадёт с библиотеками."
+        echo "Установка продолжается; CUDA-проверка в конце покажет False до перезагрузки."
+    fi
 else
     echo "ВНИМАНИЕ: nvidia-smi не найден. Установите драйвер: sudo pacman -S nvidia nvidia-utils"
     echo "Продолжаю установку (torch можно использовать и на CPU)."
