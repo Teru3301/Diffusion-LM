@@ -769,3 +769,99 @@ python scripts/evaluate_encoder.py \\
 ```
 
 Критерии продолжения: attention weights должны перестать быть практически одинаковыми по позициям; `delta` должна содержать заметную позиционную вариативность; validation CE и реконструкции должны улучшаться относительно исходного checkpoint. До проверки этих критериев не увеличивать длительность обучения и не переходить к NCM Decoder, diffusion decoder, merge или cyclic части.
+
+## 12. Отдельный NCM multiscale residual VQ-VAE tokenizer для русского текста (2026-12-30)
+
+### Цель и граница реализации
+
+По отдельному запросу пользователя создана новая кодовая ветка dev/ncm-russian-tokenizer от dev/encoder-query-attention-fix (base SHA 28749dd50e81c926e6aabb3670f8af3676102568). Цель — реализовать и экспериментально проверить **первую стадию оригинального NCM: multiscale residual VQ-VAE tokenizer**, адаптированную для русского текста.
+
+Это отдельный tokenizer и не продолжение/замена ResidualNCMEncoder из предыдущих экспериментов. Он не реализует NCM next-concept generator, не реализует CDLM NCM Decoder → H → Diffusion Decoder, merge или cyclic part. Текстовый decoder внутри VQ-VAE — вспомогательная часть именно tokenizer-а, обучаемая восстанавливать исходные BPE token IDs из дискретных residual codes.
+
+Архитектурный первоисточник: Kumbong et al., *Next-Concept Modeling: Fast, Parallel Coarse-to-Fine Text Generation* (2026), https://arxiv.org/abs/2610.14162; официальная реализация: https://github.com/HazyResearch/ncm. Реализуется основной алгоритм оригинального multiscale residual VQ-VAE, а не весь NCM generation stack.
+
+### Реализованные компоненты
+
+- cdlm/ncm_tokenizer/config.py — конфигурация модели и проверка coarse-to-fine расписания уровней.
+- cdlm/ncm_tokenizer/quantizer.py — независимый EMA codebook на каждом уровне, residual vector quantization, area downsampling остатка, linear upsampling вкладов, level-specific residual Phi, накопление cumulative representation и вычитание каждого вклада из остатка.
+- cdlm/ncm_tokenizer/model.py — token/position embedding encoder, pre-quant GroupNorm, Transformer decoder для восстановления исходных token logits, методы encode, decode и decode_multiscales.
+- scripts/prepare_ncm_data.py — обучение byte-level BPE на русском Wikimedia Wikipedia и подготовка фиксированных token chunks.
+- scripts/train_ncm_tokenizer.py — AdamW, warmup/cosine schedule, gradient accumulation, clipping, BF16 autocast при наличии CUDA/BF16, checkpoints/resume, per-level validation CE/token accuracy, codebook utilization/perplexity.
+- scripts/evaluate_ncm_tokenizer.py — печать исходных validation-текстов и реконструкций каждого coarse-to-fine префикса.
+- tests/test_ncm_tokenizer.py — проверки конфигурации, форм тензоров и packed codes, encode/decode consistency, prefix snapshots, backward/gradients, fine-level dropout, EMA, dead-code restart, padding masks и русского BPE round-trip.
+- .github/workflows/ncm-tokenizer-checks.yml — CPU CI для compileall и pytest на Python 3.12.
+
+### Текущая стартовая конфигурация
+
+Значения являются экспериментальной конфигурацией для первого обучения на GPU с 8 GB VRAM, не утверждёнными универсальными параметрами NCM:
+
+- byte-level BPE vocab: 16 000;
+- context length: 256 BPE tokens;
+- latent embed dimension: 256;
+- 12 residual levels: (1, 16, 32, 48, 64, 80, 104, 128, 152, 184, 216, 256);
+- 512 codewords в каждом level-specific codebook;
+- pre-quant GroupNorm: 8 groups;
+- один Transformer decoder block;
+- EMA decay: 0.99; commitment cost: 0.25; residual Phi ratio: 0.5;
+- fine-level dropout probability: 0.5, minimum retained prefix: 1 level;
+- training defaults: batch size 2, gradient accumulation 4, 3 epochs, cap 2 000 optimizer steps, LR 3e-4.
+
+Расписание уровней основано на 12-level TinyStories schedule официального NCM, масштабированном с context 128 до 256. Меньший codebook и embed dimension выбраны как стартовая адаптация под доступную VRAM; это не точная копия опубликованного checkpoint/config и должно проверяться экспериментально.
+
+Паддинг последних чанков учитывается отдельно: padded positions исключаются из EMA статистик и feature commitment objective; вклад уровня маскируется после upsampling, чтобы он не протекал в padded позиции следующих residual уровней.
+
+### Данные
+
+Используется уже принятый в проекте источник wikimedia/wikipedia, конфигурация 20231101.ru, pinned dataset revision 90f4255398cf28a623e5843079bd99bce484e8ba. BPE обучается на русском тексте; разбиение train/validation выполняется по статье до нарезки на чанки. Данные и tokenizer сохраняются локально в data/ncm-wikipedia-ru/ и не коммитятся.
+
+### Команды первого запуска
+
+В каждом новом терминале перед командами Python активировать .venv:
+
+~~~bash
+git fetch origin
+git switch dev/ncm-russian-tokenizer
+git pull --ff-only origin dev/ncm-russian-tokenizer
+source .venv/bin/activate
+python -m pytest -q
+python scripts/prepare_ncm_data.py \
+  --max-articles 20000 \
+  --tokenizer-articles 20000 \
+  --vocab-size 16000 \
+  --sequence-length 256
+~~~
+
+В новом терминале снова активировать окружение и обучить:
+
+~~~bash
+source .venv/bin/activate
+python scripts/train_ncm_tokenizer.py \
+  --device auto \
+  --batch-size 2 \
+  --grad-accum-steps 4 \
+  --epochs 3 \
+  --max-steps 2000
+~~~
+
+Затем (в новом терминале также активировать окружение) оценить реальные реконструкции:
+
+~~~bash
+source .venv/bin/activate
+python scripts/evaluate_ncm_tokenizer.py \
+  --checkpoint runs/ncm-russian-tokenizer/checkpoints/best.pt \
+  --data-dir data/ncm-wikipedia-ru \
+  --split validation \
+  --num-examples 8 \
+  --seed 42 \
+  --device auto
+~~~
+
+### Статус проверки на момент записи
+
+Кодовая ветка создана и содержит реализацию и тесты. Последний commit на момент записи: ed8e9573a0d7ce9a7ee0c9546168ff264a62998a (Make EMA dead-code restart test deterministic).
+
+**Тесты и обучение пока не подтверждены запуском.** В среде ассистента клонирование GitHub-репозитория завершилось ошибкой DNS (Could not resolve host: github.com), поэтому pytest, локальный smoke test и GPU training фактически не выполнялись. GitHub Actions workflow добавлен, но доступный статус runs для последних push-коммитов не вернул запусков; CI нельзя считать пройденным. Пользовательский GPU запуск и присланные логи остаются необходимыми.
+
+Первый критерий оценки — не только снижение итогового CE: проверять, что CE улучшается coarse-to-fine, промежуточные уровни действительно дают полезную частичную реконструкцию, codebook utilization/perplexity не схлопываются, русский текст восстанавливается читаемо, а результат сохраняется на независимом validation split. До анализа этих результатов не утверждать, что tokenizer работает или что целевая информационная ёмкость доказана.
+
+После получения пользовательских логов и реконструкций нужно диагностировать обнаруженную проблему и вносить контролируемые исправления в dev/ncm-russian-tokenizer, не переписывая реализацию наугад и не меняя main. Документация по-прежнему обновляется только в этой канонической ветке.
