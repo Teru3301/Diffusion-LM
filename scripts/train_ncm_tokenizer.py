@@ -85,7 +85,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--commitment-cost", type=float, default=0.25)
     parser.add_argument("--ema-decay", type=float, default=0.99)
-    parser.add_argument("--restart-threshold", type=float, default=0.05)
+    parser.add_argument("--restart-threshold", type=float, default=0.0)
     parser.add_argument("--fine-drop-prob", type=float, default=0.5)
     parser.add_argument("--fine-drop-min-keep", type=int, default=1)
     parser.add_argument("--resume", type=Path, default=None)
