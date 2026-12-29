@@ -92,6 +92,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dropout", type=float, default=0.1)
     parser.add_argument("--latent-counts", type=parse_latent_counts, default=(4, 12, 32, 80))
     parser.add_argument("--resume", type=Path, default=None)
+    parser.add_argument(
+        "--init-from",
+        type=Path,
+        default=None,
+        help="Warm-start model weights from a checkpoint without restoring optimizer/scheduler state.",
+    )
     args = parser.parse_args()
 
     positive = {
@@ -112,6 +118,8 @@ def parse_args() -> argparse.Namespace:
     for name, value in positive.items():
         if value <= 0:
             parser.error(f"--{name} must be positive")
+    if args.resume is not None and args.init_from is not None:
+        parser.error("--resume and --init-from are mutually exclusive")
     if args.max_steps < 0:
         parser.error("--max-steps must be non-negative")
     if args.num_workers < 0:
@@ -288,6 +296,35 @@ def main() -> int:
         pad_token_id=pad_token_id,
     )
     model = ResidualNCMEncoder(config).to(device)
+    if args.init_from is not None:
+        if not args.init_from.is_file():
+            raise SystemExit(f"Initialization checkpoint not found: {args.init_from}")
+        initialization_checkpoint = torch.load(
+            args.init_from, map_location=device, weights_only=False
+        )
+        if initialization_checkpoint.get("config") != asdict(config):
+            raise SystemExit(
+                "Initialization checkpoint model configuration does not match "
+                "the current CLI/data configuration."
+            )
+        missing_keys, unexpected_keys = model.load_state_dict(
+            initialization_checkpoint["model"], strict=False
+        )
+        allowed_missing = {
+            name
+            for name in model.state_dict()
+            if ".read_query_norm." in name or ".write_query_norm." in name
+        }
+        if unexpected_keys or not set(missing_keys).issubset(allowed_missing):
+            raise SystemExit(
+                "Initialization checkpoint is incompatible. "
+                f"Missing keys: {missing_keys}; unexpected keys: {unexpected_keys}"
+            )
+        print(
+            f"Warm-started model weights from {args.init_from}; "
+            f"new query-normalization parameters use their default initialization."
+        )
+
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=args.learning_rate,
