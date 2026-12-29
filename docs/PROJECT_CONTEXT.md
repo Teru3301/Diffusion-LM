@@ -699,3 +699,71 @@ python scripts/train_encoder.py \
 Диагностика пользователя: Python `3.14.10`, `tokenizers 1.0.1`, `pip check` не обнаружил конфликтов. Повторный запуск тестов после commit `decebe16f25bb9b0f7fc5bacc36cd6e911db6061` всё ещё завершился с одним падением и девятью успешными тестами; причина установлена как несовместимая major-версия библиотеки, а не повреждённое окружение.
 
 Для применения ограничения в существующем окружении выполнить `python -m pip install --upgrade "tokenizers>=0.23.1,<1.0"`, затем проверить фактическую версию, наличие `BpeTrainer` и тесты. До получения нового пользовательского вывода совместимость и подготовка корпуса не считаются подтверждёнными.
+
+
+## 11.6 Диагностика схлопывания residual encoder и исправление query attention (2026-12-29)
+
+### Наблюдения на исходном checkpoint
+
+Пользовательские измерения для исходной реализации в `dev/encoder-training` (checkpoint после 2 000 optimizer steps, validation CE около 9.07) показали:
+
+- Латентные коды зависят от входных примеров: отношение межпримерного RMS-различия к общему RMS составляло примерно 0.91–1.23. Поэтому энкодер не игнорировал вход полностью.
+- Позиционная вариативность исходных признаков была около 0.880, но у `delta` составляла только 0.006–0.010. Внутри одного примера вклады почти не различались по позиции.
+- Для write cross-attention позиционная вариативность attention weights была 0.00064–0.00490, а attention output — примерно 0.000001–0.000093. Несмотря на различающиеся позиционные `write_queries` (вариативность около 0.98), веса внимания были почти одинаковыми для всех позиций.
+- Вклады не уменьшали остаток: cosine между `delta` и текущим остатком на уровнях 1–4 был 0.093, -0.812, -0.947, -0.974; RMS остатка после/до уровня — 1.72, 1.80, 1.52, 1.10.
+- Накопленное представление не приближалось к исходным признакам. Это согласуется с тем, что диагностическая цель учила восстанавливать токены из cumulative, но не обеспечивала остаточную аппроксимацию. Отрицательный cosine сам по себе не доказывает ошибку знака residual-обновления.
+
+Наиболее сильная локальная проблема — почти равномерный cross-attention при чтении остатка/записи латентов. Обучаемые `latent_queries` и `write_queries` инициализировались с `std=0.02` и подавались в Q-проекции без отдельной нормализации, тогда как контекстные key/value имели масштаб порядка единицы. Слабый масштаб query — рабочая гипотеза причины почти равномерных attention scores; она ещё должна быть проверена новым экспериментом.
+
+### Экспериментальное исправление
+
+Создана отдельная кодовая ветка `dev/encoder-query-attention-fix` от `dev/encoder-training`, HEAD на момент записи: `a7a4d7cf75e7af7ed84b8d9653ded397a0434ac2`.
+
+Изменения:
+- В `ResidualLatentLevel` добавлены `read_query_norm` и `write_query_norm` (LayerNorm).
+- Нормализация применяется к обучаемым query-векторам только на входе соответствующих MultiheadAttention Q-проекций. Сырые `queries` по-прежнему участвуют в residual connection; формула `residual -= delta`, фиксированный бюджет S и диагностическая функция потерь не менялись.
+- Добавлен тест, проверяющий единичный feature-wise std нормализованных learned queries.
+- В `scripts/train_encoder.py` добавлен `--init-from`: он загружает модельные веса из старого checkpoint, допускает отсутствие только новых параметров query LayerNorm и начинает с новым optimizer/scheduler. `--init-from` несовместим с `--resume`. Старый checkpoint нельзя передавать через обычный `--resume`, поскольку его state_dict не содержит новых параметров.
+
+Коммиты ветки:
+- `48cb30986327cb2f610a9523efbfd8a77b61faa8` — нормализация queries перед cross-attention.
+- `99596ac405db8a842f005610b73cc767ce61038e` — тест нормализации learned queries.
+- `a7a4d7cf75e7af7ed84b8d9653ded397a0434ac2` — warm-start через `--init-from`.
+
+Это диагностическое исправление, а не утверждение, что архитектура уже исправлена. Тесты после изменения, warm-start и GPU обучение пока не запускались ассистентом; пользовательская проверка обязательна.
+
+### Первый контролируемый warm-start
+
+Не перезаписывать старые checkpoints. После переключения на новую ветку и активации окружения:
+
+```bash
+git fetch origin
+git switch dev/encoder-query-attention-fix
+git pull --ff-only origin dev/encoder-query-attention-fix
+source .venv/bin/activate
+python -m pytest -q
+python scripts/train_encoder.py \\
+  --init-from runs/encoder-wikipedia-ru/checkpoints/best.pt \\
+  --run-dir runs/encoder-wikipedia-ru-queryfix-pilot \\
+  --device auto \\
+  --batch-size 2 \\
+  --grad-accum-steps 4 \\
+  --epochs 3 \\
+  --max-steps 1000 \\
+  --learning-rate 1e-4
+```
+
+Это короткий pilot для проверки динамики attention и per-prefix reconstruction, а не финальное обучение. После него проверить validation-реконструкции:
+
+```bash
+source .venv/bin/activate
+python scripts/evaluate_encoder.py \\
+  --checkpoint runs/encoder-wikipedia-ru-queryfix-pilot/checkpoints/best.pt \\
+  --data-dir data/encoder-wikipedia-ru \\
+  --split validation \\
+  --num-examples 8 \\
+  --seed 42 \\
+  --device auto
+```
+
+Критерии продолжения: attention weights должны перестать быть практически одинаковыми по позициям; `delta` должна содержать заметную позиционную вариативность; validation CE и реконструкции должны улучшаться относительно исходного checkpoint. До проверки этих критериев не увеличивать длительность обучения и не переходить к NCM Decoder, diffusion decoder, merge или cyclic части.
