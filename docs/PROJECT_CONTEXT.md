@@ -917,3 +917,57 @@ K-means инициализация остаётся необязательной
 Так что k-means существенно повышает argmax token accuracy и исправляет codebook collapse, но текущая cross-entropy немного хуже и обе реконструкции остаются неудовлетворительными. CE и argmax accuracy могут расходиться из-за калибровки/уверенности распределения logits; не выбирать вариант только по одному показателю.
 
 Следующий шаг — controlled longer pilot с k-means init, новым run directory, периодической validation и визуальным контролем reconstructions. Не resume-ить smoke checkpoint: из-за остановки по max_steps после короткого запуска финальный checkpoint маркируется epoch=args.epochs; безопаснее сделать свежий run с k-means init. Предлагаемый pilot: 500 optimizer steps, batch size 2, grad accumulation 2, eval/save каждые 100 steps, validation 32 batch, k-means init на 256 batches. До этого не менять архитектуру или уровневые веса.
+
+
+### Зафиксированная контрольная точка: NCM Russian tokenizer / k-means smoke (2026-12-30)
+
+Пользователь попросил сохранить текущий результат как точку возврата перед следующим длительным экспериментом.
+
+**Архивная кодовая ветка:** `archive/ncm-russian-tokenizer-kmeans-smoke-2026-12-30`  
+**Зафиксированный commit:** `750db8e848094ea4d300a36578e3a95c41dec050`  
+**Исходная рабочая ветка:** `dev/ncm-russian-tokenizer`  
+Архивная ветка создана непосредственно от указанного SHA, не от будущих обновлений рабочей ветки. Рабочую ветку не откатывать и не переписывать.
+
+**Подтверждённая проверка кода:** `python -m pytest -q` → `28 passed in 1.18s` на машине пользователя; GitHub Actions run 52637769526 для commit 750db8e завершился `success`.
+
+**Замороженный локальный эксперимент:**
+- run directory: `runs/ncm-russian-tokenizer-smoke-kmeans/`;
+- latest checkpoint: `runs/ncm-russian-tokenizer-smoke-kmeans/checkpoints/latest.pt`;
+- best checkpoint: `runs/ncm-russian-tokenizer-smoke-kmeans/checkpoints/best.pt`;
+- metrics: `runs/ncm-russian-tokenizer-smoke-kmeans/metrics.jsonl`;
+- config: `runs/ncm-russian-tokenizer-smoke-kmeans/config.json`;
+- dataset/tokenizer: `data/ncm-wikipedia-ru/` (включая `train.bin`, `validation.bin`, `tokenizer.json`, `metadata.json`).
+
+Обучение: 20 optimizer steps, batch size 2, gradient accumulation 2 (effective batch 4), BF16 на CUDA, k-means++ initialization из 256 training batches, 10 итераций. Validation для итогового checkpoint: 16 batches / 6,726 tokens.
+
+Результат контрольной точки:
+- final validation CE = 9.23290;
+- final token accuracy = 0.10734;
+- codebook usage на L12 = 345/512 на validation и 436/512 при отдельной train-set диагностике;
+- codebook perplexity L12 = 121.39 (validation), 228.58 (train diagnostic);
+- визуальные реконструкции двух validation примеров всё ещё нечитаемы как целостный русский текст; это короткий smoke checkpoint, не готовый tokenizer.
+
+Сопоставимый random-init checkpoint для baseline находится в `runs/ncm-russian-tokenizer-smoke/`; на том же validation loader (16 batches / 6,726 tokens) он дал final CE 9.10325, token accuracy 0.03360 и использовал 2 кода из 512 на L12. K-means устранил коллапс codebook и повысил argmax accuracy, но не улучшил CE; результат зафиксирован как экспериментальная контрольная точка, не как победившая финальная модель.
+
+**Важно о файлах:** checkpoint и dataset являются локальными артефактами пользователя и не входят в GitHub ветку/commit. Для их сохранения следует создать локальный архив, например:
+```bash
+mkdir -p archives
+tar -czf archives/ncm-russian-tokenizer-kmeans-smoke-2026-12-30.tar.gz \
+  runs/ncm-russian-tokenizer-smoke-kmeans \
+  runs/ncm-russian-tokenizer-smoke \
+  data/ncm-wikipedia-ru
+sha256sum archives/ncm-russian-tokenizer-kmeans-smoke-2026-12-30.tar.gz \
+  > archives/ncm-russian-tokenizer-kmeans-smoke-2026-12-30.tar.gz.sha256
+```
+
+Чтобы вернуться к коду этой точки:
+```bash
+git fetch origin
+git switch --detach 750db8e848094ea4d300a36578e3a95c41dec050
+```
+или создать рабочую ветку от архива:
+```bash
+git switch -c experiment/ncm-return-to-kmeans-smoke \
+  archive/ncm-russian-tokenizer-kmeans-smoke-2026-12-30
+```
+Для продолжения разработки после проверки архива вернуться на `dev/ncm-russian-tokenizer`. Не перезаписывать две исходные папки smoke runs.
