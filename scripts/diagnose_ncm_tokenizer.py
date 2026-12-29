@@ -61,6 +61,10 @@ def main() -> int:
         for book in quantizer.codebooks
     ]
     input_sq_sum = [0.0 for _ in config.levels]
+    input_vector_sum = [
+        torch.zeros(config.embed_dim, device=device) for _ in config.levels
+    ]
+    input_vector_count = [0 for _ in config.levels]
     input_value_count = [0 for _ in config.levels]
     feature_sq_sum = 0.0
     feature_value_count = 0
@@ -98,6 +102,8 @@ def main() -> int:
                     input_sq_sum[level_index] += float(
                         valid_vectors.square().sum().item()
                     )
+                    input_vector_sum[level_index] += valid_vectors.sum(dim=0)
+                    input_vector_count[level_index] += valid_vectors.shape[0]
                     input_value_count[level_index] += valid_vectors.numel()
 
                 book = quantizer.codebooks[level_index]
@@ -151,17 +157,33 @@ def main() -> int:
         codebook_rms = float(
             book.embedding.float().square().mean().sqrt().item()
         )
-        vector_count = input_value_count[index - 1]
+        value_count = input_value_count[index - 1]
         input_rms = (
-            (input_sq_sum[index - 1] / vector_count) ** 0.5
-            if vector_count
+            (input_sq_sum[index - 1] / value_count) ** 0.5
+            if value_count
             else 0.0
         )
+        vector_count = input_vector_count[index - 1]
+        if vector_count:
+            mean_vector = input_vector_sum[index - 1] / vector_count
+            input_mean_rms = float(mean_vector.square().mean().sqrt().item())
+            centered_sq = max(
+                input_rms * input_rms - input_mean_rms * input_mean_rms, 0.0
+            )
+            input_centered_rms = centered_sq ** 0.5
+            mean_to_centered = input_mean_rms / max(input_centered_rms, 1e-12)
+        else:
+            input_mean_rms = 0.0
+            input_centered_rms = 0.0
+            mean_to_centered = 0.0
         print(
             f"L{index:02d} len={level:3d} "
             f"vectors={total:6d} used={used:4d}/{book.codebook_size} "
             f"ppl={perplexity:7.2f} max_share={max_share:6.3f} "
-            f"input_rms={input_rms:7.4f} codebook_rms={codebook_rms:7.4f} "
+            f"input_rms={input_rms:7.4f} mean_rms={input_mean_rms:7.4f} "
+            f"centered_rms={input_centered_rms:7.4f} "
+            f"mean/centered={mean_to_centered:6.2f} "
+            f"codebook_rms={codebook_rms:7.4f} "
             f"code_norm[p50,max]=[{embedding_norms.median().item():.3f},"
             f"{embedding_norms.max().item():.3f}]"
         )
