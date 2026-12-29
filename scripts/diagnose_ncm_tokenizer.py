@@ -66,6 +66,16 @@ def main() -> int:
     ]
     input_vector_count = [0 for _ in config.levels]
     input_value_count = [0 for _ in config.levels]
+    input_cross_sum = [
+        torch.zeros(config.embed_dim, config.embed_dim, device=device)
+        for _ in config.levels
+    ]
+    baseline_usage = [
+        torch.zeros(book.codebook_size, dtype=torch.long, device=device)
+        for book in quantizer.codebooks
+    ]
+    nearest_margin_sum = [0.0 for _ in config.levels]
+    nearest_sample_count = [0 for _ in config.levels]
     feature_sq_sum = 0.0
     feature_value_count = 0
     position_std_sum = 0.0
@@ -103,6 +113,7 @@ def main() -> int:
                         valid_vectors.square().sum().item()
                     )
                     input_vector_sum[level_index] += valid_vectors.sum(dim=0)
+                    input_cross_sum[level_index] += valid_vectors.t() @ valid_vectors
                     input_vector_count[level_index] += valid_vectors.shape[0]
                     input_value_count[level_index] += valid_vectors.numel()
 
@@ -116,6 +127,28 @@ def main() -> int:
                 usage[level_index] += torch.bincount(
                     valid_indices, minlength=book.codebook_size
                 )
+
+                # Compare the checkpoint codebook with an independent random
+                # standard-normal codebook on exactly the same latent vectors.
+                valid_flat = flat[level_valid.reshape(-1)]
+                baseline = torch.randn_like(book.embedding.float())
+                baseline_distances = (
+                    valid_flat.square().sum(dim=1, keepdim=True)
+                    + baseline.square().sum(dim=1).unsqueeze(0)
+                    - 2.0 * valid_flat @ baseline.t()
+                )
+                baseline_indices = baseline_distances.argmin(dim=-1)
+                baseline_usage[level_index] += torch.bincount(
+                    baseline_indices, minlength=book.codebook_size
+                )
+                if valid_flat.shape[0] and book.codebook_size >= 2:
+                    nearest_two = book._distances(valid_flat).topk(
+                        2, dim=-1, largest=False
+                    ).values
+                    nearest_margin_sum[level_index] += float(
+                        (nearest_two[:, 1] - nearest_two[:, 0]).sum().item()
+                    )
+                    nearest_sample_count[level_index] += valid_flat.shape[0]
 
                 quantized = F.embedding(indices, book.embedding)
                 quantized = quantized.masked_fill(
@@ -141,8 +174,8 @@ def main() -> int:
         )
 
     print("\nPer-level diagnostics:")
-    for index, (level, book, counts) in enumerate(
-        zip(config.levels, quantizer.codebooks, usage), 1
+    for index, (level, book, counts, baseline_counts) in enumerate(
+        zip(config.levels, quantizer.codebooks, usage, baseline_usage), 1
     ):
         used = int((counts > 0).sum().item())
         total = int(counts.sum().item())
@@ -172,18 +205,59 @@ def main() -> int:
             )
             input_centered_rms = centered_sq ** 0.5
             mean_to_centered = input_mean_rms / max(input_centered_rms, 1e-12)
+
+            covariance = (
+                input_cross_sum[index - 1] / vector_count
+                - torch.outer(mean_vector, mean_vector)
+            )
+            eigenvalues = torch.linalg.eigvalsh(covariance).clamp_min(0.0)
+            eigen_prob = eigenvalues / eigenvalues.sum().clamp_min(1e-12)
+            eigen_nonzero = eigen_prob > 0
+            input_effective_rank = torch.exp(
+                -(eigen_prob[eigen_nonzero] * eigen_prob[eigen_nonzero].log()).sum()
+            ).item()
+            input_top_eigen_share = eigen_prob.max().item()
         else:
             input_mean_rms = 0.0
             input_centered_rms = 0.0
             mean_to_centered = 0.0
+            input_effective_rank = 0.0
+            input_top_eigen_share = 0.0
+
+        embedding = book.embedding.float()
+        embedding_mean = embedding.mean(dim=0)
+        embedding_centered = embedding - embedding_mean
+        codebook_centered_rms = embedding_centered.square().mean().sqrt().item()
+        codebook_mean_rms = embedding_mean.square().mean().sqrt().item()
+        codebook_cov = embedding_centered.t() @ embedding_centered / book.codebook_size
+        codebook_eigenvalues = torch.linalg.eigvalsh(codebook_cov).clamp_min(0.0)
+        codebook_prob = codebook_eigenvalues / codebook_eigenvalues.sum().clamp_min(1e-12)
+        codebook_nonzero = codebook_prob > 0
+        codebook_effective_rank = torch.exp(
+            -(codebook_prob[codebook_nonzero] * codebook_prob[codebook_nonzero].log()).sum()
+        ).item()
+        baseline_used = int((baseline_counts > 0).sum().item())
+        baseline_prob = baseline_counts.float() / baseline_counts.sum().clamp_min(1)
+        baseline_nonzero = baseline_prob > 0
+        baseline_perplexity = torch.exp(
+            -(baseline_prob[baseline_nonzero] * baseline_prob[baseline_nonzero].log()).sum()
+        ).item() if bool(baseline_nonzero.any()) else 0.0
+        mean_margin = (
+            nearest_margin_sum[index - 1] / nearest_sample_count[index - 1]
+            if nearest_sample_count[index - 1]
+            else 0.0
+        )
         print(
             f"L{index:02d} len={level:3d} "
             f"vectors={total:6d} used={used:4d}/{book.codebook_size} "
             f"ppl={perplexity:7.2f} max_share={max_share:6.3f} "
-            f"input_rms={input_rms:7.4f} mean_rms={input_mean_rms:7.4f} "
-            f"centered_rms={input_centered_rms:7.4f} "
-            f"mean/centered={mean_to_centered:6.2f} "
-            f"codebook_rms={codebook_rms:7.4f} "
+            f"random_used={baseline_used:4d} random_ppl={baseline_perplexity:7.2f} "
+            f"input_rms={input_rms:7.4f} mean/centered={mean_to_centered:6.2f} "
+            f"input_rank={input_effective_rank:6.1f}/256 "
+            f"top_eig={input_top_eigen_share:5.3f} "
+            f"book_centered_rms={codebook_centered_rms:7.4f} "
+            f"book_rank={codebook_effective_rank:6.1f}/256 "
+            f"mean_margin={mean_margin:8.4f} "
             f"code_norm[p50,max]=[{embedding_norms.median().item():.3f},"
             f"{embedding_norms.max().item():.3f}]"
         )
