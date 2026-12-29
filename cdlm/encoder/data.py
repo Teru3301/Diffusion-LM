@@ -71,8 +71,15 @@ def train_bpe_tokenizer(
     return tokenizer
 
 
-def load_wikipedia_stream(revision: str = DATASET_REVISION):
-    """Open the pinned Russian Wikipedia split in streaming mode."""
+def load_wikipedia_stream(
+    revision: str = DATASET_REVISION,
+    *,
+    shuffle_seed: int = 42,
+    shuffle_buffer_size: int = 10_000,
+):
+    """Open and deterministically shuffle the pinned Russian Wikipedia stream."""
+    if shuffle_buffer_size <= 0:
+        raise ValueError("shuffle_buffer_size must be positive")
     try:
         from datasets import load_dataset
     except ImportError as exc:  # pragma: no cover - depends on optional env setup
@@ -80,13 +87,14 @@ def load_wikipedia_stream(revision: str = DATASET_REVISION):
             "The 'datasets' package is required. Install project requirements first."
         ) from exc
 
-    return load_dataset(
+    dataset = load_dataset(
         DATASET_NAME,
         DATASET_CONFIG,
         split="train",
         streaming=True,
         revision=revision,
     )
+    return dataset.shuffle(seed=shuffle_seed, buffer_size=shuffle_buffer_size)
 
 
 def iter_article_texts(records: Iterable[Mapping[str, object]], limit: int) -> Iterator[str]:
