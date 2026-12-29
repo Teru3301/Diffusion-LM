@@ -971,3 +971,32 @@ git switch -c experiment/ncm-return-to-kmeans-smoke \
   archive/ncm-russian-tokenizer-kmeans-smoke-2026-12-30
 ```
 Для продолжения разработки после проверки архива вернуться на `dev/ncm-russian-tokenizer`. Не перезаписывать две исходные папки smoke runs.
+
+
+### NCM K-means training continuation: 500-step pilot (2026-12-30)
+
+Пользователь запустил новый training run с k-means++ initialization:
+`runs/ncm-russian-tokenizer-kmeans-500/`, 500 optimizer steps, batch 2 × grad accumulation 2 (effective batch 4), 256 k-means calibration batches, 10 k-means iterations, BF16 CUDA. Охвачено около 2 000 training chunks из 68 767 (~2.9%); run всё ещё находится в пределах первой эпохи, поэтому `epoch=1` в логах ожидаемо.
+
+Validation (32 batches, 14,410 tokens) последовательно улучшалась:
+- step 100: CE 7.4828, token accuracy 17.49%;
+- step 200: CE 7.1250, token accuracy 20.44%;
+- step 300: CE 6.9407, token accuracy 23.35%;
+- step 400: CE 6.8600, token accuracy 24.48%;
+- step 500: CE 6.8511, token accuracy 24.61%.
+
+На step 500 L12 codebook использовал 400/512 кодов, perplexity 178.18. На большинстве средних/fine уровней сохранялось использование примерно 137–400 кодов. Самый грубый L01 использовал 11/512 и имеет низкую информативность; это единственный глобальный код на последовательность.
+
+Четыре validation реконструкции (step 500) лучше 20-step пилота: появились повторяющиеся частотные русские слова/фрагменты («в», «на», «года», «по») и punctuation/wordpiece-like структуры, однако целостный русский текст ещё не восстанавливается. Токенизатор пока не готов. Validation CE улучшается, но прогресс замедляется между 400 и 500; последний LR планово упал до 0 из-за cosine schedule с max_steps=500.
+
+Старый random-init и k-means 20-step checkpoints сохранены отдельно. Не перезаписывать `runs/ncm-russian-tokenizer-smoke-kmeans/` и `runs/ncm-russian-tokenizer-kmeans-500/`.
+
+#### Продолжение обучения
+
+В 500-step run checkpoint `best.pt` сохраняется внутри validation event со следующей позицией epoch/batch (около epoch index 0 / batch 1000), и его следует использовать для resume. До исправления training script финальная запись перезаписывала metadata позиции в `latest.pt`; поэтому для этого конкретного run использовать:
+`runs/ncm-russian-tokenizer-kmeans-500/checkpoints/best.pt`,
+а не `latest.pt`.
+
+В рабочей ветке добавлено исправление resume: `LambdaLR` не сериализует саму lambda-функцию, поэтому при resume с увеличенным `--max-steps` optimizer LR необходимо пересчитать по новому schedule и текущему global step. Также финальное сохранение теперь должно сохранять реальную позицию epoch/batch, а не безусловно писать `epoch=args.epochs`. Проверить это локально/CI перед продолжением.
+
+Рекомендуемое продолжение после прохождения тестов: resume от step-500 `best.pt`, без повторной k-means инициализации, с `--max-steps 5000`, `--epochs 3`, новым run directory, чтобы старый 500-step run остался неизменным. Не добавлять `--kmeans-init-batches` вместе с `--resume`.
