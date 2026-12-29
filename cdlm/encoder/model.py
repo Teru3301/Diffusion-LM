@@ -197,7 +197,7 @@ class ResidualNCMEncoder(nn.Module):
             raise ValueError("input_ids must have non-empty batch and sequence dimensions")
         if seq_len > self.config.max_seq_len:
             raise ValueError(f"sequence length {seq_len} exceeds max_seq_len={self.config.max_seq_len}")
-        # Out-of-range IDDs are reported by nn.Embedding. Avoid min/max checks
+        # Out-of-range IDs are reported by nn.Embedding. Avoid min/max checks
         # here because converting a CUDA tensor to a Python scalar would force
         # a device synchronization on every training step.
 
@@ -217,7 +217,7 @@ class ResidualNCMEncoder(nn.Module):
         if num_levels is None:
             num_levels = len(self.levels)
         if not 1 <= num_levels <= len(self.levels):
-            raise ValueError(&"num_levels must be in [1, {len(self.levels)}], got {num_levels}")
+            raise ValueError(f"num_levels must be in [1, {len(self.levels)}], got {num_levels}")
 
         positions = self.input_position_embedding[:, :seq_len]
         initial = self.token_embedding(input_ids) + positions
