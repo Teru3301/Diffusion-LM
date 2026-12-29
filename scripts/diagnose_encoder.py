@@ -102,18 +102,19 @@ def main():
             stats("final_residual", output.final_residual)
 
             residual = output.initial_features
-            cumulative = torch.zeros_like(residual)
 
             row_levels = []
             row_latents = []
 
-            for i, level in enumerate(output.levels):
-                delta = level.delta
-                latent = level.latent
-
+            for i, (delta, latent, cumulative) in enumerate(
+                zip(
+                    output.contributions,
+                    output.latents,
+                    output.cumulative_representations,
+                )
+            ):
                 residual_before = residual
                 residual_after = residual_before - delta
-                cumulative = cumulative + delta
 
                 cos = F.cosine_similarity(
                     residual_before.float().flatten(1),
