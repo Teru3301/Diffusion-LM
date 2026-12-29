@@ -20,6 +20,19 @@ def tiny_config() -> EncoderConfig:
     )
 
 
+def test_learned_attention_queries_are_normalized() -> None:
+    model = ResidualNCMEncoder(tiny_config())
+    for level in model.levels:
+        read_queries = level.read_query_norm(level.latent_queries)
+        write_queries = level.write_query_norm(level.write_queries)
+
+        read_std = read_queries.std(dim=-1, unbiased=False)
+        write_std = write_queries.std(dim=-1, unbiased=False)
+
+        torch.testing.assert_close(read_std, torch.ones_like(read_std), atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(write_std, torch.ones_like(write_std), atol=1e-5, rtol=1e-5)
+
+
 def test_fixed_budget_and_prefix_shapes() -> None:
     model = ResidualNCMEncoder(tiny_config())
     input_ids = torch.tensor([[2, 3, 4, 5, 0], [7, 8, 9, 0, 0]])
