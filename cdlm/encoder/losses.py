@@ -1,6 +1,7 @@
 """Diagnostic objectives for evaluating residual encoder prefixes."""
 
 from dataclasses import dataclass
+import math
 
 import torch
 from torch import Tensor
@@ -13,6 +14,9 @@ from .model import EncoderOutput
 class DiagnosticLoss:
     total: Tensor
     per_level: tuple[Tensor, ...]
+    cross_entropy: Tensor
+    feature_reconstruction: Tensor
+    feature_per_level: tuple[Tensor, ...]
 
 
 def diagnostic_reconstruction_loss(
@@ -20,19 +24,31 @@ def diagnostic_reconstruction_loss(
     target_ids: Tensor,
     attention_mask: Tensor | None = None,
     level_weights: tuple[float, ...] | None = None,
+    feature_loss_weight: float = 0.0,
 ) -> DiagnosticLoss:
-    """Compute token reconstruction CE independently for every returned prefix.
+    """Score each prefix with token CE and optional feature reconstruction.
 
-    The returned scalar is a weighted mean of per-prefix losses. By default,
-    every evaluated prefix contributes equally. This is a diagnostic training
-    objective for the encoder prototype, not the final diffusion objective.
+    Feature reconstruction measures how closely each cumulative prefix
+    reproduces the detached initial feature sequence. It is normalized by the
+    valid-token energy of that target, so its scale is comparable across
+    batches and feature magnitudes. Padding positions are excluded.
+
+    A zero feature_loss_weight preserves the original CE-only training
+    objective. This remains a diagnostic encoder objective, not the final
+    diffusion objective.
     """
     if target_ids.ndim != 2:
         raise ValueError("target_ids must have shape [batch, length]")
     if not output.diagnostic_logits:
         raise ValueError("encoder output contains no diagnostic prefixes")
+    if len(output.cumulative_representations) != len(output.diagnostic_logits):
+        raise ValueError("every diagnostic prefix must have a cumulative representation")
     if any(logits.shape[:2] != target_ids.shape for logits in output.diagnostic_logits):
         raise ValueError("target_ids shape must match every diagnostic logits prefix")
+    if output.initial_features.shape[:2] != target_ids.shape:
+        raise ValueError("initial feature shape must match target_ids batch and length")
+    if not math.isfinite(feature_loss_weight) or feature_loss_weight < 0:
+        raise ValueError("feature_loss_weight must be finite and non-negative")
 
     if attention_mask is None:
         valid = torch.ones_like(target_ids, dtype=torch.bool)
@@ -49,6 +65,7 @@ def diagnostic_reconstruction_loss(
             raise ValueError("level_weights must be non-negative with a positive sum")
         weights = list(level_weights)
 
+    weights_mask = valid.to(dtype=torch.float32)
     per_level = []
     for logits in output.diagnostic_logits:
         token_losses = F.cross_entropy(
@@ -56,11 +73,36 @@ def diagnostic_reconstruction_loss(
             target_ids.reshape(-1),
             reduction="none",
         ).view_as(target_ids)
-        weights_mask = valid.to(dtype=token_losses.dtype)
         per_level.append(
             (token_losses * weights_mask).sum() / weights_mask.sum().clamp_min(1.0)
         )
 
     normalizer = sum(weights)
-    total = sum(loss * weight for loss, weight in zip(per_level, weights)) / normalizer
-    return DiagnosticLoss(total=total, per_level=tuple(per_level))
+    cross_entropy = sum(
+        loss * weight for loss, weight in zip(per_level, weights)
+    ) / normalizer
+
+    target_features = output.initial_features.detach().float()
+    feature_mask = valid.unsqueeze(-1).to(dtype=target_features.dtype)
+    target_energy = (target_features.square() * feature_mask).sum().clamp_min(1e-8)
+    feature_per_level = []
+    for representation in output.cumulative_representations:
+        if representation.shape != output.initial_features.shape:
+            raise ValueError("cumulative representations must match initial feature shape")
+        squared_error = (representation.float() - target_features).square()
+        feature_per_level.append(
+            (squared_error * feature_mask).sum() / target_energy
+        )
+
+    feature_reconstruction = sum(
+        loss * weight for loss, weight in zip(feature_per_level, weights)
+    ) / normalizer
+    total = cross_entropy + feature_loss_weight * feature_reconstruction
+
+    return DiagnosticLoss(
+        total=total,
+        per_level=tuple(per_level),
+        cross_entropy=cross_entropy,
+        feature_reconstruction=feature_reconstruction,
+        feature_per_level=tuple(feature_per_level),
+    )
