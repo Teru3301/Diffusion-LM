@@ -355,6 +355,32 @@ def initialize_codebooks_from_data(
     model.train()
 
 
+def restore_scheduler_lr_for_step(
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    global_step: int,
+) -> None:
+    """Rebase optimizer LR onto the current run's schedule after resume.
+
+    LambdaLR does not serialize the lambda function itself. When extending a
+    run with a larger --max-steps value, the newly constructed scheduler owns
+    the new schedule, while the optimizer checkpoint may contain the old
+    schedule's terminal LR. Restore the LR appropriate for the next update.
+    """
+    if len(optimizer.param_groups) != len(scheduler.lr_lambdas):
+        raise RuntimeError("Optimizer and scheduler parameter groups do not match")
+    learning_rates = []
+    for group, base_lr, multiplier in zip(
+        optimizer.param_groups, scheduler.base_lrs, scheduler.lr_lambdas
+    ):
+        if multiplier is None:
+            raise RuntimeError("Cannot rebase a scheduler with a missing LR lambda")
+        learning_rate = float(base_lr) * float(multiplier(global_step))
+        group["lr"] = learning_rate
+        learning_rates.append(learning_rate)
+    scheduler._last_lr = learning_rates
+
+
 def write_jsonl(path: Path, record: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as file:
@@ -477,6 +503,8 @@ def main() -> int:
     global_step = 0
     start_epoch = 0
     resume_batch = 0
+    checkpoint_epoch = 0
+    checkpoint_batch = 0
     best_validation_loss = math.inf
     if args.resume is not None:
         if not args.resume.is_file():
@@ -491,10 +519,17 @@ def main() -> int:
         global_step = int(checkpoint["global_step"])
         start_epoch = int(checkpoint["epoch"])
         resume_batch = int(checkpoint.get("batch_in_epoch", 0))
+        checkpoint_epoch = start_epoch
+        checkpoint_batch = resume_batch
         best_validation_loss = float(
             checkpoint.get("best_validation_loss", math.inf)
         )
-        print(f"Resumed {args.resume} at optimizer step {global_step}.")
+        if global_step < total_steps:
+            restore_scheduler_lr_for_step(optimizer, scheduler, global_step)
+        print(
+            f"Resumed {args.resume} at optimizer step {global_step}; "
+            f"next LR={optimizer.param_groups[0]['lr']:.8g}."
+        )
     elif args.kmeans_init_batches > 0:
         print(
             f"Initializing codebooks with k-means from "
@@ -594,6 +629,8 @@ def main() -> int:
 
             next_epoch = epoch + 1 if batch_index + 1 == len(train_loader) else epoch
             next_batch = 0 if next_epoch != epoch else batch_index + 1
+            checkpoint_epoch = next_epoch
+            checkpoint_batch = next_batch
 
             if global_step % args.eval_steps == 0:
                 validation_metrics = evaluate(
@@ -720,8 +757,8 @@ def main() -> int:
             scheduler=scheduler,
             config=config,
             global_step=global_step,
-            epoch=args.epochs,
-            batch_in_epoch=0,
+            epoch=checkpoint_epoch,
+            batch_in_epoch=checkpoint_batch,
             best_validation_loss=best_validation_loss,
             args=args,
             data_metadata=metadata,
@@ -742,8 +779,8 @@ def main() -> int:
         scheduler=scheduler,
         config=config,
         global_step=global_step,
-        epoch=args.epochs,
-        batch_in_epoch=0,
+        epoch=checkpoint_epoch,
+        batch_in_epoch=checkpoint_batch,
         best_validation_loss=best_validation_loss,
         args=args,
         data_metadata=metadata,
@@ -757,8 +794,8 @@ def main() -> int:
             scheduler=scheduler,
             config=config,
             global_step=global_step,
-            epoch=args.epochs,
-            batch_in_epoch=0,
+            epoch=checkpoint_epoch,
+            batch_in_epoch=checkpoint_batch,
             best_validation_loss=best_validation_loss,
             args=args,
             data_metadata=metadata,
@@ -771,8 +808,8 @@ def main() -> int:
             scheduler=scheduler,
             config=config,
             global_step=global_step,
-            epoch=args.epochs,
-            batch_in_epoch=0,
+            epoch=checkpoint_epoch,
+            batch_in_epoch=checkpoint_batch,
             best_validation_loss=best_validation_loss,
             args=args,
             data_metadata=metadata,
