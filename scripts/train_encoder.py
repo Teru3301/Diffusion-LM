@@ -167,6 +167,7 @@ def evaluate(
     amp_enabled: bool,
     max_batches: int,
     feature_loss_weight: float = 0.0,
+    feature_loss_scope: str = "all",
 ) -> dict[str, float]:
     model.eval()
     level_loss_sums: list[float] | None = None
@@ -192,6 +193,7 @@ def evaluate(
                 input_ids,
                 attention_mask,
                 feature_loss_weight=feature_loss_weight,
+                feature_loss_scope=feature_loss_scope,
             )
 
         if level_loss_sums is None:
@@ -250,8 +252,11 @@ def evaluate(
 
     metrics["val_loss"] = sum(per_level_losses) / len(per_level_losses)
     metrics["val_feature_reconstruction"] = (
-        sum(per_level_feature_errors) / len(per_level_feature_errors)
+        per_level_feature_errors[-1]
+        if feature_loss_scope == "final"
+        else sum(per_level_feature_errors) / len(per_level_feature_errors)
     )
+    metrics["feature_loss_scope"] = feature_loss_scope
     metrics["val_objective"] = (
         metrics["val_loss"]
         + feature_loss_weight * metrics["val_feature_reconstruction"]
@@ -291,6 +296,7 @@ def save_checkpoint(
         "batch_in_epoch": next_batch,
         "best_validation_loss": best_validation_loss,
         "feature_loss_weight": args.feature_loss_weight,
+        "feature_loss_scope": args.feature_loss_scope,
         "seed": args.seed,
         "data_metadata": data_metadata,
     }
@@ -433,6 +439,12 @@ def main() -> int:
         start_epoch = int(checkpoint["epoch"])
         resume_batch = int(checkpoint.get("batch_in_epoch", 0))
         checkpoint_feature_weight = float(checkpoint.get("feature_loss_weight", 0.0))
+        checkpoint_feature_scope = checkpoint.get("feature_loss_scope", "all")
+        if checkpoint_feature_scope != args.feature_loss_scope:
+            raise SystemExit(
+                "Cannot --resume with a different --feature-loss-scope; use --init-from "
+                "to start a new controlled experiment with a fresh optimizer/scheduler."
+            )
         if not math.isclose(checkpoint_feature_weight, args.feature_loss_weight, rel_tol=0.0, abs_tol=1e-12):
             raise SystemExit(
                 "Cannot --resume with a different --feature-loss-weight; use --init-from "
@@ -463,7 +475,7 @@ def main() -> int:
     print(
         f"effective batch size: {args.batch_size * args.grad_accum_steps}; "
         f"planned optimizer steps: {total_steps:,}; "
-        f"feature loss weight: {args.feature_loss_weight:g}"
+        f"feature loss: weight={args.feature_loss_weight:g}, scope={args.feature_loss_scope}"
     )
 
     stop_training = global_step >= total_steps
@@ -493,6 +505,7 @@ def main() -> int:
                     input_ids,
                     attention_mask,
                     feature_loss_weight=args.feature_loss_weight,
+                    feature_loss_scope=args.feature_loss_scope,
                 )
 
             window_start = (batch_index // args.grad_accum_steps) * args.grad_accum_steps
@@ -557,6 +570,7 @@ def main() -> int:
                     amp_enabled=amp_enabled,
                     max_batches=args.eval_batches,
                     feature_loss_weight=args.feature_loss_weight,
+                    feature_loss_scope=args.feature_loss_scope,
                 )
                 improved = validation_metrics["val_loss"] < best_validation_loss
                 if improved:

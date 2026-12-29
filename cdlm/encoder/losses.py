@@ -25,6 +25,7 @@ def diagnostic_reconstruction_loss(
     attention_mask: Tensor | None = None,
     level_weights: tuple[float, ...] | None = None,
     feature_loss_weight: float = 0.0,
+    feature_loss_scope: str = "all",
 ) -> DiagnosticLoss:
     """Score each prefix with token CE and optional feature reconstruction.
 
@@ -33,9 +34,10 @@ def diagnostic_reconstruction_loss(
     valid-token energy of that target, so its scale is comparable across
     batches and feature magnitudes. Padding positions are excluded.
 
-    A zero feature_loss_weight preserves the original CE-only training
-    objective. This remains a diagnostic encoder objective, not the final
-    diffusion objective.
+    feature_loss_scope selects either the mean over all cumulative prefixes
+    or only the final prefix. The per-level errors are always returned for
+    diagnostics. A zero feature_loss_weight preserves the original CE-only
+    objective; this is not the final diffusion objective.
     """
     if target_ids.ndim != 2:
         raise ValueError("target_ids must have shape [batch, length]")
@@ -49,6 +51,8 @@ def diagnostic_reconstruction_loss(
         raise ValueError("initial feature shape must match target_ids batch and length")
     if not math.isfinite(feature_loss_weight) or feature_loss_weight < 0:
         raise ValueError("feature_loss_weight must be finite and non-negative")
+    if feature_loss_scope not in ("all", "final"):
+        raise ValueError("feature_loss_scope must be 'all' or 'final'")
 
     if attention_mask is None:
         valid = torch.ones_like(target_ids, dtype=torch.bool)
@@ -94,9 +98,12 @@ def diagnostic_reconstruction_loss(
             (squared_error * feature_mask).sum() / target_energy
         )
 
-    feature_reconstruction = sum(
-        loss * weight for loss, weight in zip(feature_per_level, weights)
-    ) / normalizer
+    if feature_loss_scope == "final":
+        feature_reconstruction = feature_per_level[-1]
+    else:
+        feature_reconstruction = sum(
+            loss * weight for loss, weight in zip(feature_per_level, weights)
+        ) / normalizer
     total = cross_entropy + feature_loss_weight * feature_reconstruction
 
     return DiagnosticLoss(

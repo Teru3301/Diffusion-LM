@@ -138,3 +138,37 @@ def test_feature_reconstruction_loss_rejects_negative_weight() -> None:
 
     with pytest.raises(ValueError, match="finite and non-negative"):
         diagnostic_reconstruction_loss(output, ids, feature_loss_weight=-0.1)
+
+
+
+def test_feature_reconstruction_can_supervise_only_final_prefix() -> None:
+    model = ResidualNCMEncoder(tiny_config())
+    ids = torch.tensor([[1, 2, 3, 0], [4, 5, 0, 0]])
+    mask = ids.ne(0)
+    output = model(ids, mask)
+
+    all_prefixes = diagnostic_reconstruction_loss(
+        output, ids, mask, feature_loss_weight=0.2, feature_loss_scope="all"
+    )
+    final_only = diagnostic_reconstruction_loss(
+        output, ids, mask, feature_loss_weight=0.2, feature_loss_scope="final"
+    )
+
+    torch.testing.assert_close(
+        final_only.feature_reconstruction, final_only.feature_per_level[-1]
+    )
+    torch.testing.assert_close(
+        final_only.total,
+        final_only.cross_entropy + 0.2 * final_only.feature_per_level[-1],
+    )
+    torch.testing.assert_close(all_prefixes.cross_entropy, final_only.cross_entropy)
+    assert len(final_only.feature_per_level) == 3
+
+
+def test_feature_reconstruction_rejects_unknown_scope() -> None:
+    model = ResidualNCMEncoder(tiny_config())
+    ids = torch.tensor([[1, 2, 3]])
+    output = model(ids)
+
+    with pytest.raises(ValueError, match="feature_loss_scope"):
+        diagnostic_reconstruction_loss(output, ids, feature_loss_scope="middle")
