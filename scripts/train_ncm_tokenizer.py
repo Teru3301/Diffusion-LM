@@ -89,6 +89,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fine-drop-prob", type=float, default=0.5)
     parser.add_argument("--fine-drop-min-keep", type=int, default=1)
     parser.add_argument("--resume", type=Path, default=None)
+    parser.add_argument(
+        "--kmeans-init-batches",
+        type=int,
+        default=0,
+        help="Initialize each EMA codebook from encoder residuals using this many training batches; 0 disables it.",
+    )
+    parser.add_argument("--kmeans-iters", type=int, default=10)
+    parser.add_argument("--kmeans-max-vectors", type=int, default=8192)
     args = parser.parse_args()
 
     positive = {
@@ -108,8 +116,12 @@ def parse_args() -> argparse.Namespace:
     for name, value in positive.items():
         if value <= 0:
             parser.error(f"--{name} must be positive")
-    if args.max_steps < 0 or args.num_workers < 0:
-        parser.error("--max-steps and --num-workers must be non-negative")
+    if args.max_steps < 0 or args.num_workers < 0 or args.kmeans_init_batches < 0:
+        parser.error("--max-steps, --num-workers, and --kmeans-init-batches must be non-negative")
+    if args.kmeans_iters <= 0 or args.kmeans_max_vectors <= 0:
+        parser.error("--kmeans-iters and --kmeans-max-vectors must be positive")
+    if args.kmeans_init_batches > 0 and args.resume is not None:
+        parser.error("--kmeans-init-batches cannot be combined with --resume")
     if args.learning_rate <= 0 or args.weight_decay < 0:
         parser.error("learning rate must be positive and weight decay non-negative")
     if not 0.0 <= args.warmup_ratio < 1.0:
@@ -261,6 +273,88 @@ def evaluate(
     return metrics
 
 
+@torch.no_grad()
+def initialize_codebooks_from_data(
+    model: NCMTokenizer,
+    loader: DataLoader,
+    device: torch.device,
+    amp_enabled: bool,
+    max_batches: int,
+    max_vectors: int,
+    kmeans_iters: int,
+) -> None:
+    """Sequentially k-means initialize each scale from real encoder residuals."""
+    model.eval()
+    cached: list[tuple[torch.Tensor, torch.Tensor]] = []
+    for batch_index, input_ids in enumerate(loader):
+        if batch_index >= max_batches:
+            break
+        input_ids = input_ids.to(device, non_blocking=True)
+        attention_mask = input_ids.ne(model.config.pad_token_id)
+        with autocast_context(device, amp_enabled):
+            features = model.encoder(input_ids, ~attention_mask)
+        cached.append((features.float(), attention_mask))
+    if not cached:
+        raise RuntimeError("No batches available for k-means initialization")
+
+    # Keep one residual tensor per calibration batch. After a scale is fitted,
+    # quantize its contribution and subtract it before fitting the next scale.
+    residuals = [features.clone() for features, _ in cached]
+    quantizer = model.quantizer
+    for level_index, level_length in enumerate(model.config.levels):
+        vectors: list[torch.Tensor] = []
+        for residual, (_, attention_mask) in zip(residuals, cached):
+            level_input = quantizer._downsample(residual, level_length)
+            level_valid = quantizer._resize_valid_mask(
+                attention_mask, level_length
+            )
+            valid_vectors = level_input[level_valid]
+            if valid_vectors.numel():
+                vectors.append(valid_vectors)
+
+        if not vectors:
+            raise RuntimeError(f"No valid residual vectors at level {level_index + 1}")
+        samples = torch.cat(vectors, dim=0)
+        if samples.shape[0] > max_vectors:
+            chosen = torch.randperm(
+                samples.shape[0], device=samples.device
+            )[:max_vectors]
+            samples = samples[chosen]
+        book = quantizer.codebooks[level_index]
+        book.initialize_from_kmeans(samples, iterations=kmeans_iters)
+        print(
+            f"k-means initialized level {level_index + 1}/{len(model.config.levels)}: "
+            f"{samples.shape[0]:,} vectors, "
+            f"codebook={book.codebook_size}, "
+            f"rms={samples.square().mean().sqrt().item():.4f}"
+        )
+
+        # Commit this scale's quantized representation into every cached
+        # residual before collecting vectors for the next, finer scale.
+        for batch_index, (residual, (_, attention_mask)) in enumerate(
+            zip(residuals, cached)
+        ):
+            level_input = quantizer._downsample(residual, level_length)
+            level_valid = quantizer._resize_valid_mask(
+                attention_mask, level_length
+            )
+            flat = level_input.reshape(-1, model.config.embed_dim)
+            indices = book._distances(flat).argmin(dim=-1).view(
+                level_input.shape[0], level_length
+            )
+            quantized = F.embedding(indices, book.embedding).masked_fill(
+                ~level_valid.unsqueeze(-1), 0.0
+            )
+            contribution = quantizer._level_contribution(
+                quantized,
+                level_index,
+                valid_mask=attention_mask,
+            )
+            residuals[batch_index] = residual - contribution
+
+    model.train()
+
+
 def write_jsonl(path: Path, record: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as file:
@@ -292,6 +386,10 @@ def save_checkpoint(
         "batch_in_epoch": batch_in_epoch,
         "best_validation_loss": best_validation_loss,
         "seed": args.seed,
+        "codebook_initialization": (
+            "kmeans" if args.kmeans_init_batches > 0 else "random"
+        ),
+        "kmeans_init_batches": args.kmeans_init_batches,
         "data_metadata": data_metadata,
     }
     temporary_path = path.with_suffix(path.suffix + ".tmp")
@@ -397,6 +495,20 @@ def main() -> int:
             checkpoint.get("best_validation_loss", math.inf)
         )
         print(f"Resumed {args.resume} at optimizer step {global_step}.")
+    elif args.kmeans_init_batches > 0:
+        print(
+            f"Initializing codebooks with k-means from "
+            f"{args.kmeans_init_batches} training batches..."
+        )
+        initialize_codebooks_from_data(
+            model,
+            train_loader,
+            device,
+            amp_enabled,
+            args.kmeans_init_batches,
+            args.kmeans_max_vectors,
+            args.kmeans_iters,
+        )
 
     print(f"device: {device}; BF16 autocast: {amp_enabled}")
     print(
