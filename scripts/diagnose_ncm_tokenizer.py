@@ -102,7 +102,7 @@ def main() -> int:
 
                 book = quantizer.codebooks[level_index]
                 flat = level_input.reshape(-1, config.embed_dim)
-                distances = quantizer._distances(flat)
+                distances = book._distances(flat)
                 indices = distances.argmin(dim=-1).view(
                     input_ids.shape[0], level_length
                 )
