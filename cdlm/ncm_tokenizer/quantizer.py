@@ -216,8 +216,18 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         ).squeeze(1)
         return valid_fraction > 0
 
-    def _level_contribution(self, code_vectors: Tensor, level_index: int) -> Tensor:
-        return self.quant_resi[level_index](self._upsample(code_vectors))
+    def _level_contribution(
+        self,
+        code_vectors: Tensor,
+        level_index: int,
+        valid_mask: Tensor | None = None,
+    ) -> Tensor:
+        contribution = self.quant_resi[level_index](self._upsample(code_vectors))
+        if valid_mask is not None:
+            contribution = contribution.masked_fill(
+                ~valid_mask.unsqueeze(-1), 0.0
+            )
+        return contribution
 
     def forward(
         self, z: Tensor, valid_mask: Tensor | None = None
@@ -255,7 +265,9 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
             quantized_level = quantized_level.masked_fill(
                 ~level_valid.unsqueeze(-1), 0.0
             )
-            contribution = self._level_contribution(quantized_level, level_index)
+            contribution = self._level_contribution(
+                quantized_level, level_index, valid_mask=valid_mask
+            )
             cumulative = cumulative + contribution
             residual = residual - contribution.detach()
 
@@ -343,7 +355,9 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
             quantized = F.embedding(
                 level_ids, self.codebooks[level_index].embedding
             ).masked_fill(~level_valid.unsqueeze(-1), 0.0)
-            contribution = self._level_contribution(quantized, level_index)
+            contribution = self._level_contribution(
+                quantized, level_index, valid_mask=valid_mask
+            )
             cumulative = cumulative + contribution
             outputs.append(cumulative.clone())
             offset += level_length

@@ -205,3 +205,33 @@ def test_ema_ignores_invalid_padding_positions() -> None:
     _, _, _ = codebook(vectors, valid_mask=valid_mask)
     changed = codebook.ema_count - before * codebook.decay
     assert int((changed > 0).sum().item()) == 1
+
+
+
+def test_decode_accepts_attention_mask_and_returns_finite_logits() -> None:
+    model = NCMTokenizer(tiny_config()).eval()
+    ids = torch.tensor([[2, 3, 4, 5, 0, 0, 0, 0]])
+    mask = ids.ne(0)
+    with torch.inference_mode():
+        indices = model.encode(ids, mask)
+        logits = model.decode(indices, attention_mask=mask)
+        prefixes = model.decode_multiscales(indices, attention_mask=mask)
+    assert logits.shape == (1, 8, 97)
+    assert len(prefixes) == 4
+    assert torch.isfinite(logits).all()
+    assert all(torch.isfinite(prefix).all() for prefix in prefixes)
+
+
+def test_coarse_contributions_do_not_leak_into_padded_positions() -> None:
+    quantizer = MultiscaleResidualVectorQuantizer(
+        levels=(1, 2, 4, 8),
+        codebook_sizes=(16, 16, 16, 16),
+        embed_dim=32,
+        restart_threshold=0.0,
+        fine_drop_prob=0.0,
+    ).eval()
+    z = torch.randn(1, 8, 32)
+    mask = torch.tensor([[True, True, True, True, False, False, False, False]])
+    output = quantizer(z, valid_mask=mask)
+    for prefix in output.prefixes:
+        assert torch.count_nonzero(prefix[:, 4:]) == 0

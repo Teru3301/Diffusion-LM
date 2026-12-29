@@ -229,10 +229,6 @@ class NCMTokenizer(nn.Module):
         was_training = self.training
         try:
             self.eval()
-            valid_mask = ~padding_mask
-            z_q = self.quantizer.decode(
-                indices, num_levels=num_levels, valid_mask=valid_mask
-            )
             if attention_mask is None:
                 padding_mask = torch.zeros(
                     indices.shape[0],
@@ -244,6 +240,10 @@ class NCMTokenizer(nn.Module):
                 if attention_mask.shape != (indices.shape[0], self.config.context_length):
                     raise ValueError("attention_mask must have shape [batch, context_length]")
                 padding_mask = ~attention_mask.to(device=indices.device, dtype=torch.bool)
+            valid_mask = ~padding_mask
+            z_q = self.quantizer.decode(
+                indices, num_levels=num_levels, valid_mask=valid_mask
+            )
             return self.decoder(z_q, padding_mask)
         finally:
             self.train(was_training)
