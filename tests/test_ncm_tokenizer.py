@@ -168,3 +168,23 @@ def test_all_padding_rows_remain_finite() -> None:
     with torch.no_grad():
         output = model(ids)
     assert torch.isfinite(output.logits).all()
+
+
+
+def test_russian_byte_level_bpe_roundtrip() -> None:
+    from cdlm.encoder.data import train_bpe_tokenizer
+
+    examples = [
+        "Съешь ещё этих мягких французских булок, да выпей чаю.",
+        "Нейросеть постепенно уточняет смысл текста: сначала общий контекст, затем детали.",
+        "Ёжик шёл по лесу — вдруг пошёл дождь! 🌧️",
+    ]
+    tokenizer = train_bpe_tokenizer(
+        examples,
+        vocab_size=512,
+        min_frequency=1,
+    )
+    for text in examples:
+        encoded = tokenizer.encode(text).ids
+        assert encoded
+        assert tokenizer.decode(encoded) == text

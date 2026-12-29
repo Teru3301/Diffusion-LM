@@ -34,7 +34,9 @@ class EMAVectorQuantizer(nn.Module):
         restart_threshold: float,
     ) -> None:
         super().__init__()
-        initial = torch.randn(codebook_size, embed_dim) / (embed_dim ** 0.5)
+        # The released NCM tokenizer initializes EMA codebooks from a standard
+        # normal distribution and seeds EMA sums/counts consistently.
+        initial = torch.randn(codebook_size, embed_dim)
         self.register_buffer("embedding", initial)
         self.register_buffer("ema_count", torch.ones(codebook_size))
         self.register_buffer("ema_sum", initial.clone())
