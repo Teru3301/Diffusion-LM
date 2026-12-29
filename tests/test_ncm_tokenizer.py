@@ -125,6 +125,41 @@ def test_fine_drop_samples_a_nonempty_prefix() -> None:
     assert 1 <= output.selected_levels < model.config.num_levels
 
 
+def test_kmeans_initialization_updates_embedding_and_ema_together() -> None:
+    codebook = EMAVectorQuantizer(
+        codebook_size=4,
+        embed_dim=2,
+        decay=0.9,
+        epsilon=1e-5,
+        restart_threshold=0.0,
+    )
+    centers = torch.tensor(
+        [[-5.0, -5.0], [-5.0, 5.0], [5.0, -5.0], [5.0, 5.0]]
+    )
+    samples = torch.cat(
+        [center + 0.05 * torch.randn(32, 2) for center in centers], dim=0
+    )
+    codebook.initialize_from_kmeans(samples, iterations=8)
+
+    torch.testing.assert_close(codebook.ema_count, torch.ones(4))
+    torch.testing.assert_close(codebook.ema_sum, codebook.embedding)
+    assert torch.all(codebook.embedding.norm(dim=-1) > 5.0)
+    assignments = codebook._distances(samples).argmin(dim=-1)
+    assert int(torch.unique(assignments).numel()) == 4
+
+
+def test_kmeans_initialization_requires_enough_samples() -> None:
+    codebook = EMAVectorQuantizer(
+        codebook_size=4,
+        embed_dim=2,
+        decay=0.9,
+        epsilon=1e-5,
+        restart_threshold=0.0,
+    )
+    with pytest.raises(ValueError, match="at least 4 vectors"):
+        codebook.initialize_from_kmeans(torch.randn(3, 2))
+
+
 def test_ema_updates_codebook_only_in_training_mode() -> None:
     quantizer = MultiscaleResidualVectorQuantizer(
         levels=(1, 2, 4, 8),
