@@ -37,6 +37,9 @@ def main() -> int:
         raise SystemExit(f"Checkpoint not found: {args.checkpoint}")
 
     device = choose_device(args.device)
+    torch.manual_seed(args.seed)
+    if device.type == "cuda":
+        torch.cuda.manual_seed_all(args.seed)
     checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=True)
     config = NCMTokenizerConfig.from_dict(checkpoint["config"])
     model = NCMTokenizer(config).to(device)
@@ -73,6 +76,9 @@ def main() -> int:
     baseline_usage = [
         torch.zeros(book.codebook_size, dtype=torch.long, device=device)
         for book in quantizer.codebooks
+    ]
+    baseline_codebooks = [
+        torch.randn_like(book.embedding.float()) for book in quantizer.codebooks
     ]
     nearest_margin_sum = [0.0 for _ in config.levels]
     nearest_sample_count = [0 for _ in config.levels]
@@ -131,7 +137,7 @@ def main() -> int:
                 # Compare the checkpoint codebook with an independent random
                 # standard-normal codebook on exactly the same latent vectors.
                 valid_flat = flat[level_valid.reshape(-1)]
-                baseline = torch.randn_like(book.embedding.float())
+                baseline = baseline_codebooks[level_index]
                 baseline_distances = (
                     valid_flat.square().sum(dim=1, keepdim=True)
                     + baseline.square().sum(dim=1).unsqueeze(0)
