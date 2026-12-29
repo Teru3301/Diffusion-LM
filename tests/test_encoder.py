@@ -86,4 +86,4 @@ def test_invalid_inputs_fail_early() -> None:
 
 def test_config_rejects_non_increasing_levels() -> None:
     with pytest.raises(ValueError, match="must increase"):
-        EncoderConfig(latent_counts=(4, 4, 8)
+        EncoderConfig(latent_counts=(4, 4, 8))
