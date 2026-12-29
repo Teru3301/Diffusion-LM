@@ -125,6 +125,25 @@ def test_fine_drop_samples_a_nonempty_prefix() -> None:
     assert 1 <= output.selected_levels < model.config.num_levels
 
 
+def test_multiscale_codebooks_use_level_matched_initial_scales() -> None:
+    torch.manual_seed(123)
+    quantizer = MultiscaleResidualVectorQuantizer(
+        levels=(1, 4, 16),
+        codebook_sizes=(1024, 1024, 1024),
+        embed_dim=64,
+        restart_threshold=0.0,
+    )
+    scales = [
+        float(codebook.embedding.std().item())
+        for codebook in quantizer.codebooks
+    ]
+
+    # The coarsest level averages the most positions and should therefore
+    # start with the smallest per-channel standard deviation.
+    assert scales[0] < scales[1] < scales[2]
+    assert scales[0] / scales[2] == pytest.approx(0.25, rel=0.08)
+
+
 def test_ema_updates_codebook_only_in_training_mode() -> None:
     quantizer = MultiscaleResidualVectorQuantizer(
         levels=(1, 2, 4, 8),
