@@ -43,6 +43,10 @@ class ResidualLatentLevel(nn.Module):
         d_model = config.d_model
         self.latent_queries = nn.Parameter(torch.empty(1, latent_count, d_model))
         nn.init.normal_(self.latent_queries, mean=0.0, std=0.02)
+        # Learned queries bypass the input embedding/encoder LayerNorm. Normalize
+        # them before attention so their small initialization does not produce
+        # near-zero QK scores and almost-uniform attention over the source tokens.
+        self.read_query_norm = nn.LayerNorm(d_model)
 
         self.read_attention = nn.MultiheadAttention(
             d_model, config.n_heads, dropout=config.dropout, batch_first=True
@@ -67,6 +71,9 @@ class ResidualLatentLevel(nn.Module):
             torch.empty(1, config.max_seq_len, d_model)
         )
         nn.init.normal_(self.write_queries, mean=0.0, std=0.02)
+        # As above, normalize learned positional queries before cross-attention.
+        # This gives the queries a useful scale for selecting among latent slots.
+        self.write_query_norm = nn.LayerNorm(d_model)
         self.write_attention = nn.MultiheadAttention(
             d_model, config.n_heads, dropout=config.dropout, batch_first=True
         )
@@ -87,7 +94,7 @@ class ResidualLatentLevel(nn.Module):
         batch_size, seq_len, _ = residual.shape
         queries = self.latent_queries.expand(batch_size, -1, -1)
         read, _ = self.read_attention(
-            queries,
+            self.read_query_norm(queries),
             residual,
             residual,
             key_padding_mask=padding_mask,
@@ -97,7 +104,7 @@ class ResidualLatentLevel(nn.Module):
 
         write_queries = self.write_queries[:, :seq_len].expand(batch_size, -1, -1)
         decoded, _ = self.write_attention(
-            write_queries, latents, latents, need_weights=False
+            self.write_query_norm(write_queries), latents, latents, need_weights=False
         )
         contribution = self.write_norm(write_queries + decoded)
         contribution = self.delta_scale * self.write_mlp(contribution)
