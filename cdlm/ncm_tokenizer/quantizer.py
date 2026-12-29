@@ -75,11 +75,41 @@ class EMAVectorQuantizer(nn.Module):
         if not torch.isfinite(samples).all():
             raise ValueError("k-means vectors must be finite")
 
-        centers = samples[
-            torch.randperm(samples.shape[0], device=samples.device)[
-                : self.codebook_size
-            ]
-        ].clone()
+        # k-means++ seeding spreads initial centers across the observed
+        # residual distribution instead of allowing random duplicates from
+        # one dense region to leave other clusters unrepresented.
+        centers = torch.empty(
+            self.codebook_size,
+            samples.shape[1],
+            device=samples.device,
+            dtype=samples.dtype,
+        )
+        chosen = torch.zeros(
+            samples.shape[0], device=samples.device, dtype=torch.bool
+        )
+        first = torch.randint(samples.shape[0], (), device=samples.device)
+        centers[0] = samples[first]
+        chosen[first] = True
+        closest_distances = (samples - centers[0]).square().sum(dim=1)
+        for center_index in range(1, self.codebook_size):
+            weights = closest_distances.masked_fill(chosen, 0.0)
+            weight_sum = weights.sum()
+            if torch.isfinite(weight_sum) and weight_sum > 0:
+                next_index = torch.multinomial(weights, 1).squeeze(0)
+            else:
+                available = (~chosen).nonzero(as_tuple=False).flatten()
+                next_index = available[
+                    torch.randint(available.numel(), (), device=samples.device)
+                ]
+            centers[center_index] = samples[next_index]
+            chosen[next_index] = True
+            new_distances = (
+                samples - centers[center_index]
+            ).square().sum(dim=1)
+            closest_distances = torch.minimum(
+                closest_distances, new_distances
+            )
+
         for _ in range(iterations):
             distances = (
                 samples.square().sum(dim=1, keepdim=True)
