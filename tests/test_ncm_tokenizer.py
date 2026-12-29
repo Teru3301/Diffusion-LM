@@ -125,6 +125,29 @@ def test_fine_drop_samples_a_nonempty_prefix() -> None:
     assert 1 <= output.selected_levels < model.config.num_levels
 
 
+def test_resume_restores_lr_for_extended_schedule() -> None:
+    parameter_old = torch.nn.Parameter(torch.tensor(1.0))
+    optimizer_old = torch.optim.AdamW([parameter_old], lr=1.0)
+    scheduler_old = torch.optim.lr_scheduler.LambdaLR(
+        optimizer_old, lambda step: max(0.0, 1.0 - step / 10.0)
+    )
+    for _ in range(10):
+        optimizer_old.step()
+        scheduler_old.step()
+
+    parameter_new = torch.nn.Parameter(torch.tensor(1.0))
+    optimizer_new = torch.optim.AdamW([parameter_new], lr=1.0)
+    scheduler_new = torch.optim.lr_scheduler.LambdaLR(
+        optimizer_new, lambda step: max(0.0, 1.0 - step / 100.0)
+    )
+    optimizer_new.load_state_dict(optimizer_old.state_dict())
+    scheduler_new.load_state_dict(scheduler_old.state_dict())
+
+    assert optimizer_new.param_groups[0]["lr"] == 0.0
+    restore_scheduler_lr_for_step(optimizer_new, scheduler_new, global_step=10)
+    assert optimizer_new.param_groups[0]["lr"] == pytest.approx(0.9)
+
+
 def test_kmeans_initialization_updates_embedding_and_ema_together() -> None:
     codebook = EMAVectorQuantizer(
         codebook_size=4,
@@ -151,7 +174,10 @@ def test_kmeans_initialization_updates_embedding_and_ema_together() -> None:
 def test_training_data_kmeans_initializer_fits_all_residual_levels() -> None:
     from torch.utils.data import DataLoader
 
-    from scripts.train_ncm_tokenizer import initialize_codebooks_from_data
+    from scripts.train_ncm_tokenizer import (
+        initialize_codebooks_from_data,
+        restore_scheduler_lr_for_step,
+    )
 
     config = tiny_config()
     model = NCMTokenizer(config)
