@@ -627,11 +627,12 @@ bfloat16: OK
 
 ### 11.2. Реализованные компоненты
 
-Код находится в ветке `dev/encoder-training` (на момент записи: commit `c8605c333360f9b798a8dc3b28c93731986df7ee`):
+Код находится в ветке `dev/encoder-training` (на момент записи: commit `c73656e0ea99965285d7893697b6510cf6543d8b`):
 
 - `cdlm/encoder/data.py` — streaming-загрузка, детерминированное перемешивание, обучение BPE и запись фиксированных бинарных чанков.
 - `scripts/prepare_encoder_data.py` — отдельный этап подготовки корпуса и сохранения `metadata.json` + `tokenizer.json`.
 - `scripts/train_encoder.py` — обучение текущего `ResidualNCMEncoder` с диагностическим reconstruction objective по всем префиксам.
+- `scripts/evaluate_encoder.py` — печать validation-примеров рядом с реконструкцией каждого префикса, CE и token accuracy.
 - `tests/test_encoder_data.py` — тесты стабильного разбиения, создания чанков и special tokens.
 
 Training loop использует AdamW, warmup + cosine decay, gradient accumulation, clipping градиентов, BF16 autocast на CUDA (на CPU autocast отключается), JSONL-логирование и checkpoint/resume. Стартовые настройки CLI: micro-batch 2, gradient accumulation 4, 3 эпохи, лимит 2 000 optimizer steps. Эти настройки — практичная отправная точка для GPU с 8 ГБ VRAM, не гарантированная оценка скорости или потребления памяти. На каждом validation прогоне записываются CE и token accuracy отдельно для каждого prefix-level. Создаются `latest.pt` и `best.pt` в `runs/encoder-wikipedia-ru/checkpoints/`.
