@@ -148,6 +148,33 @@ def test_kmeans_initialization_updates_embedding_and_ema_together() -> None:
     assert int(torch.unique(assignments).numel()) == 4
 
 
+def test_training_data_kmeans_initializer_fits_all_residual_levels() -> None:
+    from torch.utils.data import DataLoader
+
+    from scripts.train_ncm_tokenizer import initialize_codebooks_from_data
+
+    config = tiny_config()
+    model = NCMTokenizer(config)
+    token_batches = torch.randint(1, config.vocab_size, (16, config.context_length))
+    loader = DataLoader(token_batches, batch_size=2, shuffle=False)
+
+    initialize_codebooks_from_data(
+        model,
+        loader,
+        torch.device("cpu"),
+        amp_enabled=False,
+        max_batches=8,
+        max_vectors=64,
+        kmeans_iters=3,
+    )
+
+    assert model.training
+    for book in model.quantizer.codebooks:
+        torch.testing.assert_close(book.ema_count, torch.ones_like(book.ema_count))
+        torch.testing.assert_close(book.ema_sum, book.embedding)
+        assert torch.isfinite(book.embedding).all()
+
+
 def test_kmeans_initialization_requires_enough_samples() -> None:
     codebook = EMAVectorQuantizer(
         codebook_size=4,
