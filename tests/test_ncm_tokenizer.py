@@ -1,0 +1,170 @@
+import pytest
+import torch
+from torch.nn import functional as F
+
+from cdlm.ncm_tokenizer import (
+    MultiscaleResidualVectorQuantizer,
+    NCMTokenizer,
+    NCMTokenizerConfig,
+)
+from cdlm.ncm_tokenizer.quantizer import EMAVectorQuantizer
+
+
+def tiny_config(**overrides) -> NCMTokenizerConfig:
+    values = {
+        "vocab_size": 97,
+        "context_length": 8,
+        "embed_dim": 32,
+        "n_heads": 4,
+        "encoder_layers": 1,
+        "decoder_layers": 1,
+        "mlp_ratio": 2.0,
+        "dropout": 0.0,
+        "levels": (1, 2, 4, 8),
+        "codebook_sizes": (16, 16, 16, 16),
+        "commitment_cost": 0.25,
+        "ema_decay": 0.9,
+        "restart_threshold": 0.0,
+        "fine_drop_prob": 0.0,
+        "fine_drop_min_keep": 1,
+        "pad_token_id": 0,
+    }
+    values.update(overrides)
+    return NCMTokenizerConfig(**values)
+
+
+def test_default_config_is_coarse_to_fine_and_matches_context() -> None:
+    config = NCMTokenizerConfig()
+    assert config.levels[0] == 1
+    assert config.levels[-1] == config.context_length
+    assert all(a < b for a, b in zip(config.levels, config.levels[1:]))
+    assert len(config.levels) == len(config.codebook_sizes)
+
+
+def test_config_rejects_bad_level_schedule() -> None:
+    with pytest.raises(ValueError, match="strictly increasing"):
+        tiny_config(levels=(1, 4, 4, 8))
+    with pytest.raises(ValueError, match="final level"):
+        tiny_config(levels=(1, 2, 4, 7))
+
+
+def test_forward_emits_packed_codes_and_logits() -> None:
+    model = NCMTokenizer(tiny_config()).eval()
+    ids = torch.tensor([[2, 3, 4, 5, 6, 7, 8, 9], [4, 5, 6, 7, 8, 9, 0, 0]])
+    mask = ids.ne(0)
+
+    with torch.no_grad():
+        output = model(ids, mask)
+
+    assert output.logits.shape == (2, 8, 97)
+    assert output.indices.shape == (2, sum((1, 2, 4, 8)))
+    assert len(output.level_indices) == 4
+    assert [item.shape[1] for item in output.level_indices] == [1, 2, 4, 8]
+    assert output.selected_levels == 4
+    assert torch.isfinite(output.logits).all()
+    assert torch.isfinite(output.commitment_loss)
+
+
+def test_codes_decode_to_the_same_cumulative_latent() -> None:
+    model = NCMTokenizer(tiny_config()).eval()
+    ids = torch.tensor([[2, 3, 4, 5, 6, 7, 8, 9]])
+    with torch.no_grad():
+        output = model(ids)
+        decoded_latents = model.quantizer.decode(output.indices)
+        decoded_logits = model.decode(output.indices)
+        prefix_logits = model.decode_multiscales(output.indices)
+
+    torch.testing.assert_close(decoded_latents, output.z_hat, atol=1e-6, rtol=1e-6)
+    assert decoded_logits.shape == (1, 8, 97)
+    assert len(prefix_logits) == 4
+    assert all(item.shape == (1, 8, 97) for item in prefix_logits)
+
+
+def test_prefix_reconstructions_are_independent_snapshots() -> None:
+    quantizer = MultiscaleResidualVectorQuantizer(
+        levels=(1, 2, 4, 8),
+        codebook_sizes=(16, 16, 16, 16),
+        embed_dim=32,
+        restart_threshold=0.0,
+        fine_drop_prob=0.0,
+    ).eval()
+    ids = torch.randint(0, 16, (2, 15))
+    prefixes = quantizer.decode_prefixes(ids)
+    assert len(prefixes) == 4
+    assert len({prefix.data_ptr() for prefix in prefixes}) == 4
+    assert not torch.equal(prefixes[0], prefixes[-1])
+
+
+def test_backward_reaches_encoder_decoder_and_residual_phi() -> None:
+    model = NCMTokenizer(tiny_config())
+    ids = torch.tensor([[2, 3, 4, 5, 6, 7, 8, 9], [4, 5, 6, 7, 8, 9, 0, 0]])
+    mask = ids.ne(0)
+
+    output = model(ids, mask)
+    ce = F.cross_entropy(
+        output.logits.reshape(-1, output.logits.shape[-1]),
+        ids.reshape(-1),
+        ignore_index=0,
+    )
+    loss = ce + output.commitment_loss
+    loss.backward()
+
+    assert model.encoder.token_embedding.weight.grad is not None
+    assert model.decoder.output_projection.weight.grad is not None
+    assert model.quantizer.quant_resi[0].conv.weight.grad is not None
+    assert model.quantizer.codebooks[0].embedding.grad is None
+    assert torch.isfinite(loss)
+
+
+def test_fine_drop_samples_a_nonempty_prefix() -> None:
+    model = NCMTokenizer(
+        tiny_config(fine_drop_prob=1.0, fine_drop_min_keep=1)
+    ).train()
+    ids = torch.randint(1, 96, (4, 8))
+    output = model(ids)
+    assert 1 <= output.selected_levels < model.config.num_levels
+
+
+def test_ema_updates_codebook_only_in_training_mode() -> None:
+    quantizer = MultiscaleResidualVectorQuantizer(
+        levels=(1, 2, 4, 8),
+        codebook_sizes=(16, 16, 16, 16),
+        embed_dim=32,
+        ema_decay=0.9,
+        restart_threshold=0.0,
+    )
+    z = torch.randn(4, 8, 32)
+    before = quantizer.codebooks[0].embedding.clone()
+    quantizer.eval()
+    quantizer(z)
+    torch.testing.assert_close(before, quantizer.codebooks[0].embedding)
+    quantizer.train()
+    quantizer(z)
+    assert not torch.equal(before, quantizer.codebooks[0].embedding)
+
+
+def test_dead_code_restart_keeps_ema_statistics_consistent() -> None:
+    codebook = EMAVectorQuantizer(
+        codebook_size=4,
+        embed_dim=3,
+        decay=0.9,
+        epsilon=1e-5,
+        restart_threshold=0.1,
+    )
+    codebook.ema_count.zero_()
+    codebook.ema_sum.zero_()
+    vectors = torch.tensor([[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]])
+    _, indices, _ = codebook(vectors)
+    assert indices.shape == (1, 2)
+    torch.testing.assert_close(
+        codebook.embedding[1:],
+        codebook.ema_sum[1:] / codebook.ema_count[1:].unsqueeze(1),
+    )
+
+
+def test_all_padding_rows_remain_finite() -> None:
+    model = NCMTokenizer(tiny_config()).eval()
+    ids = torch.zeros((1, 8), dtype=torch.long)
+    with torch.no_grad():
+        output = model(ids)
+    assert torch.isfinite(output.logits).all()

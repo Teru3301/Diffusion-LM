@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+"""Train the NCM multiscale residual VQ-VAE tokenizer on Russian text."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.nn import functional as F
+from torch.utils.data import DataLoader, Dataset
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from cdlm.ncm_tokenizer import NCMTokenizer, NCMTokenizerConfig
+
+
+class TokenChunkDataset(Dataset):
+    """Memory-mapped fixed-length token chunks written by prepare_ncm_data.py."""
+
+    def __init__(self, path: Path, sequence_length: int) -> None:
+        if not path.is_file():
+            raise FileNotFoundError(f"Dataset file not found: {path}")
+        item_size = np.dtype(np.int32).itemsize
+        file_size = path.stat().st_size
+        row_bytes = sequence_length * item_size
+        if file_size == 0 or file_size % row_bytes:
+            raise RuntimeError(
+                f"{path} size ({file_size}) is not a non-empty multiple "
+                f"of sequence_length={sequence_length}"
+            )
+        self.data = np.memmap(
+            path,
+            mode="r",
+            dtype=np.int32,
+            shape=(file_size // row_bytes, sequence_length),
+        )
+
+    def __len__(self) -> int:
+        return int(self.data.shape[0])
+
+    def __getitem__(self, index: int) -> torch.Tensor:
+        return torch.from_numpy(self.data[index].copy()).long()
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", type=Path, default=Path("data/ncm-wikipedia-ru"))
+    parser.add_argument("--run-dir", type=Path, default=Path("runs/ncm-russian-tokenizer"))
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--amp", choices=("none", "bf16"), default="bf16")
+    parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--grad-accum-steps", type=int, default=4)
+    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--max-steps", type=int, default=2_000, help="0 means no step cap")
+    parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument("--warmup-ratio", type=float, default=0.03)
+    parser.add_argument("--max-grad-norm", type=float, default=1.0)
+    parser.add_argument("--eval-steps", type=int, default=250)
+    parser.add_argument("--save-steps", type=int, default=250)
+    parser.add_argument("--log-steps", type=int, default=25)
+    parser.add_argument("--eval-batches", type=int, default=100)
+    parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--vocab-size", type=int, default=16_000)
+    parser.add_argument("--context-length", type=int, default=256)
+    parser.add_argument("--embed-dim", type=int, default=256)
+    parser.add_argument("--n-heads", type=int, default=8)
+    parser.add_argument("--encoder-layers", type=int, default=0)
+    parser.add_argument("--decoder-layers", type=int, default=1)
+    parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--codebook-size", type=int, default=512)
+    parser.add_argument(
+        "--levels",
+        type=str,
+        default="1,16,32,48,64,80,104,128,152,184,216,256",
+        help="Comma-separated coarse-to-fine sequence lengths; final value must equal context length.",
+    )
+    parser.add_argument("--commitment-cost", type=float, default=0.25)
+    parser.add_argument("--ema-decay", type=float, default=0.99)
+    parser.add_argument("--restart-threshold", type=float, default=0.05)
+    parser.add_argument("--fine-drop-prob", type=float, default=0.5)
+    parser.add_argument("--fine-drop-min-keep", type=int, default=1)
+    parser.add_argument("--resume", type=Path, default=None)
+    args = parser.parse_args()
+
+    positive = {
+        "batch-size": args.batch_size,
+        "grad-accum-steps": args.grad_accum_steps,
+        "epochs": args.epochs,
+        "eval-steps": args.eval_steps,
+        "save-steps": args.save_steps,
+        "log-steps": args.log_steps,
+        "eval-batches": args.eval_batches,
+        "context-length": args.context_length,
+        "embed-dim": args.embed_dim,
+        "n-heads": args.n_heads,
+        "decoder-layers": args.decoder_layers,
+        "codebook-size": args.codebook_size,
+    }
+    for name, value in positive.items():
+        if value <= 0:
+            parser.error(f"--{name} must be positive")
+    if args.max_steps < 0 or args.num_workers < 0:
+        parser.error("--max-steps and --num-workers must be non-negative")
+    if args.learning_rate <= 0 or args.weight_decay < 0:
+        parser.error("learning rate must be positive and weight decay non-negative")
+    if not 0.0 <= args.warmup_ratio < 1.0:
+        parser.error("--warmup-ratio must be in [0, 1)")
+    if args.max_grad_norm <= 0:
+        parser.error("--max-grad-norm must be positive")
+    try:
+        levels = tuple(int(part.strip()) for part in args.levels.split(",") if part.strip())
+    except ValueError as exc:
+        parser.error(f"invalid --levels: {exc}")
+    if not levels or levels[-1] != args.context_length:
+        parser.error("the final --levels value must equal --context-length")
+    return args
+
+
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def choose_device(name: str) -> torch.device:
+    if name == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if name == "cuda" and not torch.cuda.is_available():
+        raise SystemExit("--device cuda requested, but CUDA is not available")
+    return torch.device(name)
+
+
+def make_config(args: argparse.Namespace, vocab_size: int, pad_id: int) -> NCMTokenizerConfig:
+    levels = tuple(int(part.strip()) for part in args.levels.split(",") if part.strip())
+    return NCMTokenizerConfig(
+        vocab_size=vocab_size,
+        context_length=args.context_length,
+        embed_dim=args.embed_dim,
+        n_heads=args.n_heads,
+        encoder_layers=args.encoder_layers,
+        decoder_layers=args.decoder_layers,
+        dropout=args.dropout,
+        codebook_sizes=(args.codebook_size,) * len(levels),
+        levels=levels,
+        commitment_cost=args.commitment_cost,
+        ema_decay=args.ema_decay,
+        restart_threshold=args.restart_threshold,
+        fine_drop_prob=args.fine_drop_prob,
+        fine_drop_min_keep=args.fine_drop_min_keep,
+        pad_token_id=pad_id,
+    )
+
+
+def autocast_context(device: torch.device, enabled: bool):
+    if enabled and device.type == "cuda":
+        return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    return torch.autocast(device_type="cpu", enabled=False)
+
+
+def reconstruction_loss(
+    logits: torch.Tensor, target: torch.Tensor, pad_token_id: int
+) -> torch.Tensor:
+    return F.cross_entropy(
+        logits.float().reshape(-1, logits.shape[-1]),
+        target.reshape(-1),
+        ignore_index=pad_token_id,
+    )
+
+
+@torch.no_grad()
+def evaluate(
+    model: NCMTokenizer,
+    loader: DataLoader,
+    device: torch.device,
+    pad_token_id: int,
+    amp_enabled: bool,
+    max_batches: int,
+) -> dict[str, float]:
+    model.eval()
+    level_loss_sums: list[float] | None = None
+    level_correct: list[int] | None = None
+    codebook_counts: list[torch.Tensor] | None = None
+    token_count = 0
+
+    for batch_index, input_ids in enumerate(loader):
+        if batch_index >= max_batches:
+            break
+        input_ids = input_ids.to(device, non_blocking=True)
+        attention_mask = input_ids.ne(pad_token_id)
+        with autocast_context(device, amp_enabled):
+            output = model(input_ids, attention_mask)
+            prefix_logits = model.decode_multiscales(output.indices, attention_mask)
+
+        if level_loss_sums is None:
+            level_loss_sums = [0.0] * len(prefix_logits)
+            level_correct = [0] * len(prefix_logits)
+            codebook_counts = [
+                torch.zeros(book.codebook_size, device=device, dtype=torch.long)
+                for book in model.quantizer.codebooks
+            ]
+        for level_index, level_ids in enumerate(output.level_indices):
+            codebook_counts[level_index] += torch.bincount(
+                level_ids.reshape(-1),
+                minlength=model.quantizer.codebooks[level_index].codebook_size,
+            )
+        valid_tokens = int(attention_mask.sum().item())
+        if valid_tokens == 0:
+            continue
+        token_count += valid_tokens
+
+        for level_index, logits in enumerate(prefix_logits):
+            loss = reconstruction_loss(logits, input_ids, pad_token_id)
+            predictions = logits.argmax(dim=-1)
+            correct = predictions.eq(input_ids) & attention_mask
+            level_loss_sums[level_index] += float(loss.item()) * valid_tokens
+            level_correct[level_index] += int(correct.sum().item())
+
+    if (
+        not token_count
+        or level_loss_sums is None
+        or level_correct is None
+        or codebook_counts is None
+    ):
+        raise RuntimeError("Validation loader yielded no non-padding tokens")
+
+    metrics: dict[str, float] = {"validation_tokens": float(token_count)}
+    for index, (loss_sum, correct_count) in enumerate(
+        zip(level_loss_sums, level_correct), 1
+    ):
+        metrics[f"level_{index}_ce"] = loss_sum / token_count
+        metrics[f"level_{index}_token_accuracy"] = correct_count / token_count
+    metrics["val_final_ce"] = metrics[f"level_{len(level_loss_sums)}_ce"]
+    metrics["val_final_token_accuracy"] = metrics[
+        f"level_{len(level_loss_sums)}_token_accuracy"
+    ]
+    metrics["val_mean_prefix_ce"] = sum(level_loss_sums) / (
+        token_count * len(level_loss_sums)
+    )
+    for level_index, counts in enumerate(codebook_counts, 1):
+        probabilities = counts.float() / counts.sum().clamp_min(1.0)
+        nonzero = probabilities > 0
+        perplexity = torch.exp(
+            -(probabilities[nonzero] * probabilities[nonzero].log()).sum()
+        )
+        metrics[f"level_{level_index}_codebook_used"] = float((counts > 0).sum().item())
+        metrics[f"level_{level_index}_codebook_utilization"] = float(
+            (counts > 0).float().mean().item()
+        )
+        metrics[f"level_{level_index}_codebook_perplexity"] = float(perplexity.item())
+    return metrics
+
+
+def write_jsonl(path: Path, record: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def save_checkpoint(
+    path: Path,
+    *,
+    model: NCMTokenizer,
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    config: NCMTokenizerConfig,
+    global_step: int,
+    epoch: int,
+    batch_in_epoch: int,
+    best_validation_loss: float,
+    args: argparse.Namespace,
+    data_metadata: dict,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "model": model.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "scheduler": scheduler.state_dict(),
+        "config": config.to_dict(),
+        "global_step": global_step,
+        "epoch": epoch,
+        "batch_in_epoch": batch_in_epoch,
+        "best_validation_loss": best_validation_loss,
+        "seed": args.seed,
+        "data_metadata": data_metadata,
+    }
+    temporary_path = path.with_suffix(path.suffix + ".tmp")
+    torch.save(payload, temporary_path)
+    temporary_path.replace(path)
+
+
+def main() -> int:
+    args = parse_args()
+    set_seed(args.seed)
+    device = choose_device(args.device)
+    args.run_dir.mkdir(parents=True, exist_ok=True)
+
+    metadata_path = args.data_dir / "metadata.json"
+    if not metadata_path.is_file():
+        raise SystemExit(
+            f"Missing {metadata_path}. Run scripts/prepare_ncm_data.py first."
+        )
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    sequence_length = int(metadata["sequence_length"])
+    vocab_size = int(metadata["vocab_size"])
+    pad_id = int(metadata["token_ids"]["[PAD]"])
+    if sequence_length != args.context_length:
+        raise SystemExit(
+            f"Dataset sequence_length={sequence_length}, but model context_length="
+            f"{args.context_length}. Re-run data preparation with matching length."
+        )
+    if vocab_size != args.vocab_size:
+        # The BPE trainer may produce fewer tokens than requested on a small
+        # corpus. The actual vocabulary size in metadata is authoritative.
+        args.vocab_size = vocab_size
+
+    config = make_config(args, vocab_size, pad_id)
+    train_dataset = TokenChunkDataset(args.data_dir / "train.bin", sequence_length)
+    validation_dataset = TokenChunkDataset(
+        args.data_dir / "validation.bin", sequence_length
+    )
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=args.batch_size,
+        shuffle=True,
+        drop_last=len(train_dataset) >= args.batch_size,
+        num_workers=args.num_workers,
+        pin_memory=device.type == "cuda",
+    )
+    validation_loader = DataLoader(
+        validation_dataset,
+        batch_size=args.batch_size,
+        shuffle=False,
+        num_workers=args.num_workers,
+        pin_memory=device.type == "cuda",
+    )
+    if len(train_loader) == 0:
+        raise SystemExit("Training dataset is smaller than one batch.")
+
+    model = NCMTokenizer(config).to(device)
+    amp_enabled = (
+        args.amp == "bf16"
+        and device.type == "cuda"
+        and torch.cuda.is_bf16_supported()
+    )
+    if args.amp == "bf16" and device.type == "cuda" and not amp_enabled:
+        print("BF16 is not supported by this GPU; continuing in FP32.")
+
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay
+    )
+    steps_per_epoch = math.ceil(len(train_loader) / args.grad_accum_steps)
+    planned_steps = steps_per_epoch * args.epochs
+    total_steps = min(planned_steps, args.max_steps) if args.max_steps else planned_steps
+    if total_steps <= 0:
+        raise SystemExit("No optimizer steps are planned.")
+
+    warmup_steps = int(total_steps * args.warmup_ratio)
+
+    def learning_rate_scale(step: int) -> float:
+        if warmup_steps and step < warmup_steps:
+            return max(1e-8, (step + 1) / warmup_steps)
+        progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+        progress = min(max(progress, 0.0), 1.0)
+        return 0.5 * (1.0 + math.cos(math.pi * progress))
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, learning_rate_scale)
+
+    global_step = 0
+    start_epoch = 0
+    resume_batch = 0
+    best_validation_loss = math.inf
+    if args.resume is not None:
+        if not args.resume.is_file():
+            raise SystemExit(f"Checkpoint not found: {args.resume}")
+        checkpoint = torch.load(args.resume, map_location=device, weights_only=True)
+        saved_config = NCMTokenizerConfig.from_dict(checkpoint["config"])
+        if saved_config != config:
+            raise SystemExit("Checkpoint configuration differs from current arguments.")
+        model.load_state_dict(checkpoint["model"])
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        scheduler.load_state_dict(checkpoint["scheduler"])
+        global_step = int(checkpoint["global_step"])
+        start_epoch = int(checkpoint["epoch"])
+        resume_batch = int(checkpoint.get("batch_in_epoch", 0))
+        best_validation_loss = float(
+            checkpoint.get("best_validation_loss", math.inf)
+        )
+        print(f"Resumed {args.resume} at optimizer step {global_step}.")
+
+    print(f"device: {device}; BF16 autocast: {amp_enabled}")
+    print(
+        f"train chunks: {len(train_dataset):,}; validation chunks: "
+        f"{len(validation_dataset):,}; vocab: {vocab_size:,}"
+    )
+    print(
+        f"levels: {config.levels}; codebook sizes: {config.codebook_sizes}; "
+        f"total codes per chunk: {config.total_codes}"
+    )
+    print(
+        f"effective batch: {args.batch_size * args.grad_accum_steps}; "
+        f"planned optimizer steps: {total_steps:,}"
+    )
+    (args.run_dir / "config.json").write_text(
+        json.dumps(config.to_dict(), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    checkpoint_dir = args.run_dir / "checkpoints"
+    log_path = args.run_dir / "metrics.jsonl"
+    stop_training = global_step >= total_steps
+
+    for epoch in range(start_epoch, args.epochs):
+        if stop_training:
+            break
+        model.train()
+        optimizer.zero_grad(set_to_none=True)
+        pending_losses: list[float] = []
+        last_batch_index = -1
+
+        for batch_index, input_ids in enumerate(train_loader):
+            last_batch_index = batch_index
+            if epoch == start_epoch and batch_index < resume_batch:
+                continue
+            input_ids = input_ids.to(device, non_blocking=True)
+            attention_mask = input_ids.ne(pad_id)
+            accumulation_start = (
+                batch_index // args.grad_accum_steps
+            ) * args.grad_accum_steps
+            accumulation_size = min(
+                args.grad_accum_steps,
+                len(train_loader) - accumulation_start,
+            )
+
+            with autocast_context(device, amp_enabled):
+                output = model(input_ids, attention_mask)
+                ce_loss = reconstruction_loss(output.logits, input_ids, pad_id)
+                loss = ce_loss + output.commitment_loss
+
+            (loss / accumulation_size).backward()
+            pending_losses.append(float(loss.detach().item()))
+
+            accumulation_boundary = (
+                (batch_index + 1) % args.grad_accum_steps == 0
+                or batch_index + 1 == len(train_loader)
+            )
+            if not accumulation_boundary:
+                continue
+
+            torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
+            optimizer.step()
+            scheduler.step()
+            optimizer.zero_grad(set_to_none=True)
+            global_step += 1
+
+            if global_step % args.log_steps == 0:
+                record = {
+                    "event": "train",
+                    "step": global_step,
+                    "epoch": epoch + 1,
+                    "train_loss": sum(pending_losses) / max(1, len(pending_losses)),
+                    "learning_rate": scheduler.get_last_lr()[0],
+                    "selected_levels": output.selected_levels,
+                    "commitment_loss": float(output.commitment_loss.detach().item()),
+                    "prefix_perplexity": [
+                        float(value.detach().item()) for value in output.perplexities
+                    ],
+                }
+                write_jsonl(log_path, record)
+                print(json.dumps(record, ensure_ascii=False))
+                pending_losses.clear()
+
+            next_epoch = epoch + 1 if batch_index + 1 == len(train_loader) else epoch
+            next_batch = 0 if next_epoch != epoch else batch_index + 1
+
+            if global_step % args.eval_steps == 0:
+                validation_metrics = evaluate(
+                    model,
+                    validation_loader,
+                    device,
+                    pad_id,
+                    amp_enabled,
+                    args.eval_batches,
+                )
+                model.train()
+                improved = validation_metrics["val_final_ce"] < best_validation_loss
+                if improved:
+                    best_validation_loss = validation_metrics["val_final_ce"]
+                    save_checkpoint(
+                        checkpoint_dir / "best.pt",
+                        model=model,
+                        optimizer=optimizer,
+                        scheduler=scheduler,
+                        config=config,
+                        global_step=global_step,
+                        epoch=next_epoch,
+                        batch_in_epoch=next_batch,
+                        best_validation_loss=best_validation_loss,
+                        args=args,
+                        data_metadata=metadata,
+                    )
+                validation_record = {
+                    "event": "validation",
+                    "step": global_step,
+                    "epoch": epoch + 1,
+                    "best_val_final_ce": best_validation_loss,
+                    **validation_metrics,
+                }
+                write_jsonl(log_path, validation_record)
+                print(json.dumps(validation_record, ensure_ascii=False))
+
+            if global_step % args.save_steps == 0:
+                save_checkpoint(
+                    checkpoint_dir / "latest.pt",
+                    model=model,
+                    optimizer=optimizer,
+                    scheduler=scheduler,
+                    config=config,
+                    global_step=global_step,
+                    epoch=next_epoch,
+                    batch_in_epoch=next_batch,
+                    best_validation_loss=best_validation_loss,
+                    args=args,
+                    data_metadata=metadata,
+                )
+
+            if global_step >= total_steps:
+                stop_training = True
+                break
+
+        if last_batch_index >= 0 and not stop_training:
+            validation_metrics = evaluate(
+                model,
+                validation_loader,
+                device,
+                pad_id,
+                amp_enabled,
+                args.eval_batches,
+            )
+            model.train()
+            improved = validation_metrics["val_final_ce"] < best_validation_loss
+            if improved:
+                best_validation_loss = validation_metrics["val_final_ce"]
+                save_checkpoint(
+                    checkpoint_dir / "best.pt",
+                    model=model,
+                    optimizer=optimizer,
+                    scheduler=scheduler,
+                    config=config,
+                    global_step=global_step,
+                    epoch=epoch + 1,
+                    batch_in_epoch=0,
+                    best_validation_loss=best_validation_loss,
+                    args=args,
+                    data_metadata=metadata,
+                )
+            write_jsonl(
+                log_path,
+                {
+                    "event": "validation",
+                    "step": global_step,
+                    "epoch": epoch + 1,
+                    "best_val_final_ce": best_validation_loss,
+                    **validation_metrics,
+                },
+            )
+            save_checkpoint(
+                checkpoint_dir / "latest.pt",
+                model=model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                config=config,
+                global_step=global_step,
+                epoch=epoch + 1,
+                batch_in_epoch=0,
+                best_validation_loss=best_validation_loss,
+                args=args,
+                data_metadata=metadata,
+            )
+
+    # Always validate and write a checkpoint for the exact final model state,
+    # even when max_steps is not divisible by eval_steps/save_steps.
+    final_metrics = evaluate(
+        model,
+        validation_loader,
+        device,
+        pad_id,
+        amp_enabled,
+        args.eval_batches,
+    )
+    final_improved = final_metrics["val_final_ce"] < best_validation_loss
+    if final_improved:
+        best_validation_loss = final_metrics["val_final_ce"]
+        save_checkpoint(
+            checkpoint_dir / "best.pt",
+            model=model,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            config=config,
+            global_step=global_step,
+            epoch=args.epochs,
+            batch_in_epoch=0,
+            best_validation_loss=best_validation_loss,
+            args=args,
+            data_metadata=metadata,
+        )
+    write_jsonl(
+        log_path,
+        {
+            "event": "final_validation",
+            "step": global_step,
+            "best_val_final_ce": best_validation_loss,
+            **final_metrics,
+        },
+    )
+    save_checkpoint(
+        checkpoint_dir / "latest.pt",
+        model=model,
+        optimizer=optimizer,
+        scheduler=scheduler,
+        config=config,
+        global_step=global_step,
+        epoch=args.epochs,
+        batch_in_epoch=0,
+        best_validation_loss=best_validation_loss,
+        args=args,
+        data_metadata=metadata,
+    )
+
+    if not (checkpoint_dir / "latest.pt").is_file():
+        save_checkpoint(
+            checkpoint_dir / "latest.pt",
+            model=model,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            config=config,
+            global_step=global_step,
+            epoch=args.epochs,
+            batch_in_epoch=0,
+            best_validation_loss=best_validation_loss,
+            args=args,
+            data_metadata=metadata,
+        )
+    if not (checkpoint_dir / "best.pt").is_file():
+        save_checkpoint(
+            checkpoint_dir / "best.pt",
+            model=model,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            config=config,
+            global_step=global_step,
+            epoch=args.epochs,
+            batch_in_epoch=0,
+            best_validation_loss=best_validation_loss,
+            args=args,
+            data_metadata=metadata,
+        )
+
+    print(f"Training finished at step {global_step}.")
+    print(f"Latest checkpoint: {checkpoint_dir / 'latest.pt'}")
+    print(f"Best checkpoint:  {checkpoint_dir / 'best.pt'}")
+    print(f"Metrics:           {log_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
