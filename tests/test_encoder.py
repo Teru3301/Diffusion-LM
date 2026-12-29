@@ -123,6 +123,10 @@ def test_feature_reconstruction_loss_is_optional_and_weighted() -> None:
         regularized.cross_entropy + 0.25 * regularized.feature_reconstruction,
     )
     assert len(regularized.feature_per_level) == len(output.cumulative_representations)
+    # The auxiliary feature objective is applied only to the final cumulative prefix.
+    torch.testing.assert_close(
+        regularized.feature_reconstruction, regularized.feature_per_level[-1]
+    )
     assert torch.isfinite(regularized.feature_reconstruction)
     assert regularized.feature_reconstruction >= 0
 
