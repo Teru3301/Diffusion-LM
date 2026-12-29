@@ -660,6 +660,16 @@ python scripts/train_encoder.py \
   --max-steps 2000
 ```
 
+После обучения можно просмотреть исходные validation-фрагменты и реконструкции каждого префикса (в новом терминале снова активировать окружение):
+
+```bash
+source .venv/bin/activate
+python scripts/evaluate_encoder.py \\
+  --checkpoint runs/encoder-wikipedia-ru/checkpoints/best.pt \\
+  --split validation \\
+  --num-examples 4
+```
+
 Данные скачиваются с Hugging Face при подготовке корпуса; для этого шага требуется сетевой доступ. Если обучение прервано, после активации окружения его можно продолжить из последнего checkpoint:
 
 ```bash
