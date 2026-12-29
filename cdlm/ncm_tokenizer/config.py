@@ -50,7 +50,7 @@ class NCMTokenizerConfig:
     commitment_cost: float = 0.25
     ema_decay: float = 0.99
     ema_epsilon: float = 1e-5
-    restart_threshold: float = 0.05
+    restart_threshold: float = 0.0
     quant_resi_ratio: float = 0.5
     pre_quant_groupnorm: int = 8
     fine_drop_prob: float = 0.5
