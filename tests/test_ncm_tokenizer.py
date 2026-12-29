@@ -188,3 +188,20 @@ def test_russian_byte_level_bpe_roundtrip() -> None:
         encoded = tokenizer.encode(text).ids
         assert encoded
         assert tokenizer.decode(encoded) == text
+
+
+
+def test_ema_ignores_invalid_padding_positions() -> None:
+    codebook = EMAVectorQuantizer(
+        codebook_size=8,
+        embed_dim=4,
+        decay=0.9,
+        epsilon=1e-5,
+        restart_threshold=0.0,
+    ).train()
+    vectors = torch.tensor([[[1.0, 0.0, 0.0, 0.0], [1000.0, 1000.0, 1000.0, 1000.0]]])
+    valid_mask = torch.tensor([[True, False]])
+    before = codebook.ema_count.clone()
+    _, _, _ = codebook(vectors, valid_mask=valid_mask)
+    changed = codebook.ema_count - before * codebook.decay
+    assert int((changed > 0).sum().item()) == 1

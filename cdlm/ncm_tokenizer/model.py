@@ -190,7 +190,9 @@ class NCMTokenizer(nn.Module):
 
         padding_mask = self._make_padding_mask(input_ids, attention_mask)
         features = self.encoder(input_ids, padding_mask)
-        quantized: ResidualQuantizerOutput = self.quantizer(features)
+        quantized: ResidualQuantizerOutput = self.quantizer(
+            features, valid_mask=~padding_mask
+        )
         logits = self.decoder(quantized.z_q, padding_mask)
         return NCMTokenizerOutput(
             logits=logits,
@@ -212,7 +214,7 @@ class NCMTokenizer(nn.Module):
             self.eval()
             padding_mask = self._make_padding_mask(input_ids, attention_mask)
             features = self.encoder(input_ids, padding_mask)
-            return self.quantizer(features).indices
+            return self.quantizer(features, valid_mask=~padding_mask).indices
         finally:
             self.train(was_training)
 
@@ -227,7 +229,10 @@ class NCMTokenizer(nn.Module):
         was_training = self.training
         try:
             self.eval()
-            z_q = self.quantizer.decode(indices, num_levels=num_levels)
+            valid_mask = ~padding_mask
+            z_q = self.quantizer.decode(
+                indices, num_levels=num_levels, valid_mask=valid_mask
+            )
             if attention_mask is None:
                 padding_mask = torch.zeros(
                     indices.shape[0],
@@ -253,7 +258,18 @@ class NCMTokenizer(nn.Module):
         was_training = self.training
         try:
             self.eval()
-            latent_prefixes = self.quantizer.decode_prefixes(indices)
+            if attention_mask is None:
+                valid_mask = torch.ones(
+                    indices.shape[0], self.config.context_length,
+                    device=indices.device, dtype=torch.bool,
+                )
+            else:
+                if attention_mask.shape != (indices.shape[0], self.config.context_length):
+                    raise ValueError("attention_mask must have shape [batch, context_length]")
+                valid_mask = attention_mask.to(device=indices.device, dtype=torch.bool)
+            latent_prefixes = self.quantizer.decode_prefixes(
+                indices, valid_mask=valid_mask
+            )
             if attention_mask is None:
                 padding_mask = torch.zeros(
                     indices.shape[0],

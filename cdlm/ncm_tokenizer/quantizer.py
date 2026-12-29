@@ -96,8 +96,10 @@ class EMAVectorQuantizer(nn.Module):
                 self.ema_count[dead] = 1.0
                 self.ema_sum[dead] = replacement
 
-    def forward(self, vectors: Tensor) -> tuple[Tensor, Tensor, Tensor]:
-        """Quantize [B, L, D] vectors and optionally update EMA codebook."""
+    def forward(
+        self, vectors: Tensor, valid_mask: Tensor | None = None
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Quantize [B, L, D] vectors and update EMA using valid positions only."""
         if vectors.ndim != 3 or vectors.shape[-1] != self.embedding.shape[-1]:
             raise ValueError("vectors must have shape [batch, length, embed_dim]")
         batch, length, width = vectors.shape
@@ -105,11 +107,19 @@ class EMAVectorQuantizer(nn.Module):
         distances = self._distances(flat)
         indices = distances.argmin(dim=-1).view(batch, length)
 
-        if self.training:
-            self._update_ema(flat, indices)
+        if valid_mask is None:
+            valid_flat = torch.ones(batch * length, device=vectors.device, dtype=torch.bool)
+        else:
+            if valid_mask.shape != (batch, length):
+                raise ValueError("valid_mask must have shape [batch, length]")
+            valid_flat = valid_mask.to(device=vectors.device, dtype=torch.bool).reshape(-1)
+
+        valid_indices = indices.reshape(-1)[valid_flat]
+        if self.training and valid_indices.numel() > 0:
+            self._update_ema(flat[valid_flat], valid_indices)
 
         quantized = F.embedding(indices, self.embedding).to(vectors.dtype)
-        counts = torch.bincount(indices.reshape(-1), minlength=self.codebook_size).float()
+        counts = torch.bincount(valid_indices, minlength=self.codebook_size).float()
         probabilities = counts / counts.sum().clamp_min(1.0)
         nonzero = probabilities > 0
         perplexity = torch.exp(
@@ -198,10 +208,20 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
             align_corners=False,
         ).transpose(1, 2).contiguous()
 
+    def _resize_valid_mask(self, valid_mask: Tensor, target_length: int) -> Tensor:
+        if valid_mask.shape[1] == target_length:
+            return valid_mask
+        valid_fraction = F.interpolate(
+            valid_mask.float().unsqueeze(1), size=target_length, mode="area"
+        ).squeeze(1)
+        return valid_fraction > 0
+
     def _level_contribution(self, code_vectors: Tensor, level_index: int) -> Tensor:
         return self.quant_resi[level_index](self._upsample(code_vectors))
 
-    def forward(self, z: Tensor) -> ResidualQuantizerOutput:
+    def forward(
+        self, z: Tensor, valid_mask: Tensor | None = None
+    ) -> ResidualQuantizerOutput:
         if z.ndim != 3:
             raise ValueError("z must have shape [batch, context_length, embed_dim]")
         if z.shape[1] != self.context_length or z.shape[2] != self.embed_dim:
@@ -209,10 +229,18 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
                 f"expected [batch, {self.context_length}, {self.embed_dim}], "
                 f"got {tuple(z.shape)}"
             )
+        if valid_mask is None:
+            valid_mask = torch.ones(z.shape[:2], device=z.device, dtype=torch.bool)
+        elif valid_mask.shape != z.shape[:2]:
+            raise ValueError("valid_mask must have shape [batch, context_length]")
+        else:
+            valid_mask = valid_mask.to(device=z.device, dtype=torch.bool)
 
         target = z.float()
         residual = target.detach().clone()
         cumulative = torch.zeros_like(target)
+        loss_mask = valid_mask.unsqueeze(-1).to(target.dtype)
+        loss_denominator = (loss_mask.sum() * self.embed_dim).clamp_min(1.0)
         level_indices: list[Tensor] = []
         prefixes: list[Tensor] = []
         perplexities: list[Tensor] = []
@@ -220,19 +248,26 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
 
         for level_index, level_length in enumerate(self.levels):
             level_input = self._downsample(residual, level_length)
+            level_valid = self._resize_valid_mask(valid_mask, level_length)
             quantized_level, indices, perplexity = self.codebooks[level_index](
-                level_input
+                level_input, valid_mask=level_valid
+            )
+            quantized_level = quantized_level.masked_fill(
+                ~level_valid.unsqueeze(-1), 0.0
             )
             contribution = self._level_contribution(quantized_level, level_index)
             cumulative = cumulative + contribution
             residual = residual - contribution.detach()
 
-            # Match the NCM tokenizer objective: every cumulative prefix is
-            # encouraged to approximate the same pre-quantization features.
-            loss = loss + self.commitment_cost * F.mse_loss(
-                cumulative.detach(), target
-            )
-            loss = loss + F.mse_loss(cumulative, target.detach())
+            # Every cumulative prefix is trained against the same target, but
+            # padded positions do not contribute to the commitment objective.
+            prefix_error = (
+                (cumulative.detach() - target).square() * loss_mask
+            ).sum() / loss_denominator
+            quantized_error = (
+                (cumulative - target.detach()).square() * loss_mask
+            ).sum() / loss_denominator
+            loss = loss + self.commitment_cost * prefix_error + quantized_error
 
             level_indices.append(indices)
             prefixes.append(cumulative)
@@ -270,7 +305,9 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         )
 
     @torch.no_grad()
-    def decode_prefixes(self, indices: Tensor) -> tuple[Tensor, ...]:
+    def decode_prefixes(
+        self, indices: Tensor, valid_mask: Tensor | None = None
+    ) -> tuple[Tensor, ...]:
         """Reconstruct latent sequences for every prefix from packed codes."""
         if indices.ndim != 2:
             raise ValueError("indices must have shape [batch, total_codes]")
@@ -278,6 +315,15 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
             raise ValueError(
                 f"expected {self.total_codes} packed codes, got {indices.shape[1]}"
             )
+        if valid_mask is None:
+            valid_mask = torch.ones(
+                indices.shape[0], self.context_length,
+                device=indices.device, dtype=torch.bool,
+            )
+        elif valid_mask.shape != (indices.shape[0], self.context_length):
+            raise ValueError("valid_mask must have shape [batch, context_length]")
+        else:
+            valid_mask = valid_mask.to(device=indices.device, dtype=torch.bool)
         cumulative = torch.zeros(
             indices.shape[0],
             self.context_length,
@@ -293,9 +339,10 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
                 level_ids >= self.codebooks[level_index].codebook_size
             ):
                 raise ValueError(f"code index out of range at level {level_index}")
+            level_valid = self._resize_valid_mask(valid_mask, level_length)
             quantized = F.embedding(
                 level_ids, self.codebooks[level_index].embedding
-            )
+            ).masked_fill(~level_valid.unsqueeze(-1), 0.0)
             contribution = self._level_contribution(quantized, level_index)
             cumulative = cumulative + contribution
             outputs.append(cumulative.clone())
@@ -303,9 +350,12 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         return tuple(outputs)
 
     @torch.no_grad()
-    def decode(self, indices: Tensor, num_levels: int | None = None) -> Tensor:
+    def decode(
+        self, indices: Tensor, num_levels: int | None = None,
+        valid_mask: Tensor | None = None,
+    ) -> Tensor:
         """Decode packed discrete codes into one cumulative latent sequence."""
-        prefixes = self.decode_prefixes(indices)
+        prefixes = self.decode_prefixes(indices, valid_mask=valid_mask)
         if num_levels is None:
             num_levels = len(prefixes)
         if not 1 <= num_levels <= len(prefixes):
