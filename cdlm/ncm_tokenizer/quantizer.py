@@ -48,6 +48,74 @@ class EMAVectorQuantizer(nn.Module):
     def codebook_size(self) -> int:
         return int(self.embedding.shape[0])
 
+    @torch.no_grad()
+    def initialize_from_kmeans(
+        self, vectors: Tensor, iterations: int = 10
+    ) -> None:
+        """Initialize embeddings and EMA statistics from representative vectors.
+
+        A data-dependent initialization avoids starting every scale with
+        unit-normal vectors when the residual distribution has a very
+        different magnitude or geometry.
+        """
+        if vectors.ndim != 2 or vectors.shape[1] != self.embedding.shape[1]:
+            raise ValueError(
+                "vectors must have shape [num_vectors, embed_dim]"
+            )
+        if iterations <= 0:
+            raise ValueError("iterations must be positive")
+        if vectors.shape[0] < self.codebook_size:
+            raise ValueError(
+                f"k-means needs at least {self.codebook_size} vectors; "
+                f"got {vectors.shape[0]}"
+            )
+        samples = vectors.detach().to(
+            device=self.embedding.device, dtype=torch.float32
+        )
+        if not torch.isfinite(samples).all():
+            raise ValueError("k-means vectors must be finite")
+
+        centers = samples[
+            torch.randperm(samples.shape[0], device=samples.device)[
+                : self.codebook_size
+            ]
+        ].clone()
+        for _ in range(iterations):
+            distances = (
+                samples.square().sum(dim=1, keepdim=True)
+                + centers.square().sum(dim=1).unsqueeze(0)
+                - 2.0 * samples @ centers.t()
+            )
+            assignments = distances.argmin(dim=1)
+            counts = torch.bincount(
+                assignments, minlength=self.codebook_size
+            ).to(samples.dtype)
+            sums = torch.zeros_like(centers)
+            sums.index_add_(0, assignments, samples)
+
+            nonempty = counts > 0
+            updated = centers.clone()
+            updated[nonempty] = sums[nonempty] / counts[nonempty].unsqueeze(1)
+            empty = (~nonempty).nonzero(as_tuple=False).flatten()
+            if empty.numel():
+                nearest_distance = distances.min(dim=1).values
+                replacement_ids = nearest_distance.topk(
+                    min(empty.numel(), samples.shape[0])
+                ).indices
+                if replacement_ids.numel() < empty.numel():
+                    extra = torch.randint(
+                        samples.shape[0],
+                        (empty.numel() - replacement_ids.numel(),),
+                        device=samples.device,
+                    )
+                    replacement_ids = torch.cat((replacement_ids, extra))
+                updated[empty] = samples[replacement_ids]
+            centers = updated
+
+        self.embedding.copy_(centers.to(self.embedding.dtype))
+        self.ema_count.fill_(1.0)
+        self.ema_sum.copy_(centers.to(self.ema_sum.dtype))
+
     def _distances(self, vectors: Tensor) -> Tensor:
         vectors = vectors.float()
         codebook = self.embedding.float()
