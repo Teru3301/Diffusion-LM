@@ -687,6 +687,15 @@ python scripts/train_encoder.py \
 
 ### 11.5. Исправление совместимости tokenizers (2026-12-29)
 
-По результатам первого пользовательского запуска обнаружено, что импорт `trainers` из верхнего namespace `tokenizers` завершается ImportError в установленном окружении Python 3.14. Исправлено в кодовой ветке `dev/encoder-training`: `BpeTrainer` импортируется напрямую из `tokenizers.trainers`. Commit: `decebe16f25bb9b0f7fc5bacc36cd6e911db6061`.
+Первый пользовательский запуск показал, что установленная версия `tokenizers 1.0.1` несовместима с используемым кодом обучения BPE: в ней отсутствуют `tokenizers.trainers` и `BpeTrainer`. Поэтому предыдущая попытка исправить импорт через `from tokenizers.trainers import BpeTrainer` не решила проблему.
 
-Пользовательский запуск до исправления: 9 тестов прошли, один тест tokenizer упал; подготовка корпуса остановилась на том же ImportError, а последующее сообщение об отсутствии `metadata.json` было следствием неуспешной подготовки. После получения исправления необходимо повторить `python -m pytest -q`, затем запустить подготовку корпуса. До повторного запуска совместимость не считается подтверждённой.
+Уточнение по API: ветка `tokenizers 1.x` содержит breaking changes относительно прежнего Python API; документация Hugging Face для trainers указывает, что этот API относится к прежней поверхности и требует отдельной миграции. Версия `0.23.1` поддерживает Python 3.14 и сохраняет ожидаемый `tokenizers.trainers.BpeTrainer` API. Источники: [release notes 0.23.1](https://github.com/huggingface/tokenizers/releases/tag/v0.23.1), [Python trainers API](https://huggingface.co/docs/tokenizers/python/master/quicktour.html).
+
+Исправление теперь делается на уровне зависимости, а не новым угадыванием пути импорта:
+- В `requirements.txt` ветки `dev/encoder-training` закреплён диапазон `tokenizers>=0.23.1,<1.0`.
+- Импорт `BpeTrainer` в `cdlm/encoder/data.py` остаётся `from tokenizers.trainers import BpeTrainer`, как ожидает API 0.x.
+- Commit ограничения зависимости: `0960bce1a7be0a63ed1a09f450c42eab34e1dcfd`.
+
+Диагностика пользователя: Python `3.14.10`, `tokenizers 1.0.1`, `pip check` не обнаружил конфликтов. Повторный запуск тестов после commit `decebe16f25bb9b0f7fc5bacc36cd6e911db6061` всё ещё завершился с одним падением и девятью успешными тестами; причина установлена как несовместимая major-версия библиотеки, а не повреждённое окружение.
+
+Для применения ограничения в существующем окружении выполнить `python -m pip install --upgrade "tokenizers>=0.23.1,<1.0"`, затем проверить фактическую версию, наличие `BpeTrainer` и тесты. До получения нового пользовательского вывода совместимость и подготовка корпуса не считаются подтверждёнными.
