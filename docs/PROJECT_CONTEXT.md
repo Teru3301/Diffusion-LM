@@ -907,3 +907,13 @@ python scripts/evaluate_ncm_tokenizer.py \
 3. Только после этого решать, стоит ли продолжать тренировку и нужно ли менять fine-level dropout, quant_resi или веса prefix reconstruction loss.
 
 K-means инициализация остаётся необязательной; random initialization не меняется по умолчанию. Не утверждать, что tokenizer завершён, пока качество текста на validation не подтверждено.
+
+
+Качественная проверка k-means smoke checkpoint на двух validation examples (`scripts/evaluate_ncm_tokenizer.py`, step 20) показала, что реконструкции пока нечитаемы: от L01 до L07 преобладают запятые/точки/пустые позиции; в L08–L12 появляются отдельные русские и латинские фрагменты, но целостного текста нет. Это ожидаемо после всего 20 optimizer steps и не подтверждает качество токенизатора.
+
+Сравнение двух checkpoint на одинаковом validation loader (16 batch, 6,726 tokens):
+- random-init: final CE 9.10325, token accuracy 0.03360; большинство уровней использует 1 код;
+- k-means-init: final CE 9.23290, token accuracy 0.10734; активно используются сотни кодов на большинстве уровней.
+Так что k-means существенно повышает argmax token accuracy и исправляет codebook collapse, но текущая cross-entropy немного хуже и обе реконструкции остаются неудовлетворительными. CE и argmax accuracy могут расходиться из-за калибровки/уверенности распределения logits; не выбирать вариант только по одному показателю.
+
+Следующий шаг — controlled longer pilot с k-means init, новым run directory, периодической validation и визуальным контролем reconstructions. Не resume-ить smoke checkpoint: из-за остановки по max_steps после короткого запуска финальный checkpoint маркируется epoch=args.epochs; безопаснее сделать свежий run с k-means init. Предлагаемый pilot: 500 optimizer steps, batch size 2, grad accumulation 2, eval/save каждые 100 steps, validation 32 batch, k-means init на 256 batches. До этого не менять архитектуру или уровневые веса.
