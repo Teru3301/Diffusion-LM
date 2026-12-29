@@ -889,3 +889,21 @@ python scripts/evaluate_ncm_tokenizer.py \
 
 
 Обновление после первого пользовательского запуска k-means smoke tests (2026-12-30): локальный pytest выявил нестабильность теста начальной кластеризации — случайная выборка начальных центров иногда выбирала несколько точек из одного плотного кластера, а empty-cluster recovery не всегда восстанавливал пропущенную группу. Вместо ослабления assertion метод `initialize_from_kmeans` изменён на k-means++ seeding с выбором центров пропорционально квадрату расстояния до ближайшего выбранного центра. Исправление находится в коммите `750db8e848094ea4d300a36578e3a95c41dec050`; GitHub Actions для него поставлен в очередь. Не запускать повторный GPU smoke run до прохождения CI и локального `python -m pytest -q`.
+
+
+Пользовательский k-means smoke run (commit `750db8e848094ea4d300a36578e3a95c41dec050`) завершился на 20 optimizer steps. Локально подтверждено `28 passed`; GitHub Actions для этого commit завершился `success` (run 52637769526).
+
+Существенный результат: прежний codebook collapse практически устранён. Диагностика последнего checkpoint на 128 batch / 256 последовательностях показала:
+- L01: 132/512 использованных кодов, perplexity 98.12 (на этом уровне только один вектор на последовательность, поэтому статистика ограничена количеством примеров);
+- L02–L11: 294–387 использованных кодов из 512, perplexity 137–219;
+- L12: 436/512 использованных кодов, perplexity 228.58.
+До k-means на сопоставимом диагностическом наборе L12 использовал только 2/512 кодов при perplexity 1.01. Это подтверждает, что data-dependent initialization устраняет основной наблюдавшийся коллапс assignment distribution.
+
+На validation, 16 batch / 6,726 tokens, итоговая token accuracy выросла до 10.7%; CE по уровням: минимум около L03 (9.048), затем постепенно растёт и составляет 9.233 на L12. То есть дополнительные уровни повышают долю точных argmax токенов, но ухудшают average cross-entropy на данном коротком pilot. Это требует отдельного анализа, не следует считать итоговую реконструкцию хорошей только из-за исправленного utilization.
+
+Следующие обязательные проверки перед длительным обучением:
+1. Сравнить random-init checkpoint `runs/ncm-russian-tokenizer-smoke/checkpoints/latest.pt` и k-means checkpoint `runs/ncm-russian-tokenizer-smoke-kmeans/checkpoints/latest.pt` на одном и том же validation loader (16 batch, batch size 2) — старый random-init training run был валидирован только на 2 batch, поэтому его исходные CE напрямую несопоставимы.
+2. Запустить `scripts/evaluate_ncm_tokenizer.py` на k-means checkpoint для нескольких одних и тех же validation examples; вручную оценить читабельность coarse/fine реконструкций и появление деградации на последних уровнях.
+3. Только после этого решать, стоит ли продолжать тренировку и нужно ли менять fine-level dropout, quant_resi или веса prefix reconstruction loss.
+
+K-means инициализация остаётся необязательной; random initialization не меняется по умолчанию. Не утверждать, что tokenizer завершён, пока качество текста на validation не подтверждено.
