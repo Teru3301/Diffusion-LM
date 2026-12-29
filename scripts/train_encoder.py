@@ -77,6 +77,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--warmup-ratio", type=float, default=0.03)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
+    parser.add_argument(
+        "--feature-loss-weight",
+        type=float,
+        default=0.0,
+        help="Weight for normalized cumulative-feature reconstruction loss; 0 disables it.",
+    )
     parser.add_argument("--log-steps", type=int, default=25)
     parser.add_argument("--eval-steps", type=int, default=250)
     parser.add_argument("--save-steps", type=int, default=250)
@@ -130,6 +136,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--warmup-ratio must be in [0, 1)")
     if args.max_grad_norm <= 0:
         parser.error("--max-grad-norm must be positive")
+    if not math.isfinite(args.feature_loss_weight) or args.feature_loss_weight < 0:
+        parser.error("--feature-loss-weight must be finite and non-negative")
     return args
 
 
@@ -158,10 +166,14 @@ def evaluate(
     pad_token_id: int,
     amp_enabled: bool,
     max_batches: int,
+    feature_loss_weight: float = 0.0,
 ) -> dict[str, float]:
     model.eval()
     level_loss_sums: list[float] | None = None
     level_correct: list[int] | None = None
+    residual_square_sums: list[float] | None = None
+    target_energy_sum = 0.0
+    feature_element_count = 0
     token_count = 0
 
     for batch_index, input_ids in enumerate(loader):
@@ -175,36 +187,78 @@ def evaluate(
 
         with autocast_context(device, amp_enabled):
             output = model(input_ids, attention_mask)
-            losses = diagnostic_reconstruction_loss(output, input_ids, attention_mask)
+            losses = diagnostic_reconstruction_loss(
+                output,
+                input_ids,
+                attention_mask,
+                feature_loss_weight=feature_loss_weight,
+            )
 
         if level_loss_sums is None:
-            level_loss_sums = [0.0] * len(losses.per_level)
-            level_correct = [0] * len(losses.per_level)
+            level_count = len(losses.per_level)
+            level_loss_sums = [0.0] * level_count
+            level_correct = [0] * level_count
+            residual_square_sums = [0.0] * level_count
         token_count += valid_tokens
 
-        for level_index, (loss, logits) in enumerate(
-            zip(losses.per_level, output.diagnostic_logits)
+        valid_feature_mask = attention_mask.unsqueeze(-1).to(dtype=torch.float32)
+        target_features = output.initial_features.float()
+        target_energy_sum += float(
+            (target_features.square() * valid_feature_mask).sum().item()
+        )
+        feature_element_count += valid_tokens * target_features.size(-1)
+
+        for level_index, (loss, logits, cumulative) in enumerate(
+            zip(losses.per_level, output.diagnostic_logits, output.cumulative_representations)
         ):
             level_loss_sums[level_index] += float(loss.item()) * valid_tokens
             predictions = logits.argmax(dim=-1)
             correct = predictions.eq(input_ids) & attention_mask
             level_correct[level_index] += int(correct.sum().item())
 
-    if not token_count or level_loss_sums is None or level_correct is None:
+            residual = target_features - cumulative.float()
+            residual_square_sums[level_index] += float(
+                (residual.square() * valid_feature_mask).sum().item()
+            )
+
+    if (
+        not token_count
+        or level_loss_sums is None
+        or level_correct is None
+        or residual_square_sums is None
+    ):
         raise RuntimeError("Validation loader yielded no non-padding tokens")
 
     metrics: dict[str, float] = {}
     per_level_losses = []
-    for index, (loss_sum, correct_count) in enumerate(zip(level_loss_sums, level_correct), 1):
+    per_level_feature_errors = []
+    for index, (loss_sum, correct_count, residual_square_sum) in enumerate(
+        zip(level_loss_sums, level_correct, residual_square_sums), 1
+    ):
         loss_value = loss_sum / token_count
         accuracy = correct_count / token_count
+        feature_error = residual_square_sum / max(target_energy_sum, 1e-8)
+        residual_rms = math.sqrt(
+            residual_square_sum / max(feature_element_count, 1)
+        )
         metrics[f"level_{index}_ce"] = loss_value
         metrics[f"level_{index}_token_accuracy"] = accuracy
+        metrics[f"level_{index}_feature_rel_mse"] = feature_error
+        metrics[f"level_{index}_residual_rms"] = residual_rms
         per_level_losses.append(loss_value)
+        per_level_feature_errors.append(feature_error)
+
     metrics["val_loss"] = sum(per_level_losses) / len(per_level_losses)
+    metrics["val_feature_reconstruction"] = (
+        sum(per_level_feature_errors) / len(per_level_feature_errors)
+    )
+    metrics["val_objective"] = (
+        metrics["val_loss"]
+        + feature_loss_weight * metrics["val_feature_reconstruction"]
+    )
+    metrics["feature_loss_weight"] = feature_loss_weight
     metrics["validation_tokens"] = float(token_count)
     return metrics
-
 
 def write_jsonl(path: Path, record: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -236,6 +290,7 @@ def save_checkpoint(
         "epoch": next_epoch,
         "batch_in_epoch": next_batch,
         "best_validation_loss": best_validation_loss,
+        "feature_loss_weight": args.feature_loss_weight,
         "seed": args.seed,
         "data_metadata": data_metadata,
     }
@@ -377,6 +432,12 @@ def main() -> int:
         global_step = int(checkpoint["global_step"])
         start_epoch = int(checkpoint["epoch"])
         resume_batch = int(checkpoint.get("batch_in_epoch", 0))
+        checkpoint_feature_weight = float(checkpoint.get("feature_loss_weight", 0.0))
+        if not math.isclose(checkpoint_feature_weight, args.feature_loss_weight, rel_tol=0.0, abs_tol=1e-12):
+            raise SystemExit(
+                "Cannot --resume with a different --feature-loss-weight; use --init-from "
+                "to start a new controlled experiment with a fresh optimizer/scheduler."
+            )
         best_validation_loss = float(checkpoint.get("best_validation_loss", math.inf))
         print(
             f"Resumed {args.resume} at optimizer step {global_step}, "
@@ -401,7 +462,8 @@ def main() -> int:
     )
     print(
         f"effective batch size: {args.batch_size * args.grad_accum_steps}; "
-        f"planned optimizer steps: {total_steps:,}"
+        f"planned optimizer steps: {total_steps:,}; "
+        f"feature loss weight: {args.feature_loss_weight:g}"
     )
 
     stop_training = global_step >= total_steps
@@ -413,6 +475,8 @@ def main() -> int:
         model.train()
         optimizer.zero_grad(set_to_none=True)
         running_losses: list[float] = []
+        running_cross_entropies: list[float] = []
+        running_feature_losses: list[float] = []
         last_batch_index = -1
 
         for batch_index, input_ids in enumerate(train_loader):
@@ -424,7 +488,12 @@ def main() -> int:
             attention_mask = input_ids.ne(pad_token_id)
             with autocast_context(device, amp_enabled):
                 output = model(input_ids, attention_mask)
-                losses = diagnostic_reconstruction_loss(output, input_ids, attention_mask)
+                losses = diagnostic_reconstruction_loss(
+                    output,
+                    input_ids,
+                    attention_mask,
+                    feature_loss_weight=args.feature_loss_weight,
+                )
 
             window_start = (batch_index // args.grad_accum_steps) * args.grad_accum_steps
             window_size = min(
@@ -432,6 +501,8 @@ def main() -> int:
             )
             (losses.total / window_size).backward()
             running_losses.append(float(losses.total.detach().item()))
+            running_cross_entropies.append(float(losses.cross_entropy.detach().item()))
+            running_feature_losses.append(float(losses.feature_reconstruction.detach().item()))
 
             is_accumulation_boundary = (
                 (batch_index + 1) % args.grad_accum_steps == 0
@@ -452,11 +523,16 @@ def main() -> int:
                     "step": global_step,
                     "epoch": epoch + 1,
                     "train_loss": sum(running_losses) / max(1, len(running_losses)),
+                    "train_cross_entropy": sum(running_cross_entropies) / max(1, len(running_cross_entropies)),
+                    "train_feature_reconstruction": sum(running_feature_losses) / max(1, len(running_feature_losses)),
+                    "feature_loss_weight": args.feature_loss_weight,
                     "learning_rate": scheduler.get_last_lr()[0],
                 }
                 write_jsonl(log_path, record)
                 print(json.dumps(record, ensure_ascii=False))
                 running_losses.clear()
+                running_cross_entropies.clear()
+                running_feature_losses.clear()
 
             next_epoch = epoch + 1 if batch_index + 1 == len(train_loader) else epoch
             next_batch = 0 if next_epoch != epoch else batch_index + 1
@@ -480,6 +556,7 @@ def main() -> int:
                     pad_token_id=pad_token_id,
                     amp_enabled=amp_enabled,
                     max_batches=args.eval_batches,
+                    feature_loss_weight=args.feature_loss_weight,
                 )
                 improved = validation_metrics["val_loss"] < best_validation_loss
                 if improved:
@@ -542,6 +619,7 @@ def main() -> int:
                     pad_token_id=pad_token_id,
                     amp_enabled=amp_enabled,
                     max_batches=args.eval_batches,
+                    feature_loss_weight=args.feature_loss_weight,
                 )
                 improved = validation_metrics["val_loss"] < best_validation_loss
                 if improved:
