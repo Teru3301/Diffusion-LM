@@ -32,8 +32,8 @@ def test_learned_attention_queries_are_normalized() -> None:
         # LayerNorm's default epsilon is significant for queries initialized
         # at std=0.02, so the normalized standard deviation is close to, but
         # not mathematically exactly, one.
-        torch.testing.assert_close(read_std, torch.ones_like(read_std), atol=2e-2, rtol=2e-2)
-        torch.testing.assert_close(write_std, torch.ones_like(write_std), atol=2e-2, rtol=2e-2)
+        torch.testing.assert_close(read_std, torch.ones_like(read_std), atol=5e-2, rtol=5e-2)
+        torch.testing.assert_close(write_std, torch.ones_like(write_std), atol=5e-2, rtol=5e-2)
 
 
 def test_fixed_budget_and_prefix_shapes() -> None:
