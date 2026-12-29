@@ -126,6 +126,8 @@ def test_fine_drop_samples_a_nonempty_prefix() -> None:
 
 
 def test_resume_restores_lr_for_extended_schedule() -> None:
+    from scripts.train_ncm_tokenizer import restore_scheduler_lr_for_step
+
     parameter_old = torch.nn.Parameter(torch.tensor(1.0))
     optimizer_old = torch.optim.AdamW([parameter_old], lr=1.0)
     scheduler_old = torch.optim.lr_scheduler.LambdaLR(
