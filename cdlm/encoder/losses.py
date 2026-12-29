@@ -26,12 +26,13 @@ def diagnostic_reconstruction_loss(
     level_weights: tuple[float, ...] | None = None,
     feature_loss_weight: float = 0.0,
 ) -> DiagnosticLoss:
-    """Score each prefix with token CE and optional feature reconstruction.
+    """Score every prefix with CE and optionally reconstruct features at the final prefix.
 
-    Feature reconstruction measures how closely each cumulative prefix
+    Feature reconstruction measures how closely the final cumulative prefix
     reproduces the detached initial feature sequence. It is normalized by the
-    valid-token energy of that target, so its scale is comparable across
-    batches and feature magnitudes. Padding positions are excluded.
+    valid-token energy of that target; padding positions are excluded.
+    Per-level feature errors are still returned for diagnostics, but only the
+    final prefix contributes feature-reconstruction gradients.
 
     A zero feature_loss_weight preserves the original CE-only training
     objective. This remains a diagnostic encoder objective, not the final
@@ -94,9 +95,9 @@ def diagnostic_reconstruction_loss(
             (squared_error * feature_mask).sum() / target_energy
         )
 
-    feature_reconstruction = sum(
-        loss * weight for loss, weight in zip(feature_per_level, weights)
-    ) / normalizer
+    # Apply the auxiliary feature target once, at the final cumulative prefix.
+    # CE remains supervised at every prefix through the weighted average above.
+    feature_reconstruction = feature_per_level[-1]
     total = cross_entropy + feature_loss_weight * feature_reconstruction
 
     return DiagnosticLoss(
