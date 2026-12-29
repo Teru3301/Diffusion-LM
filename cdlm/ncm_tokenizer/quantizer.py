@@ -32,11 +32,14 @@ class EMAVectorQuantizer(nn.Module):
         decay: float,
         epsilon: float,
         restart_threshold: float,
+        initial_scale: float = 1.0,
     ) -> None:
         super().__init__()
-        # The released NCM tokenizer initializes EMA codebooks from a standard
-        # normal distribution and seeds EMA sums/counts consistently.
-        initial = torch.randn(codebook_size, embed_dim)
+        # The latent variance depends on the pooling scale: area-resizing a
+        # normalized full-resolution sequence to L positions reduces each
+        # feature's standard deviation by approximately sqrt(L / context).
+        # Scale each codebook to the expected magnitude of its own level.
+        initial = torch.randn(codebook_size, embed_dim) * float(initial_scale)
         self.register_buffer("embedding", initial)
         self.register_buffer("ema_count", torch.ones(codebook_size))
         self.register_buffer("ema_sum", initial.clone())
@@ -176,8 +179,15 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         self.fine_drop_prob = float(fine_drop_prob)
         self.fine_drop_min_keep = int(fine_drop_min_keep)
         self.codebooks = nn.ModuleList(
-            EMAVectorQuantizer(size, embed_dim, ema_decay, ema_epsilon, restart_threshold)
-            for size in codebook_sizes
+            EMAVectorQuantizer(
+                size,
+                embed_dim,
+                ema_decay,
+                ema_epsilon,
+                restart_threshold,
+                initial_scale=(level / self.context_length) ** 0.5,
+            )
+            for level, size in zip(self.levels, codebook_sizes)
         )
         self.quant_resi = nn.ModuleList(
             ResidualPhi(embed_dim, quant_resi_ratio) for _ in levels
