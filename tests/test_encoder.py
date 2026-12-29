@@ -103,3 +103,38 @@ def test_invalid_inputs_fail_early() -> None:
 def test_config_rejects_non_increasing_levels() -> None:
     with pytest.raises(ValueError, match="must increase"):
         EncoderConfig(latent_counts=(4, 4, 8))
+
+
+
+def test_feature_reconstruction_loss_is_optional_and_weighted() -> None:
+    model = ResidualNCMEncoder(tiny_config())
+    ids = torch.tensor([[1, 2, 3, 0], [4, 5, 0, 0]])
+    mask = ids.ne(0)
+    output = model(ids, mask)
+
+    baseline = diagnostic_reconstruction_loss(output, ids, mask)
+    regularized = diagnostic_reconstruction_loss(
+        output, ids, mask, feature_loss_weight=0.25
+    )
+
+    torch.testing.assert_close(baseline.total, baseline.cross_entropy)
+    torch.testing.assert_close(
+        regularized.total,
+        regularized.cross_entropy + 0.25 * regularized.feature_reconstruction,
+    )
+    assert len(regularized.feature_per_level) == len(output.cumulative_representations)
+    assert torch.isfinite(regularized.feature_reconstruction)
+    assert regularized.feature_reconstruction >= 0
+
+    regularized.total.backward()
+    assert model.levels[0].write_queries.grad is not None
+    assert model.levels[-1].delta_scale.grad is not None
+
+
+def test_feature_reconstruction_loss_rejects_negative_weight() -> None:
+    model = ResidualNCMEncoder(tiny_config())
+    ids = torch.tensor([[1, 2, 3]])
+    output = model(ids)
+
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        diagnostic_reconstruction_loss(output, ids, feature_loss_weight=-0.1)
