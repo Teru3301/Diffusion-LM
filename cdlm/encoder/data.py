@@ -44,10 +44,12 @@ def train_bpe_tokenizer(
 ):
     """Train a byte-level BPE tokenizer; tokenizers is imported only on use."""
     try:
-        from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+        from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+        from tokenizers.trainers import BpeTrainer
     except ImportError as exc:  # pragma: no cover - depends on optional env setup
         raise RuntimeError(
-            "The 'tokenizers' package is required. Install project requirements first."
+            "A compatible Hugging Face 'tokenizers' package is required. "
+            "Install or upgrade it with: python -m pip install --upgrade tokenizers"
         ) from exc
 
     if vocab_size <= len(SPECIAL_TOKENS) + 256:
@@ -57,7 +59,7 @@ def train_bpe_tokenizer(
     byte_level = pre_tokenizers.ByteLevel(add_prefix_space=False)
     tokenizer.pre_tokenizer = byte_level
     tokenizer.decoder = decoders.ByteLevel()
-    trainer = trainers.BpeTrainer(
+    trainer = BpeTrainer(
         vocab_size=vocab_size,
         min_frequency=min_frequency,
         special_tokens=SPECIAL_TOKENS,
