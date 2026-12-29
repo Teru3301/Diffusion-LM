@@ -717,7 +717,7 @@ python scripts/train_encoder.py \
 
 ### Экспериментальное исправление
 
-Создана отдельная кодовая ветка `dev/encoder-query-attention-fix` от `dev/encoder-training`, HEAD на момент записи: `a7a4d7cf75e7af7ed84b8d9653ded397a0434ac2`.
+Создана отдельная кодовая ветка `dev/encoder-query-attention-fix` от `dev/encoder-training`, HEAD на момент записи: `5146e7e43c2ab90dc7eb134b83de356c80a8a8e0`.
 
 Изменения:
 - В `ResidualLatentLevel` добавлены `read_query_norm` и `write_query_norm` (LayerNorm).
@@ -729,6 +729,7 @@ python scripts/train_encoder.py \
 - `48cb30986327cb2f610a9523efbfd8a77b61faa8` — нормализация queries перед cross-attention.
 - `99596ac405db8a842f005610b73cc767ce61038e` — тест нормализации learned queries.
 - `a7a4d7cf75e7af7ed84b8d9653ded397a0434ac2` — warm-start через `--init-from`.
+- `5146e7e43c2ab90dc7eb134b83de356c80a8a8e0` — допуск epsilon LayerNorm в тесте нормализованных queries.
 
 Это диагностическое исправление, а не утверждение, что архитектура уже исправлена. Тесты после изменения, warm-start и GPU обучение пока не запускались ассистентом; пользовательская проверка обязательна.
 
