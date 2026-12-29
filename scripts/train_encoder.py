@@ -249,9 +249,8 @@ def evaluate(
         per_level_feature_errors.append(feature_error)
 
     metrics["val_loss"] = sum(per_level_losses) / len(per_level_losses)
-    metrics["val_feature_reconstruction"] = (
-        sum(per_level_feature_errors) / len(per_level_feature_errors)
-    )
+    # The training objective applies feature reconstruction only to the final prefix.
+    metrics["val_feature_reconstruction"] = per_level_feature_errors[-1]
     metrics["val_objective"] = (
         metrics["val_loss"]
         + feature_loss_weight * metrics["val_feature_reconstruction"]
