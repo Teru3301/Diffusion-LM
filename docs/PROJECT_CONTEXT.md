@@ -806,7 +806,7 @@ python scripts/evaluate_encoder.py \\
 - fine-level dropout probability: 0.5, minimum retained prefix: 1 level;
 - training defaults: batch size 2, gradient accumulation 4, 3 epochs, cap 2 000 optimizer steps, LR 3e-4.
 
-Расписание уровней основано на 12-level TinyStories schedule официального NCM, масштабированном с context 128 до 256. Меньший codebook и embed dimension выбраны как стартовая адаптация под доступную VRAM; это не точная копия опубликованного checkpoint/config и должно проверяться экспериментально.
+Расписание уровней основано на 12-level TinyStories schedule официального NCM: уровни после самого грубого one-code global level увеличены примерно вдвое при переходе от context 128 к 256. Первый глобальный уровень оставлен длиной 1. Меньший codebook и embed dimension выбраны как стартовая адаптация под доступную VRAM; это не точная копия опубликованного checkpoint/config и должно проверяться экспериментально.
 
 Паддинг последних чанков учитывается отдельно: padded positions исключаются из EMA статистик и feature commitment objective; вклад уровня маскируется после upsampling, чтобы он не протекал в padded позиции следующих residual уровней.
 
@@ -860,7 +860,7 @@ python scripts/evaluate_ncm_tokenizer.py \
 
 Кодовая ветка создана и содержит реализацию и тесты. Последний commit на момент записи: ed8e9573a0d7ce9a7ee0c9546168ff264a62998a (Make EMA dead-code restart test deterministic).
 
-**Тесты и обучение пока не подтверждены запуском.** В среде ассистента клонирование GitHub-репозитория завершилось ошибкой DNS (Could not resolve host: github.com), поэтому pytest, локальный smoke test и GPU training фактически не выполнялись. GitHub Actions workflow добавлен, но доступный статус runs для последних push-коммитов не вернул запусков; CI нельзя считать пройденным. Пользовательский GPU запуск и присланные логи остаются необходимыми.
+**CPU unit tests подтверждены GitHub Actions; обучение ещё не запускалось.** На commit ed8e9573a0d7ce9a7ee0c9546168ff264a62998a GitHub Actions успешно завершил шаги Python compileall и pytest; по состоянию на последнюю проверку тестовый шаг имеет conclusion=success, при этом служебный post-job cleanup ещё выполняется. Предыдущие три CI-запуска падали только на некорректном ожидании теста dead-code restart; после уточнения проверки новый test step прошёл. В среде ассистента локальное клонирование GitHub остаётся недоступным из-за DNS, поэтому локальный pytest и smoke test здесь не выполнялись. GPU training, качество реконструкций и codebook utilization на русском корпусе пока не проверены и требуют пользовательского запуска.
 
 Первый критерий оценки — не только снижение итогового CE: проверять, что CE улучшается coarse-to-fine, промежуточные уровни действительно дают полезную частичную реконструкцию, codebook utilization/perplexity не схлопываются, русский текст восстанавливается читаемо, а результат сохраняется на независимом validation split. До анализа этих результатов не утверждать, что tokenizer работает или что целевая информационная ёмкость доказана.
 
