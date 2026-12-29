@@ -156,9 +156,11 @@ def test_dead_code_restart_keeps_ema_statistics_consistent() -> None:
     vectors = torch.tensor([[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]])
     _, indices, _ = codebook(vectors)
     assert indices.shape == (1, 2)
+    restarted = codebook.ema_count.eq(1.0)
+    assert restarted.any()
     torch.testing.assert_close(
-        codebook.embedding[1:],
-        codebook.ema_sum[1:] / codebook.ema_count[1:].unsqueeze(1),
+        codebook.embedding[restarted],
+        codebook.ema_sum[restarted] / codebook.ema_count[restarted].unsqueeze(1),
     )
 
 
