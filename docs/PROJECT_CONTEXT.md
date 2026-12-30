@@ -1191,3 +1191,41 @@ python scripts/evaluate_ncm_reconstruction.py \\
 
 Для текущих 3 654 validation chunks и batch size 2 это 1 827 batches. Сохранить JSON и реконструкции/метрики как baseline; только после разбора полного result переходить к длительному resume run. Для планируемого run используются `--max-steps 85000` как общий total-step limit, `--warmup-steps 1000` и `--min-learning-rate 3e-5`; это не 85 000 дополнительных шагов от checkpoint.
 
+
+
+### 13.11. Полная validation-контрольная точка baseline (2026-12-30)
+
+Пользователь запустил новый aggregate evaluator на локальной CUDA/BF16 машине с checkpoint `runs/ncm-russian-tokenizer-kmeans-5000/checkpoints/best.pt` (global step 4250), branch `dev/ncm-tokenizer-eval-hardening`, commit `5fb78fc0f61e395b12621b1ff4325bb4d2ebca73`.
+
+Полный validation split обработан успешно:
+- 3 654 sequences;
+- 802 310 валидных non-PAD tokens;
+- 1 827 batches, batch size 2;
+- device CUDA, BF16 autocast включён;
+- агрегатный JSON сохранён пользователем: `runs/ncm-russian-tokenizer-kmeans-5000/full-validation.json`.
+
+Итоговый L12:
+- CE = 4.2694905;
+- token-level exact accuracy = 0.5281537 (52.8154%);
+- exact sequence accuracy = 0.00109469 (0.10947%, то есть 4 из 3 654 последовательностей).
+
+Coarse-to-fine динамика:
+- L01: CE 7.7817, token accuracy 5.1608%, exact sequence accuracy 1/3 654;
+- L06: CE 6.6456, token accuracy 21.9712%, exact sequence accuracy 1/3 654;
+- L09: CE 5.3107, token accuracy 38.9062%, exact sequence accuracy 3/3 654;
+- L12: CE 4.2695, token accuracy 52.8154%, exact sequence accuracy 4/3 654.
+
+CE снижается на каждом из 12 уровней, token accuracy монотонно растёт. Это подтверждает, что последующие residual levels дают полезный вклад в reconstruction, и на данном baseline нет признака ухудшения CE на fine levels.
+
+Masked codebook diagnostics:
+- L01: 32/512 codes used, perplexity 8.4123, effective utilization 1.643%;
+- L02: 134/512, perplexity 78.0314;
+- L03: 204/512, perplexity 164.6253;
+- L04–L07: 357–455 codes used;
+- L08–L10: 490–506 codes used;
+- L11–L12: 512/512 codes used; L12 perplexity 283.1193, effective utilization 55.297%.
+
+Интерпретация: основные иерархические levels не collapsed; coarse global L01 имеет существенно более низкую разнообразность и остаётся диагностируемым ограничением. Exact sequence accuracy ожидаемо намного ниже token accuracy и должна отслеживаться как отдельная метрика. Результат 52.8154% является full-split baseline для этого checkpoint, не целевым результатом и не основанием менять архитектуру до продолжительного controlled run.
+
+**Следующий эксперимент:** продолжить ту же модель с `runs/ncm-russian-tokenizer-kmeans-5000/checkpoints/best.pt`, без k-means повторно и без изменения архитектуры, используя общий max step 85 000, warmup 1 000, cosine LR floor 3e-5, batch 2 × grad accumulation 2, новый run directory `runs/ncm-russian-tokenizer-kmeans-85000/`. При обучении оставить быстрые validation batches=32 каждые 1 000 optimizer steps; полный evaluator запускать на промежуточных контрольных точках (рекомендуемые интервалы — каждые 10 000 global steps) и обязательно в конце. Не перезаписывать baseline run/checkpoint/JSON.
+
