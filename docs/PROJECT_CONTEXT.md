@@ -1323,4 +1323,4 @@ python scripts/evaluate_ncm_reconstruction.py \
 4. Не менять tokenizer, dataset revision, модельные размеры или loss/optimizer параметры внутри этого run; все ablations — отдельные run directories.
 5. Не коммитить локальные datasets, checkpoints, training logs и JSON artifacts в Git; в репозитории сохранять только документированное описание и итоговые агрегаты.
 
-Открытый PR #1, его CI-статус и branch HEAD — отдельные от GPU run artifacts. Перед продолжением кодовой работы перепроверить PR и актуальные branch HEADs; не считать PR смерженным без подтверждения GitHub.
+На момент фиксации GitHub подтверждает для PR #1 состояние `open`, `merged=false`, `mergeable=true`; head — `dev/ncm-tokenizer-eval-hardening` на SHA `5fb78fc0f61e395b12621b1ff4325bb4d2ebca73`, base — `dev/ncm-russian-tokenizer`. По последней проверке оба относящихся к PR GitHub Actions runs (#25 push и #26 PR check) завершились успешно. PR остаётся открытым, не смержен. Этот PR и его CI — отдельные от GPU run artifacts; перед следующей кодовой работой всё равно перепроверить PR и актуальные branch HEADs.
