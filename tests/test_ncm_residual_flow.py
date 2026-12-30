@@ -36,13 +36,21 @@ def test_residual_flow_tracks_actual_phi_contributions_and_prefix_identity():
     measurements = collect_level_measurements(
         quantizer, features, attention_mask
     )
+    with torch.inference_mode():
+        reference = quantizer(features, valid_mask=attention_mask)
 
     cumulative = torch.zeros_like(features)
-    for measurement in measurements:
+    for level_index, measurement in enumerate(measurements):
         cumulative = cumulative + measurement.contribution
         torch.testing.assert_close(
             measurement.residual_after,
             features - cumulative,
+            atol=1e-6,
+            rtol=1e-6,
+        )
+        torch.testing.assert_close(
+            measurement.residual_after,
+            features - reference.prefixes[level_index],
             atol=1e-6,
             rtol=1e-6,
         )
