@@ -140,8 +140,11 @@ class NCMTokenizer(nn.Module):
 
     The tokenizer is trained to reconstruct the input token sequence from a
     hierarchy of discrete residual codes. Each hierarchy level has its own
-    codebook and sequence length. During training, fine-level dropout randomly
-    truncates the decoder input so coarse prefixes learn to reconstruct text.
+    codebook and sequence length. During training, a prefix-selection policy
+    chooses the cumulative hierarchy depth used by the text reconstruction
+    decoder. The default policy remains legacy fine-level dropout; a training
+    script can explicitly override the selected prefix without changing the
+    model configuration.
     """
 
     def __init__(self, config: NCMTokenizerConfig | None = None) -> None:
@@ -175,6 +178,7 @@ class NCMTokenizer(nn.Module):
         self,
         input_ids: Tensor,
         attention_mask: Tensor | None = None,
+        selected_levels: int | None = None,
     ) -> NCMTokenizerOutput:
         if input_ids.ndim != 2:
             raise ValueError("input_ids must have shape [batch, context_length]")
@@ -191,7 +195,9 @@ class NCMTokenizer(nn.Module):
         padding_mask = self._make_padding_mask(input_ids, attention_mask)
         features = self.encoder(input_ids, padding_mask)
         quantized: ResidualQuantizerOutput = self.quantizer(
-            features, valid_mask=~padding_mask
+            features,
+            valid_mask=~padding_mask,
+            selected_levels=selected_levels,
         )
         logits = self.decoder(quantized.z_q, padding_mask)
         return NCMTokenizerOutput(
