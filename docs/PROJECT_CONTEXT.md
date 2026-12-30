@@ -664,9 +664,9 @@ python scripts/train_encoder.py \
 
 ```bash
 source .venv/bin/activate
-python scripts/evaluate_encoder.py \\
-  --checkpoint runs/encoder-wikipedia-ru/checkpoints/best.pt \\
-  --split validation \\
+python scripts/evaluate_encoder.py \
+  --checkpoint runs/encoder-wikipedia-ru/checkpoints/best.pt \
+  --split validation \
   --num-examples 4
 ```
 
@@ -744,14 +744,14 @@ git switch dev/encoder-query-attention-fix
 git pull --ff-only origin dev/encoder-query-attention-fix
 source .venv/bin/activate
 python -m pytest -q
-python scripts/train_encoder.py \\
-  --init-from runs/encoder-wikipedia-ru/checkpoints/best.pt \\
-  --run-dir runs/encoder-wikipedia-ru-queryfix-pilot \\
-  --device auto \\
-  --batch-size 2 \\
-  --grad-accum-steps 4 \\
-  --epochs 3 \\
-  --max-steps 1000 \\
+python scripts/train_encoder.py \
+  --init-from runs/encoder-wikipedia-ru/checkpoints/best.pt \
+  --run-dir runs/encoder-wikipedia-ru-queryfix-pilot \
+  --device auto \
+  --batch-size 2 \
+  --grad-accum-steps 4 \
+  --epochs 3 \
+  --max-steps 1000 \
   --learning-rate 1e-4
 ```
 
@@ -759,12 +759,12 @@ python scripts/train_encoder.py \\
 
 ```bash
 source .venv/bin/activate
-python scripts/evaluate_encoder.py \\
-  --checkpoint runs/encoder-wikipedia-ru-queryfix-pilot/checkpoints/best.pt \\
-  --data-dir data/encoder-wikipedia-ru \\
-  --split validation \\
-  --num-examples 8 \\
-  --seed 42 \\
+python scripts/evaluate_encoder.py \
+  --checkpoint runs/encoder-wikipedia-ru-queryfix-pilot/checkpoints/best.pt \
+  --data-dir data/encoder-wikipedia-ru \
+  --split validation \
+  --num-examples 8 \
+  --seed 42 \
   --device auto
 ```
 
@@ -1070,19 +1070,19 @@ Validation (32 batches, 14,410 tokens) последовательно улучш
 
 ~~~bash
 source .venv/bin/activate
-python scripts/train_ncm_tokenizer.py \\
-  --device auto \\
-  --batch-size 2 \\
-  --grad-accum-steps 2 \\
-  --epochs 6 \\
-  --max-steps 85000 \\
-  --eval-steps 1000 \\
-  --save-steps 1000 \\
-  --log-steps 100 \\
-  --eval-batches 32 \\
-  --warmup-steps 1000 \\
-  --min-learning-rate 3e-5 \\
-  --resume runs/ncm-russian-tokenizer-kmeans-5000/checkpoints/best.pt \\
+python scripts/train_ncm_tokenizer.py \
+  --device auto \
+  --batch-size 2 \
+  --grad-accum-steps 2 \
+  --epochs 6 \
+  --max-steps 85000 \
+  --eval-steps 1000 \
+  --save-steps 1000 \
+  --log-steps 100 \
+  --eval-batches 32 \
+  --warmup-steps 1000 \
+  --min-learning-rate 3e-5 \
+  --resume runs/ncm-russian-tokenizer-kmeans-5000/checkpoints/best.pt \
   --run-dir runs/ncm-russian-tokenizer-kmeans-85000
 ~~~
 
@@ -1178,14 +1178,14 @@ runs/ncm-russian-tokenizer-384d-4096/
 
 ~~~bash
 source .venv/bin/activate
-python scripts/evaluate_ncm_reconstruction.py \\
-  --checkpoint runs/ncm-russian-tokenizer-kmeans-5000/checkpoints/best.pt \\
-  --data-dir data/ncm-wikipedia-ru \\
-  --split validation \\
-  --batch-size 2 \\
-  --max-batches 0 \\
-  --device auto \\
-  --amp bf16 \\
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-kmeans-5000/checkpoints/best.pt \
+  --data-dir data/ncm-wikipedia-ru \
+  --split validation \
+  --batch-size 2 \
+  --max-batches 0 \
+  --device auto \
+  --amp bf16 \
   --output runs/ncm-russian-tokenizer-kmeans-5000/full-validation.json
 ~~~
 
@@ -1246,7 +1246,7 @@ Masked codebook diagnostics:
 
 #### 13.12.1. Quick validation (не полный split)
 
-Все приведённые ниже validation значения получены на первых 64 validation sequences (32 batches × batch size 2), то есть на фиксированной небольшой подвыборке, а не на всём validation split. Для этой подвыборки в отчёте step 38 000 было 14 410 valid tokens. При последовательном использовании `shuffle=False` это те же первые примеры на каждом eval; метрики полезны как временной сигнал, но не как unbiased full-validation estimate.
+Все приведённые ниже validation значения получены на первых 64 validation sequences (32 batches × batch size 2), то есть на фиксированной небольшой подвыборке, а не на всём validation split. Для этой подвыборки в отчёте step 38 000 было 14 410 valid tokens. При последовательном использовании `shuffle=False` это те же первые примеры на каждом eval; метрики полезны как временной сигнал, но не как оценку на полном validation split без смещения.
 
 | Global step | Final CE | Token accuracy |
 |---:|---:|---:|
@@ -1284,7 +1284,7 @@ Masked codebook diagnostics:
 На step 47 000 quick validation:
 - L01: 64 assignments, 28/512 used codes, perplexity 14.95;
 - L12: 14 410 assignments, 354/512 used codes, perplexity 202.39;
-- для fine levels в предоставленном отчёте reported used-code share был примерно 35–53%.
+- для fine levels в предоставленном отчёте доля использованных кодов составляла примерно 35–53%.
 
 Training log summaries в присланном диапазоне показывали train loss примерно 3.1–4.0, commitment loss около 1.3–1.45, среднее число выбранных уровней около 8.5–9.6; prefix perplexity был около 1.9 на L01 и около 120 на L12.
 
@@ -1298,19 +1298,19 @@ Training log summaries в присланном диапазоне показыв
 Промежуточные quick-validation метрики выглядят обнадёживающе: на фиксированной 64-sequence подвыборке token accuracy поднялась примерно с 52.36% около step 4 250 до 93.62% на step 47 000, а CE снизилась до 0.2861. Это **не** full-validation результат и не основание объявлять достигнутой целевую точность. Архитектурных изменений по этим логам не принимать; сначала измерить полный held-out split.
 
 Следующий обязательный шаг — запустить aggregate evaluator на полном validation split отдельно для лучшего и последнего сохранённого checkpoint run:
- 
+
 ~~~bash
 source .venv/bin/activate
-python scripts/evaluate_ncm_reconstruction.py \\
-  --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/best.pt \\
-  --data-dir data/ncm-wikipedia-ru --split validation \\
-  --batch-size 2 --max-batches 0 --device auto --amp bf16 \\
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/best.pt \
+  --data-dir data/ncm-wikipedia-ru --split validation \
+  --batch-size 2 --max-batches 0 --device auto --amp bf16 \
   --output runs/ncm-russian-tokenizer-kmeans-85000/full-validation-best.json
 
-python scripts/evaluate_ncm_reconstruction.py \\
-  --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/latest.pt \\
-  --data-dir data/ncm-wikipedia-ru --split validation \\
-  --batch-size 2 --max-batches 0 --device auto --amp bf16 \\
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/latest.pt \
+  --data-dir data/ncm-wikipedia-ru --split validation \
+  --batch-size 2 --max-batches 0 --device auto --amp bf16 \
   --output runs/ncm-russian-tokenizer-kmeans-85000/full-validation-latest.json
 ~~~
 
