@@ -99,6 +99,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--restart-threshold", type=float, default=0.0)
     parser.add_argument("--fine-drop-prob", type=float, default=0.5)
     parser.add_argument("--fine-drop-min-keep", type=int, default=1)
+    parser.add_argument(
+        "--prefix-sampling-strategy",
+        choices=("legacy_nested_dropout", "uniform"),
+        default="legacy_nested_dropout",
+        help=(
+            "Training-only policy for choosing the reconstruction prefix. "
+            "'uniform' samples one prefix uniformly from 1..num_levels; "
+            "'legacy_nested_dropout' preserves the checkpoint-era behavior."
+        ),
+    )
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument(
         "--kmeans-init-batches",
@@ -159,7 +169,36 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def set_seed(seed: int) -> None:
+def choose_training_prefix(
+    num_levels: int,
+    strategy: str,
+    device: torch.device,
+    generator: torch.Generator | None = None,
+) -> int | None:
+    """Choose the prefix used for text reconstruction in one microbatch.
+
+    The legacy strategy returns None so the quantizer applies its original
+    fine-level dropout behavior. Uniform sampling returns one integer in
+    [1, num_levels], with every hierarchy prefix having equal probability.
+    """
+    if num_levels <= 0:
+        raise ValueError("num_levels must be positive")
+    if strategy == "legacy_nested_dropout":
+        return None
+    if strategy == "uniform":
+        return int(
+            torch.randint(
+                1,
+                num_levels + 1,
+                (),
+                device=device,
+                generator=generator,
+            ).item()
+        )
+    raise ValueError(f"Unsupported prefix sampling strategy: {strategy}")
+
+
+def set_seed(seed: int) -> None;
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -505,6 +544,7 @@ def save_checkpoint(
         "batch_in_epoch": batch_in_epoch,
         "best_validation_loss": best_validation_loss,
         "seed": args.seed,
+        "prefix_sampling_strategy": args.prefix_sampling_strategy,
         "codebook_initialization": (
             "kmeans" if args.kmeans_init_batches > 0 else "random"
         ),
@@ -623,6 +663,14 @@ def main() -> int:
         best_validation_loss = float(
             checkpoint.get("best_validation_loss", math.inf)
         )
+        saved_prefix_strategy = checkpoint.get(
+            "prefix_sampling_strategy", "legacy_nested_dropout"
+        )
+        if saved_prefix_strategy != args.prefix_sampling_strategy:
+            print(
+                "Changing prefix sampling strategy from "
+                f"{saved_prefix_strategy!r} to {args.prefix_sampling_strategy!r}."
+            )
         if global_step < total_steps:
             restore_scheduler_lr_for_step(optimizer, scheduler, global_step)
         print(
@@ -657,6 +705,7 @@ def main() -> int:
         f"effective batch: {args.batch_size * args.grad_accum_steps}; "
         f"planned optimizer steps: {total_steps:,}"
     )
+    print(f"prefix sampling strategy: {args.prefix_sampling_strategy}")
     (args.run_dir / "config.json").write_text(
         json.dumps(config.to_dict(), ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -691,8 +740,17 @@ def main() -> int:
                 len(train_loader) - accumulation_start,
             )
 
+            selected_levels = choose_training_prefix(
+                config.num_levels,
+                args.prefix_sampling_strategy,
+                device,
+            )
             with autocast_context(device, amp_enabled):
-                output = model(input_ids, attention_mask)
+                output = model(
+                    input_ids,
+                    attention_mask,
+                    selected_levels=selected_levels,
+                )
                 ce_loss = reconstruction_loss(output.logits, input_ids, pad_id)
                 loss = ce_loss + output.commitment_loss
 
@@ -724,6 +782,7 @@ def main() -> int:
                     "event": "train",
                     "step": global_step,
                     "epoch": epoch + 1,
+                    "prefix_sampling_strategy": args.prefix_sampling_strategy,
                     "train_loss": sum(pending_losses) / max(1, len(pending_losses)),
                     "learning_rate": scheduler.get_last_lr()[0],
                     "selected_levels": sum(pending_selected_levels)
