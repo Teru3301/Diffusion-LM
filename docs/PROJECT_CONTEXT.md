@@ -1912,3 +1912,57 @@ python scripts/evaluate_ncm_reconstruction.py \\
 
 Checkpoints, tokenizer/data artifacts и оба JSON остаются локальными; в Git фиксируется только текстовый экспериментальный отчёт. Эти full-validation результаты предоставлены пользователем; локальное повторное выполнение evaluation или pytest со стороны ассистента не заявляется.
 
+#### 13.17.4. Промежуточные результаты learned L1, physical batch 16 (2026-12-31)
+
+Пользователь запустил новый scratch training с нуля после реализации learned L1 sampling/cascade в ветке `dev/ncm-learned-l1-sampling`. Результаты переданы в `config(1).json` и `metrics(1).jsonl`; обучение на момент последней записи продолжается.
+
+**Run и конфигурация**
+- run directory: `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/`;
+- scratch initialization, без resume; все 12 codebooks размера 4096 инициализированы k-means из 512 training batches, по 8192 vectors на каждый уровень;
+- physical batch size 16, gradient accumulation 2, effective optimizer batch 32;
+- CUDA + BF16 autocast; learning rate 3e-4, weight decay 0.01, warmup 1000, cosine floor 3e-5;
+- EMA decay 0.9801; seed 42;
+- `legacy_nested_dropout`, `fine_drop_prob=0.5`, `fine_drop_min_keep=1`;
+- `learned_l1_sampling=true`, `learned_l1_cascade=true`, cascade base 4;
+- codebook sizes `(4096,) * 12`; уровни `(1,16,32,48,64,80,104,128,152,184,216,256)`; vocab 16 000, context 256, embedding dim 256;
+- train split: 68 767 chunks; validation split: 3 654 chunks.
+
+Последняя строка train log в предоставленном JSONL — global step 15 300 (epoch 8): train loss 3.0488, commitment loss 1.0731, mean selected levels 8.65, LR 2.8634e-4. Это не означает, что run завершён.
+
+##### Quick-validation: динамика
+
+Все приведённые ниже validation events используют 512 sequences и 108 967 valid tokens. Это примерно 14.0% validation sequences и 13.6% validation tokens полного split, а не full validation.
+
+| Global step | L12 CE | L12 token accuracy | Mean prefix CE | L1 used codes / 4096 | L1 perplexity |
+|---:|---:|---:|---:|---:|---:|
+| 1 000 | 2.729958 | 69.4449% | 5.781775 | 6 | 3.51 |
+| 2 000 | 0.987861 | 88.3855% | 4.845267 | 9 | 5.53 |
+| 5 000 | 0.324068 | 95.1187% | 4.141507 | 14 | 11.50 |
+| 10 000 | 0.145953 | 97.1735% | 3.781431 | 44 | 23.79 |
+| 12 000 | 0.125791 | 97.5222% | 3.742636 | 191 | 102.87 |
+| 15 043 | **0.093263** | **97.9865%** | **3.724171** | **282** | **197.25** |
+
+На последней validation event (step 15 043) per-level показатели:
+- L1: CE 7.9798, token accuracy 4.2380%, 512 assignments, 282 distinct used codes, perplexity 197.25;
+- L8: CE 2.2311, token accuracy 54.4825%;
+- L11: CE 0.7286, token accuracy 79.5424%;
+- L12: CE 0.0933, token accuracy 97.9865%, exact sequence accuracy 5.8594% (30/512).
+- L12 codebook: 3 714/4 096 used codes, perplexity 1 190.66.
+
+##### Что можно считать улучшением на текущем этапе
+
+1. **Финальная реконструкция по L12 заметно улучшилась в ходе текущего run:** между validation step 1 000 и 15 043 final CE снизился с 2.7300 до 0.0933, а token accuracy выросла с 69.44% до 97.99%. Mean prefix CE снизился с 5.7818 до 3.7242.
+2. **L1 постепенно выходит из начального assignment collapse:** число различных назначенных кодов на quick-validation выросло с 6 (step 1 000) до 282 (step 15 043), perplexity — с 3.51 до 197.25. Особенно быстрый рост начинается после 10 000 шагов. Это положительный сигнал для разнообразия L1 representations.
+3. **Улучшение L1 diversity пока не означает улучшение его текстовой реконструкции:** на step 15 043 L1 token accuracy остаётся около 4.24%, CE около 7.98. L1 содержит только одну позицию на sequence; число distinct codes ограничено числом validation sequences. При 512 assignments значение 282 used codes нельзя трактовать как оценку utilization на полном validation split или как доказательство, что весь codebook эффективно используется.
+4. **Промежуточные уровни улучшаются медленнее финального:** L8 вырос с 53.15% на step 10 000 до 54.48% на step 15 043, тогда как L11 практически не изменился (79.53% → 79.54%). L12 за тот же период вырос с 97.17% до 97.99%. Разрыв L11→L12 остаётся существенным — около 18.44 процентного пункта.
+5. Нельзя напрямую сравнивать эти quick-validation значения с результатами предыдущего 4096-codebook run на полном split (3 654 sequences / 802 310 tokens). В частности, текущие L1 used-count/perplexity рассчитаны по 512 assignments, а предыдущие — по 3 654 assignments. Улучшение относительно предыдущего full-validation baseline пока не установлено.
+
+##### Текущий статус и следующие проверки
+
+- Run продолжается; не менять batch, EMA decay, sampler или остальные параметры на основании этих промежуточных точек.
+- После завершения или на согласованной контрольной точке выполнить full validation на всех 3 654 sequences / 802 310 valid tokens для best и latest checkpoints.
+- Сравнить learned-L1 run с предыдущим 4096-codebook baseline на том же полном split: L12/L8/L11 CE и token accuracy, mean prefix CE, exact sequence accuracy, а также per-level codebook assignments/used-count/perplexity.
+- При сравнении L1 обязательно учитывать разное число assignments и отдельно оценивать, превращается ли увеличившееся разнообразие coarse codes в полезную информацию для следующих уровней.
+- Checkpoints, config, metrics и evaluation JSON остаются локальными; в Git фиксируется только этот текстовый промежуточный отчёт.
+
+Эти GPU training и validation результаты предоставлены пользователем. Ассистент не запускал обучение или evaluation на GPU пользователя и не утверждает, что полный validation уже выполнен.
