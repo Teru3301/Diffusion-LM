@@ -56,36 +56,38 @@ def levenshtein(a, b) -> int:
 
 def normalize(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
-    return re.sub(r"\\s+", " ", text).strip()
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def parse_levels(value: str) -> list[int]:
     try:
         levels = [int(x.strip()) for x in value.split(",") if x.strip()]
     except ValueError as exc:
-        raise argparse.ArgumentTypeError("Use comma-separated integers, e.g. 8,11,12") from exc
+        raise argparse.ArgumentTypeError(
+            "Use comma-separated integers, e.g. 8,11,12"
+        ) from exc
     if not levels or len(set(levels)) != len(levels) or min(levels) < 1:
         raise argparse.ArgumentTypeError("Levels must be unique positive integers")
     return levels
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--checkpoint", type=Path,
-                   default=RUN_DIR / "checkpoints/latest.pt")
-    p.add_argument("--data-dir", type=Path, default=Path("data/ncm-wikipedia-ru"))
-    p.add_argument("--split", choices=("train", "validation"), default="validation")
-    p.add_argument("--levels", type=parse_levels, default=[8, 11, 12])
-    p.add_argument("--batch-size", type=int, default=2)
-    p.add_argument("--num-workers", type=int, default=0)
-    p.add_argument("--max-batches", type=int, default=0,
-                   help="0 evaluates the complete split")
-    p.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
-    p.add_argument("--amp", choices=("none", "bf16"), default="none")
-    p.add_argument("--output", type=Path, default=None)
-    args = p.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path,
+                        default=RUN_DIR / "checkpoints/latest.pt")
+    parser.add_argument("--data-dir", type=Path, default=Path("data/ncm-wikipedia-ru"))
+    parser.add_argument("--split", choices=("train", "validation"), default="validation")
+    parser.add_argument("--levels", type=parse_levels, default=[8, 11, 12])
+    parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument("--max-batches", type=int, default=0,
+                        help="0 evaluates the complete split")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--amp", choices=("none", "bf16"), default="none")
+    parser.add_argument("--output", type=Path, default=None)
+    args = parser.parse_args()
     if args.batch_size <= 0 or args.num_workers < 0 or args.max_batches < 0:
-        p.error("--batch-size must be positive; worker/batch limits non-negative")
+        parser.error("--batch-size must be positive; worker/batch limits non-negative")
     return args
 
 
@@ -153,14 +155,17 @@ def main():
                 break
             ids = ids.to(device, non_blocking=True)
             mask = ids.ne(pad_id)
-            amp_ctx = (torch.autocast("cuda", dtype=torch.bfloat16)
-                       if amp_enabled else nullcontext())
-            with amp_ctx:
-                # One encoding pass; decode only the requested hierarchy prefixes.
+            amp_context = (
+                torch.autocast("cuda", dtype=torch.bfloat16)
+                if amp_enabled else nullcontext()
+            )
+            with amp_context:
+                # Encode once; decode only the requested hierarchy prefixes.
                 packed_codes = model.encode(ids, mask)
-                refs = [
-                    normalize(tokenizer.decode(ids[row][mask[row]].tolist(),
-                                                skip_special_tokens=True))
+                references = [
+                    normalize(tokenizer.decode(
+                        ids[row][mask[row]].tolist(), skip_special_tokens=True
+                    ))
                     for row in range(ids.shape[0])
                 ]
                 for level in args.levels:
@@ -169,29 +174,33 @@ def main():
                     )
                     predicted_ids = logits.argmax(dim=-1)
                     bucket = totals[level]
-                    for row, ref in enumerate(refs):
-                        hyp = normalize(tokenizer.decode(
+                    for row, reference in enumerate(references):
+                        hypothesis = normalize(tokenizer.decode(
                             predicted_ids[row][mask[row]].tolist(),
                             skip_special_tokens=True,
                         ))
-                        ref_words, hyp_words = ref.split(), hyp.split()
-                        ce = levenshtein(ref, hyp)
-                        we = levenshtein(ref_words, hyp_words)
-                        nc, nw = len(ref), len(ref_words)
+                        ref_words = reference.split()
+                        hyp_words = hypothesis.split()
+                        char_edits = levenshtein(reference, hypothesis)
+                        word_edits = levenshtein(ref_words, hyp_words)
+                        ref_chars = len(reference)
+                        ref_word_count = len(ref_words)
 
-                        bucket["char_edits"] += ce
-                        bucket["word_edits"] += we
-                        bucket["reference_chars"] += nc
-                        bucket["reference_words"] += nw
-                        bucket["exact_sequences"] += int(ref == hyp)
+                        bucket["char_edits"] += char_edits
+                        bucket["word_edits"] += word_edits
+                        bucket["reference_chars"] += ref_chars
+                        bucket["reference_words"] += ref_word_count
+                        bucket["exact_sequences"] += int(reference == hypothesis)
                         bucket["sequences"] += 1
-                        bucket["sentence_cer_sum"] += ce / max(1, nc)
-                        bucket["sentence_wer_sum"] += we / max(1, nw)
-                        if nc:
+                        bucket["sentence_cer_sum"] += char_edits / max(1, ref_chars)
+                        bucket["sentence_wer_sum"] += word_edits / max(1, ref_word_count)
+                        if ref_chars:
                             bucket["worst_examples"].append({
                                 "dataset_index": batch_index * args.batch_size + row,
-                                "cer": ce / nc, "wer": we / max(1, nw),
-                                "reference": ref, "hypothesis": hyp,
+                                "cer": char_edits / ref_chars,
+                                "wer": word_edits / max(1, ref_word_count),
+                                "reference": reference,
+                                "hypothesis": hypothesis,
                             })
 
             batches_seen += 1
@@ -200,22 +209,25 @@ def main():
                 print(f"processed {sequences_seen}/{len(dataset)} sequences")
 
     level_results = {}
-    for level, b in totals.items():
-        n = b["sequences"]
-        worst = sorted(b["worst_examples"],
-                       key=lambda x: (x["wer"], x["cer"]), reverse=True)[:20]
+    for level, bucket in totals.items():
+        count = bucket["sequences"]
+        worst = sorted(
+            bucket["worst_examples"],
+            key=lambda item: (item["wer"], item["cer"]),
+            reverse=True,
+        )[:20]
         level_results[str(level)] = {
-            "sequences": n,
-            "reference_chars": b["reference_chars"],
-            "reference_words": b["reference_words"],
-            "char_edits": b["char_edits"],
-            "word_edits": b["word_edits"],
-            "corpus_cer": b["char_edits"] / max(1, b["reference_chars"]),
-            "corpus_wer": b["word_edits"] / max(1, b["reference_words"]),
-            "mean_sentence_cer": b["sentence_cer_sum"] / max(1, n),
-            "mean_sentence_wer": b["sentence_wer_sum"] / max(1, n),
-            "exact_sequences": b["exact_sequences"],
-            "exact_sequence_accuracy": b["exact_sequences"] / max(1, n),
+            "sequences": count,
+            "reference_chars": bucket["reference_chars"],
+            "reference_words": bucket["reference_words"],
+            "char_edits": bucket["char_edits"],
+            "word_edits": bucket["word_edits"],
+            "corpus_cer": bucket["char_edits"] / max(1, bucket["reference_chars"]),
+            "corpus_wer": bucket["word_edits"] / max(1, bucket["reference_words"]),
+            "mean_sentence_cer": bucket["sentence_cer_sum"] / max(1, count),
+            "mean_sentence_wer": bucket["sentence_wer_sum"] / max(1, count),
+            "exact_sequences": bucket["exact_sequences"],
+            "exact_sequence_accuracy": bucket["exact_sequences"] / max(1, count),
             "worst_examples_by_wer": worst,
         }
 
@@ -242,20 +254,25 @@ def main():
         "levels": level_results,
     }
 
-    out = args.output or (
+    output_path = args.output or (
         args.checkpoint.parent.parent
         / f"full-validation-text-metrics-{args.checkpoint.stem}.json"
     )
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\\n",
-                   encoding="utf-8")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
+        json.dumps(result, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
-    print("\\nRESULTS")
+    print("\nRESULTS")
     print("level  corpus_CER  corpus_WER  exact_sequence_accuracy")
-    for level, m in level_results.items():
-        print(f"{level:>5}  {m['corpus_cer']:>9.3%}  "
-              f"{m['corpus_wer']:>9.3%}  {m['exact_sequence_accuracy']:>9.3%}")
-    print(f"\\nSaved: {out}")
+    for level, metrics in level_results.items():
+        print(
+            f"{level:>5}  {metrics['corpus_cer']:>9.3%}  "
+            f"{metrics['corpus_wer']:>9.3%}  "
+            f"{metrics['exact_sequence_accuracy']:>9.3%}"
+        )
+    print(f"\nSaved: {output_path}")
     return 0
 
 
