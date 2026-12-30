@@ -39,6 +39,7 @@ def test_default_config_is_coarse_to_fine_and_matches_context() -> None:
     assert config.levels[-1] == config.context_length
     assert all(a < b for a, b in zip(config.levels, config.levels[1:]))
     assert len(config.levels) == len(config.codebook_sizes)
+    assert config.codebook_sizes == (4096,) * 12
 
 
 def test_config_rejects_bad_level_schedule() -> None:
@@ -460,3 +461,24 @@ def test_train_cli_accepts_absolute_scheduler_and_full_eval_args(monkeypatch) ->
     assert args.min_learning_rate == pytest.approx(3e-5)
     assert args.eval_batches == 0
     assert args.prefix_sampling_strategy == "uniform"
+    assert args.codebook_size == 4096
+
+def test_kmeans_cli_rejects_insufficient_calibration_capacity(monkeypatch) -> None:
+    import sys
+
+    from scripts.train_ncm_tokenizer import parse_args
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_ncm_tokenizer.py",
+            "--codebook-size", "4096",
+            "--batch-size", "2",
+            "--kmeans-init-batches", "100",
+            "--kmeans-max-vectors", "8192",
+        ],
+    )
+    with pytest.raises(SystemExit):
+        parse_args()
+
