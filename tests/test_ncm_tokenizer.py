@@ -310,6 +310,115 @@ def test_all_padding_rows_remain_finite() -> None:
 
 
 
+def test_learned_l1_cascade_starts_as_average_pool_and_repeat_expansion() -> None:
+    quantizer = MultiscaleResidualVectorQuantizer(
+        levels=(1, 2, 4, 8),
+        codebook_sizes=(16, 16, 16, 16),
+        embed_dim=4,
+        quant_resi_ratio=0.0,
+        learned_l1_sampling=True,
+        learned_l1_cascade=True,
+        learned_l1_cascade_base=2,
+    ).eval()
+    features = torch.randn(3, 8, 4)
+
+    coarse = quantizer._downsample(features, target_length=1)
+    expected_coarse = features.mean(dim=1, keepdim=True)
+    torch.testing.assert_close(coarse, expected_coarse, atol=1e-6, rtol=1e-6)
+
+    expanded = quantizer._level_contribution(coarse, level_index=0)
+    expected_expanded = expected_coarse.expand(-1, 8, -1)
+    torch.testing.assert_close(expanded, expected_expanded, atol=1e-6, rtol=1e-6)
+
+
+def test_learned_l1_down_and_up_sampling_receive_vq_gradients() -> None:
+    quantizer = MultiscaleResidualVectorQuantizer(
+        levels=(1, 2, 4, 8),
+        codebook_sizes=(16, 16, 16, 16),
+        embed_dim=4,
+        quant_resi_ratio=0.0,
+        restart_threshold=0.0,
+        learned_l1_sampling=True,
+        learned_l1_cascade=True,
+        learned_l1_cascade_base=2,
+    ).train()
+    features = torch.randn(2, 8, 4)
+    output = quantizer(features, selected_levels=1)
+
+    output.commitment_loss.backward()
+
+    down_gradients = [
+        layer.weight.grad
+        for layer in quantizer.learned_down_l1
+        if isinstance(layer, torch.nn.Conv1d)
+    ]
+    up_gradients = [
+        layer.weight.grad
+        for layer in quantizer.learned_up_l1
+        if isinstance(layer, torch.nn.ConvTranspose1d)
+    ]
+    assert down_gradients and up_gradients
+    assert all(gradient is not None for gradient in down_gradients + up_gradients)
+    assert sum(float(gradient.abs().sum()) for gradient in down_gradients) > 0.0
+    assert sum(float(gradient.abs().sum()) for gradient in up_gradients) > 0.0
+
+
+def test_learned_l1_prefix_decoding_matches_forward_latents() -> None:
+    config = tiny_config(
+        learned_l1_sampling=True,
+        learned_l1_cascade=True,
+        learned_l1_cascade_base=2,
+    )
+    model = NCMTokenizer(config).eval()
+    ids = torch.tensor([[2, 3, 4, 5, 6, 7, 8, 9], [4, 5, 6, 7, 8, 9, 0, 0]])
+    mask = ids.ne(0)
+
+    with torch.no_grad():
+        output = model(ids, mask)
+        decoded = model.quantizer.decode(
+            output.indices, valid_mask=mask
+        )
+
+    torch.testing.assert_close(decoded, output.z_hat, atol=1e-6, rtol=1e-6)
+
+
+def test_legacy_config_without_learned_l1_fields_remains_compatible() -> None:
+    values = tiny_config().to_dict()
+    values.pop("learned_l1_sampling")
+    values.pop("learned_l1_cascade")
+    values.pop("learned_l1_cascade_base")
+
+    restored = NCMTokenizerConfig.from_dict(values)
+
+    assert restored.learned_l1_sampling is False
+    assert restored.learned_l1_cascade is False
+    assert restored.learned_l1_cascade_base == 4
+
+
+def test_training_cli_exposes_learned_l1_cascade(monkeypatch) -> None:
+    import sys
+
+    from scripts.train_ncm_tokenizer import make_config, parse_args
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_ncm_tokenizer.py",
+            "--learned-l1-sampling",
+            "--learned-l1-cascade",
+            "--learned-l1-cascade-base",
+            "4",
+        ],
+    )
+    args = parse_args()
+    config = make_config(args, vocab_size=97, pad_id=0)
+
+    assert config.learned_l1_sampling is True
+    assert config.learned_l1_cascade is True
+    assert config.learned_l1_cascade_base == 4
+
+
 def test_russian_byte_level_bpe_roundtrip() -> None:
     from cdlm.encoder.data import train_bpe_tokenizer
 
