@@ -482,3 +482,26 @@ def test_kmeans_cli_rejects_insufficient_calibration_capacity(monkeypatch) -> No
     with pytest.raises(SystemExit):
         parse_args()
 
+def test_kmeans_initializer_reports_insufficient_calibration_vectors() -> None:
+    from torch.utils.data import DataLoader
+
+    from scripts.train_ncm_tokenizer import initialize_codebooks_from_data
+
+    config = tiny_config()
+    model = NCMTokenizer(config)
+    token_batches = torch.randint(
+        1, config.vocab_size, (2, config.context_length)
+    )
+    loader = DataLoader(token_batches, batch_size=2, shuffle=False)
+
+    with pytest.raises(RuntimeError, match="Insufficient calibration vectors"):
+        initialize_codebooks_from_data(
+            model,
+            loader,
+            torch.device("cpu"),
+            amp_enabled=False,
+            max_batches=1,
+            max_vectors=64,
+            kmeans_iters=1,
+        )
+
