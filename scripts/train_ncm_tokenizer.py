@@ -55,7 +55,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run-dir", type=Path, default=Path("runs/ncm-russian-tokenizer"))
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--amp", choices=("none", "bf16"), default="bf16")
-    parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=2,
+        help=(
+            "Sequences per forward/EMA update. Gradient accumulation increases "
+            "the optimizer batch but does not increase per-update EMA samples."
+        ),
+    )
     parser.add_argument("--grad-accum-steps", type=int, default=4)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--max-steps", type=int, default=2_000, help="0 means no step cap")
