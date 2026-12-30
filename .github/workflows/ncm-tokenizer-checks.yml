@@ -5,10 +5,12 @@ on:
     branches:
       - dev/ncm-russian-tokenizer
       - dev/ncm-tokenizer-eval-hardening
+      - dev/ncm-codebook-capacity-4096
   pull_request:
     branches:
       - dev/ncm-russian-tokenizer
       - dev/ncm-tokenizer-eval-hardening
+      - dev/ncm-codebook-capacity-4096
 
 jobs:
   cpu-tests:
