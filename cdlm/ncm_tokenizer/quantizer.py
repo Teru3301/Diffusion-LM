@@ -301,10 +301,11 @@ def _make_learned_l1_upsample(
 class MultiscaleResidualVectorQuantizer(nn.Module):
     """Residual VQ over a coarse-to-fine sequence-length hierarchy.
 
-    At each level, the current residual is area-resized, quantized using that
-    level's codebook, linearly upsampled to the full context length, and added
+    At each level, the current residual is resized, quantized using that
+    level's codebook, transformed back to the full context length, and added
     to the cumulative reconstruction. The contribution is subtracted before
-    the next level. This follows the official NCM tokenizer's core algorithm.
+    the next level. Optionally, L1 uses the official NCM learned down/up
+    sampling cascade instead of fixed area/linear interpolation.
     """
 
     def __init__(
