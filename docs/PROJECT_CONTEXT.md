@@ -1731,7 +1731,7 @@ Mixed 80/20 не превзошёл legacy control по главным фина�
 Кодовая ветка:
 - branch: dev/ncm-codebook-capacity-4096;
 - base: dev/ncm-balanced-prefix-training, commit dc57c2114527d5de0f11a08202bea92f2b2e7a59;
-- implementation HEAD: 169efd828d3c40fee83b831d5424e35585279b77;
+- implementation HEAD: 1d824ff69869bd4bfbdcfcf9e67c5439bd2695dd;
 - отдельная ветка; main, baseline branch и старые run/checkpoints не изменяются.
 
 Изменения:
