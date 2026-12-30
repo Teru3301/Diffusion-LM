@@ -266,7 +266,7 @@ Checkpoint config подтверждён локально: `fine_drop_prob=0.5`,
 4. После запуска оценить все 12 уровней на тех же 3,654 validation sequences и тем же tokenizer/нормализацией; сравнивать corpus CER/WER, exact sequence accuracy, per-level CE/token accuracy и качественные реконструкции.
 5. Считать эксперимент успешным не только при сохранении приемлемого Level 12, но и при заметном улучшении уровней 1–11 и более постепенной coarse-to-fine кривой. Не менять одновременно архитектуру или codebook-параметры.
 
-**Статус на момент фиксации:** эксперимент согласован; реализация ведётся в `dev/ncm-balanced-prefix-training`. Новое обучение ещё не запускалось. Реализация и проверки должны быть завершены до подготовки команды обучения; запуск на пользовательской GPU выполняет пользователь.
+**Статус реализации (2026-12-30):** код реализован в `dev/ncm-balanced-prefix-training`, HEAD `dc57c2114527d5de0f11a08202bea92f2b2e7a59`; открыт [PR #2](https://github.com/Teru3301/Diffusion-LM/pull/2) в `dev/ncm-tokenizer-eval-hardening`. GitHub Actions run [52782982748](https://github.com/Teru3301/Diffusion-LM/actions/runs/52782982748) завершился успешно: `compileall` прошёл, `pytest -q` — **36 passed**. Обучение и GPU-эксперимент ещё не запускались. Исходный checkpoint 85k и исходный run directory не изменялись.
 
 ### 3.3. Этап 2 — научиться осмысленно объединять независимые S
 
