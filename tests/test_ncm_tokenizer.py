@@ -331,7 +331,7 @@ def test_coarse_contributions_do_not_leak_into_padded_positions() -> None:
 
 
 def test_evaluate_masks_padding_and_supports_full_split() -> None:
-    from torch.utils.data import DataLoader, TensorDataset
+    from torch.utils.data import DataLoader
 
     from scripts.train_ncm_tokenizer import evaluate
 
@@ -345,7 +345,7 @@ def test_evaluate_masks_padding_and_supports_full_split() -> None:
         ],
         dtype=torch.long,
     )
-    loader = DataLoader(TensorDataset(rows), batch_size=2, shuffle=False)
+    loader = DataLoader(rows, batch_size=2, shuffle=False)
 
     with torch.inference_mode():
         expected = model(rows, rows.ne(config.pad_token_id))
