@@ -125,6 +125,52 @@ def test_fine_drop_samples_a_nonempty_prefix() -> None:
     assert 1 <= output.selected_levels < model.config.num_levels
 
 
+def test_explicit_prefix_selection_overrides_legacy_fine_dropout() -> None:
+    model = NCMTokenizer(
+        tiny_config(fine_drop_prob=1.0, fine_drop_min_keep=1)
+    ).train()
+    ids = torch.randint(1, 96, (2, 8))
+
+    output = model(ids, selected_levels=2)
+
+    assert output.selected_levels == 2
+    assert output.logits.shape == (2, 8, 97)
+    assert torch.isfinite(output.logits).all()
+
+
+@pytest.mark.parametrize("selected_levels", [0, 5])
+def test_explicit_prefix_selection_rejects_out_of_range_values(
+    selected_levels: int,
+) -> None:
+    quantizer = MultiscaleResidualVectorQuantizer(
+        levels=(1, 2, 4, 8),
+        codebook_sizes=(16, 16, 16, 16),
+        embed_dim=32,
+        fine_drop_prob=0.0,
+    ).train()
+    with pytest.raises(ValueError, match="selected_levels must be in"):
+        quantizer(torch.randn(1, 8, 32), selected_levels=selected_levels)
+
+
+def test_uniform_prefix_sampler_is_balanced_and_legacy_returns_none() -> None:
+    from scripts.train_ncm_tokenizer import choose_training_prefix
+
+    generator = torch.Generator().manual_seed(1234)
+    counts = [0] * 12
+    for _ in range(12_000):
+        selected = choose_training_prefix(
+            12, "uniform", torch.device("cpu"), generator=generator
+        )
+        assert selected is not None
+        counts[selected - 1] += 1
+
+    assert min(counts) > 850
+    assert max(counts) < 1_150
+    assert choose_training_prefix(
+        12, "legacy_nested_dropout", torch.device("cpu")
+    ) is None
+
+
 def test_resume_restores_lr_for_extended_schedule() -> None:
     from scripts.train_ncm_tokenizer import restore_scheduler_lr_for_step
 
@@ -406,9 +452,11 @@ def test_train_cli_accepts_absolute_scheduler_and_full_eval_args(monkeypatch) ->
             "--warmup-steps", "1000",
             "--min-learning-rate", "3e-5",
             "--eval-batches", "0",
+            "--prefix-sampling-strategy", "uniform",
         ],
     )
     args = parse_args()
     assert args.warmup_steps == 1000
     assert args.min_learning_rate == pytest.approx(3e-5)
     assert args.eval_batches == 0
+    assert args.prefix_sampling_strategy == "uniform"

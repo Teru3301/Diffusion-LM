@@ -330,8 +330,17 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         return contribution
 
     def forward(
-        self, z: Tensor, valid_mask: Tensor | None = None
+        self,
+        z: Tensor,
+        valid_mask: Tensor | None = None,
+        selected_levels: int | None = None,
     ) -> ResidualQuantizerOutput:
+        """Quantize all levels and optionally select a prefix for text decoding.
+
+        EMA updates and commitment loss cover every level. The optional prefix
+        controls only which cumulative latent is sent to the text decoder.
+        When omitted, the legacy fine-level dropout policy is used in training.
+        """
         if z.ndim != 3:
             raise ValueError("z must have shape [batch, context_length, embed_dim]")
         if z.shape[1] != self.context_length or z.shape[2] != self.embed_dim:
@@ -339,6 +348,13 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
                 f"expected [batch, {self.context_length}, {self.embed_dim}], "
                 f"got {tuple(z.shape)}"
             )
+        if selected_levels is not None:
+            selected_levels = int(selected_levels)
+            if not 1 <= selected_levels <= len(self.levels):
+                raise ValueError(
+                    f"selected_levels must be in [1, {len(self.levels)}]"
+                )
+
         if valid_mask is None:
             valid_mask = torch.ones(z.shape[:2], device=z.device, dtype=torch.bool)
         elif valid_mask.shape != z.shape[:2]:
@@ -386,22 +402,22 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
             perplexities.append(perplexity)
 
         loss = loss / len(self.levels)
-        selected_levels = len(self.levels)
-        if (
-            self.training
-            and self.fine_drop_prob > 0.0
-            and len(self.levels) > self.fine_drop_min_keep
-            and torch.rand((), device=z.device).item() < self.fine_drop_prob
-        ):
-            selected_levels = int(
-                torch.randint(
-                    self.fine_drop_min_keep,
-                    len(self.levels),
-                    (),
-                    device=z.device,
-                ).item()
-            )
-
+        if selected_levels is None:
+            selected_levels = len(self.levels)
+            if (
+                self.training
+                and self.fine_drop_prob > 0.0
+                and len(self.levels) > self.fine_drop_min_keep
+                and torch.rand((), device=z.device).item() < self.fine_drop_prob
+            ):
+                selected_levels = int(
+                    torch.randint(
+                        self.fine_drop_min_keep,
+                        len(self.levels),
+                        (),
+                        device=z.device,
+                    ).item()
+                )
         chosen = prefixes[selected_levels - 1].to(z.dtype)
         z_q = z + (chosen - z).detach()
         indices_packed = torch.cat(level_indices, dim=1)
