@@ -53,6 +53,9 @@ class NCMTokenizerConfig:
     restart_threshold: float = 0.0
     quant_resi_ratio: float = 0.5
     pre_quant_groupnorm: int = 8
+    learned_l1_sampling: bool = False
+    learned_l1_cascade: bool = False
+    learned_l1_cascade_base: int = 4
     fine_drop_prob: float = 0.5
     fine_drop_min_keep: int = 1
     pad_token_id: int = 0
@@ -81,6 +84,12 @@ class NCMTokenizerConfig:
             raise ValueError("fine_drop_prob must be in [0, 1]")
         if not 0.0 <= self.quant_resi_ratio <= 1.0:
             raise ValueError("quant_resi_ratio must be in [0, 1]")
+        if self.learned_l1_cascade_base < 2:
+            raise ValueError("learned_l1_cascade_base must be at least 2")
+        if self.learned_l1_cascade and not self.learned_l1_sampling:
+            raise ValueError(
+                "learned_l1_cascade requires learned_l1_sampling"
+            )
         if not 0.0 <= self.commitment_cost:
             raise ValueError("commitment_cost cannot be negative")
         if not 0.0 < self.ema_decay < 1.0:
@@ -99,6 +108,14 @@ class NCMTokenizerConfig:
             raise ValueError("every level must be in [1, context_length]")
         if any(a >= b for a, b in zip(self.levels, self.levels[1:])):
             raise ValueError("levels must be strictly increasing")
+        if (
+            self.learned_l1_sampling
+            and self.context_length % self.levels[0] != 0
+        ):
+            raise ValueError(
+                "learned L1 sampling requires context_length to be "
+                "divisible by the first level length"
+            )
         if len(self.codebook_sizes) != len(self.levels):
             raise ValueError("codebook_sizes must have one entry per level")
         if any(size < 2 for size in self.codebook_sizes):
