@@ -1780,3 +1780,26 @@ python scripts/evaluate_ncm_reconstruction.py \
 Сравнивать с legacy 512 baseline по L12 token accuracy/CE, exact sequence accuracy, всем per-level метрикам и masked codebook usage/perplexity. Не объявлять улучшение по quick validation. Checkpoints, локальные данные и evaluation JSON в Git не коммитить.
 
 **Проверки на момент реализации:** исходники и тесты обновлены, но локальные compileall/pytest не были выполнены в рабочей среде ассистента, поскольку репозиторий не удалось клонировать из-за недоступности DNS GitHub; API также не вернул GitHub Actions run для feature-branch commits. Следовательно, CI и локальные тесты считать ожидающими подтверждения, а не пройденными. Перед GPU training пользователь должен выполнить compileall и полный pytest.
+
+#### 13.17.1. Локальные проверки и первые шаги обучения (данные пользователя, 2026-12-30)
+
+Пользователь переключился на `dev/ncm-codebook-capacity-4096`. Первоначальный `pytest -q` не смог импортировать `cdlm` (`ModuleNotFoundError`), поскольку корень проекта не находился в Python import path. После активации `.venv` и добавления `export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"` импорт прошёл, затем `python -m pytest -q` завершился успешно: **38 passed in 1.55s**. `python -m compileall -q cdlm scripts tests` также завершился без ошибок. Интерпретатор пользователя: Python 3.14.10, `.venv/bin/python`; версия 3.14 сама по себе не вызвала показанной ошибки.
+
+Пользователь запустил рекомендованный 4096-codebook scratch run в `runs/ncm-russian-tokenizer-codebook4096-100k/`. Инициализация K-means успешно завершилась на всех 12 уровнях: каждый codebook имеет 4096 записей и получил 8192 калибровочных вектора. Использовались CUDA и BF16 autocast. В train metadata/logs подтверждаются: train chunks 68 767, validation chunks 3 654, vocab 16 000, levels `(1,16,32,48,64,80,104,128,152,184,216,256)`, total codes per chunk 1281, effective batch 4, planned optimizer steps 100 000, `legacy_nested_dropout`.
+
+Первые training windows, предоставленные пользователем:
+
+| Step | Train loss | LR | Commitment loss | Mean selected levels |
+|---:|---:|---:|---:|---:|
+| 100 | 10.5156 | 5.727e-5 | 1.0974 | 9.215 |
+| 200 | 9.5107 | 8.427e-5 | 1.0651 | 8.810 |
+| 300 | 8.7762 | 1.1127e-4 | 1.0353 | 8.905 |
+| 400 | 8.3863 | 1.3827e-4 | 1.0228 | 9.125 |
+| 500 | 8.1652 | 1.6527e-4 | 1.0165 | 9.315 |
+| 600 | 7.8548 | 1.9227e-4 | 1.0136 | 9.595 |
+
+Train loss снижается на этом раннем отрезке; признаков численной нестабильности в предоставленных логах не видно. LR значения согласуются с warmup до 1000 шагов и заданным floor. Это только ранняя динамика обучения, не evidence об улучшении validation accuracy.
+
+**Важное толкование `prefix_perplexity`:** training log усредняет perplexity, вычисленную отдельно по assignments одного microbatch. При batch size 2 и L1 sequence length 1 в microbatch есть всего две валидные позиции, поэтому L1 perplexity около 2 ожидаема и не свидетельствует о collapse codebook. На fine levels число assignments в одном microbatch больше; их train-window perplexity также не является агрегатной оценкой использования 4096 кодов по всему validation split. Для вывода о codebook usage использовать полную validation evaluation и её masked counts/perplexity.
+
+Следующая контрольная точка — validation на шаге 1000 (quick, 32 batches), затем оценивать устойчивость кривой по дальнейшим checkpoint. Не менять гиперпараметры на основании первых 600 шагов. Полную validation выполнить на `best.pt` после завершения run и сравнить с 512-codebook baseline на том же split. Пользовательские данные, checkpoints, metrics и evaluation JSON остаются локальными и не коммитятся.
