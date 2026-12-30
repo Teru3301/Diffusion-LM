@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import random
 import sys
 from contextlib import nullcontext
@@ -140,7 +141,7 @@ def main() -> int:
         if not path.is_file():
             raise SystemExit(f"Checkpoint not found for {label}: {path}")
 
-    metadata = __import__("json").loads(metadata_path.read_text(encoding="utf-8"))
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     pad_id = int(metadata["token_ids"]["[PAD]"])
     context_length = int(metadata["sequence_length"])
     vocab_size = int(metadata["vocab_size"])
