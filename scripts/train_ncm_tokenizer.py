@@ -62,11 +62,22 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--learning-rate", type=float, default=3e-4)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--warmup-ratio", type=float, default=0.03)
+    parser.add_argument(
+        "--warmup-steps", type=int, default=None,
+        help="Absolute warmup steps; overrides --warmup-ratio when provided.",
+    )
+    parser.add_argument(
+        "--min-learning-rate", type=float, default=0.0,
+        help="Cosine-decay LR floor in absolute learning-rate units.",
+    )
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--eval-steps", type=int, default=250)
     parser.add_argument("--save-steps", type=int, default=250)
     parser.add_argument("--log-steps", type=int, default=25)
-    parser.add_argument("--eval-batches", type=int, default=100)
+    parser.add_argument(
+        "--eval-batches", type=int, default=100,
+        help="Maximum quick-validation batches; 0 evaluates the entire split.",
+    )
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--vocab-size", type=int, default=16_000)
@@ -106,7 +117,6 @@ def parse_args() -> argparse.Namespace:
         "eval-steps": args.eval_steps,
         "save-steps": args.save_steps,
         "log-steps": args.log_steps,
-        "eval-batches": args.eval_batches,
         "context-length": args.context_length,
         "embed-dim": args.embed_dim,
         "n-heads": args.n_heads,
@@ -116,8 +126,16 @@ def parse_args() -> argparse.Namespace:
     for name, value in positive.items():
         if value <= 0:
             parser.error(f"--{name} must be positive")
-    if args.max_steps < 0 or args.num_workers < 0 or args.kmeans_init_batches < 0:
-        parser.error("--max-steps, --num-workers, and --kmeans-init-batches must be non-negative")
+    if (
+        args.max_steps < 0
+        or args.num_workers < 0
+        or args.kmeans_init_batches < 0
+        or args.eval_batches < 0
+    ):
+        parser.error(
+            "--max-steps, --num-workers, --kmeans-init-batches, and --eval-batches "
+            "must be non-negative"
+        )
     if args.kmeans_iters <= 0 or args.kmeans_max_vectors <= 0:
         parser.error("--kmeans-iters and --kmeans-max-vectors must be positive")
     if args.kmeans_init_batches > 0 and args.resume is not None:
@@ -126,6 +144,10 @@ def parse_args() -> argparse.Namespace:
         parser.error("learning rate must be positive and weight decay non-negative")
     if not 0.0 <= args.warmup_ratio < 1.0:
         parser.error("--warmup-ratio must be in [0, 1)")
+    if args.warmup_steps is not None and args.warmup_steps < 0:
+        parser.error("--warmup-steps must be non-negative")
+    if args.min_learning_rate < 0 or args.min_learning_rate >= args.learning_rate:
+        parser.error("--min-learning-rate must be non-negative and below --learning-rate")
     if args.max_grad_norm <= 0:
         parser.error("--max-grad-norm must be positive")
     try:
@@ -197,16 +219,19 @@ def evaluate(
     device: torch.device,
     pad_token_id: int,
     amp_enabled: bool,
-    max_batches: int,
+    max_batches: int = 0,
 ) -> dict[str, float]:
+    """Aggregate reconstruction metrics over at most max_batches (0 = all)."""
     model.eval()
     level_loss_sums: list[float] | None = None
     level_correct: list[int] | None = None
+    level_sequence_correct: list[int] | None = None
     codebook_counts: list[torch.Tensor] | None = None
     token_count = 0
+    sequence_count = 0
 
     for batch_index, input_ids in enumerate(loader):
-        if batch_index >= max_batches:
+        if max_batches and batch_index >= max_batches:
             break
         input_ids = input_ids.to(device, non_blocking=True)
         attention_mask = input_ids.ne(pad_token_id)
@@ -215,61 +240,97 @@ def evaluate(
             prefix_logits = model.decode_multiscales(output.indices, attention_mask)
 
         if level_loss_sums is None:
-            level_loss_sums = [0.0] * len(prefix_logits)
-            level_correct = [0] * len(prefix_logits)
+            num_levels = len(prefix_logits)
+            level_loss_sums = [0.0] * num_levels
+            level_correct = [0] * num_levels
+            level_sequence_correct = [0] * num_levels
             codebook_counts = [
                 torch.zeros(book.codebook_size, device=device, dtype=torch.long)
                 for book in model.quantizer.codebooks
             ]
+
+        # A level position is valid if its resized receptive interval contains
+        # at least one non-padding input token. Exclude every other assignment.
         for level_index, level_ids in enumerate(output.level_indices):
+            level_valid = model.quantizer._resize_valid_mask(
+                attention_mask, level_ids.shape[1]
+            )
+            valid_level_ids = level_ids[level_valid]
             codebook_counts[level_index] += torch.bincount(
-                level_ids.reshape(-1),
+                valid_level_ids,
                 minlength=model.quantizer.codebooks[level_index].codebook_size,
             )
+
         valid_tokens = int(attention_mask.sum().item())
+        nonempty_sequences = attention_mask.any(dim=1)
+        valid_sequences = int(nonempty_sequences.sum().item())
         if valid_tokens == 0:
             continue
         token_count += valid_tokens
+        sequence_count += valid_sequences
 
         for level_index, logits in enumerate(prefix_logits):
             loss = reconstruction_loss(logits, input_ids, pad_token_id)
             predictions = logits.argmax(dim=-1)
             correct = predictions.eq(input_ids) & attention_mask
+            sequence_matches = (
+                (predictions.eq(input_ids) | ~attention_mask).all(dim=1)
+                & nonempty_sequences
+            )
             level_loss_sums[level_index] += float(loss.item()) * valid_tokens
             level_correct[level_index] += int(correct.sum().item())
+            level_sequence_correct[level_index] += int(sequence_matches.sum().item())
 
     if (
         not token_count
         or level_loss_sums is None
         or level_correct is None
+        or level_sequence_correct is None
         or codebook_counts is None
     ):
-        raise RuntimeError("Validation loader yielded no non-padding tokens")
+        raise RuntimeError("Evaluation loader yielded no non-padding tokens")
 
-    metrics: dict[str, float] = {"validation_tokens": float(token_count)}
-    for index, (loss_sum, correct_count) in enumerate(
-        zip(level_loss_sums, level_correct), 1
+    metrics: dict[str, float] = {
+        "validation_tokens": float(token_count),
+        "evaluation_sequences": float(sequence_count),
+    }
+    for index, (loss_sum, correct_count, sequence_correct_count) in enumerate(
+        zip(level_loss_sums, level_correct, level_sequence_correct), 1
     ):
         metrics[f"level_{index}_ce"] = loss_sum / token_count
         metrics[f"level_{index}_token_accuracy"] = correct_count / token_count
-    metrics["val_final_ce"] = metrics[f"level_{len(level_loss_sums)}_ce"]
+        metrics[f"level_{index}_sequence_accuracy"] = (
+            sequence_correct_count / sequence_count
+        )
+    final_level = len(level_loss_sums)
+    metrics["val_final_ce"] = metrics[f"level_{final_level}_ce"]
     metrics["val_final_token_accuracy"] = metrics[
-        f"level_{len(level_loss_sums)}_token_accuracy"
+        f"level_{final_level}_token_accuracy"
+    ]
+    metrics["val_final_sequence_accuracy"] = metrics[
+        f"level_{final_level}_sequence_accuracy"
     ]
     metrics["val_mean_prefix_ce"] = sum(level_loss_sums) / (
         token_count * len(level_loss_sums)
     )
     for level_index, counts in enumerate(codebook_counts, 1):
+        assignment_count = int(counts.sum().item())
         probabilities = counts.float() / counts.sum().clamp_min(1.0)
         nonzero = probabilities > 0
         perplexity = torch.exp(
             -(probabilities[nonzero] * probabilities[nonzero].log()).sum()
         )
-        metrics[f"level_{level_index}_codebook_used"] = float((counts > 0).sum().item())
-        metrics[f"level_{level_index}_codebook_utilization"] = float(
-            (counts > 0).float().mean().item()
+        used_count = int((counts > 0).sum().item())
+        codebook_size = model.quantizer.codebooks[level_index - 1].codebook_size
+        metrics[f"level_{level_index}_codebook_assignments"] = float(assignment_count)
+        metrics[f"level_{level_index}_codebook_used"] = float(used_count)
+        metrics[f"level_{level_index}_codebook_utilization"] = (
+            used_count / codebook_size
         )
         metrics[f"level_{level_index}_codebook_perplexity"] = float(perplexity.item())
+        metrics[f"level_{level_index}_codebook_effective_utilization"] = (
+            float(perplexity.item()) / codebook_size
+        )
     return metrics
 
 
@@ -353,6 +414,38 @@ def initialize_codebooks_from_data(
             residuals[batch_index] = residual - contribution
 
     model.train()
+
+
+def build_learning_rate_scale(
+    learning_rate: float,
+    min_learning_rate: float,
+    total_steps: int,
+    warmup_steps: int,
+):
+    """Build linear warmup followed by cosine decay to an absolute LR floor."""
+    if learning_rate <= 0:
+        raise ValueError("learning_rate must be positive")
+    if min_learning_rate < 0 or min_learning_rate >= learning_rate:
+        raise ValueError("min_learning_rate must be non-negative and below learning_rate")
+    if total_steps <= 0:
+        raise ValueError("total_steps must be positive")
+    if not 0 <= warmup_steps < total_steps:
+        raise ValueError("warmup_steps must be in [0, total_steps)")
+
+    floor_scale = min_learning_rate / learning_rate
+    decay_steps = max(1, total_steps - warmup_steps)
+
+    def learning_rate_scale(step: int) -> float:
+        step = max(0, int(step))
+        if warmup_steps and step < warmup_steps:
+            warmup_progress = (step + 1) / warmup_steps
+            return floor_scale + (1.0 - floor_scale) * warmup_progress
+        progress = (step - warmup_steps) / decay_steps
+        progress = min(max(progress, 0.0), 1.0)
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return floor_scale + (1.0 - floor_scale) * cosine
+
+    return learning_rate_scale
 
 
 def restore_scheduler_lr_for_step(
@@ -489,15 +582,21 @@ def main() -> int:
     if total_steps <= 0:
         raise SystemExit("No optimizer steps are planned.")
 
-    warmup_steps = int(total_steps * args.warmup_ratio)
-
-    def learning_rate_scale(step: int) -> float:
-        if warmup_steps and step < warmup_steps:
-            return max(1e-8, (step + 1) / warmup_steps)
-        progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
-        progress = min(max(progress, 0.0), 1.0)
-        return 0.5 * (1.0 + math.cos(math.pi * progress))
-
+    warmup_steps = (
+        args.warmup_steps
+        if args.warmup_steps is not None
+        else int(total_steps * args.warmup_ratio)
+    )
+    if warmup_steps >= total_steps:
+        raise SystemExit(
+            f"warmup_steps={warmup_steps} must be below total_steps={total_steps}"
+        )
+    learning_rate_scale = build_learning_rate_scale(
+        learning_rate=args.learning_rate,
+        min_learning_rate=args.min_learning_rate,
+        total_steps=total_steps,
+        warmup_steps=warmup_steps,
+    )
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, learning_rate_scale)
 
     global_step = 0
@@ -573,6 +672,9 @@ def main() -> int:
         model.train()
         optimizer.zero_grad(set_to_none=True)
         pending_losses: list[float] = []
+        pending_commitment_losses: list[float] = []
+        pending_selected_levels: list[int] = []
+        pending_prefix_perplexities: list[list[float]] = []
         last_batch_index = -1
 
         for batch_index, input_ids in enumerate(train_loader):
@@ -596,6 +698,13 @@ def main() -> int:
 
             (loss / accumulation_size).backward()
             pending_losses.append(float(loss.detach().item()))
+            pending_commitment_losses.append(
+                float(output.commitment_loss.detach().item())
+            )
+            pending_selected_levels.append(int(output.selected_levels))
+            pending_prefix_perplexities.append(
+                [float(value.detach().item()) for value in output.perplexities]
+            )
 
             accumulation_boundary = (
                 (batch_index + 1) % args.grad_accum_steps == 0
@@ -617,15 +726,25 @@ def main() -> int:
                     "epoch": epoch + 1,
                     "train_loss": sum(pending_losses) / max(1, len(pending_losses)),
                     "learning_rate": scheduler.get_last_lr()[0],
-                    "selected_levels": output.selected_levels,
-                    "commitment_loss": float(output.commitment_loss.detach().item()),
+                    "selected_levels": sum(pending_selected_levels)
+                    / max(1, len(pending_selected_levels)),
+                    "selected_levels_min": min(pending_selected_levels),
+                    "selected_levels_max": max(pending_selected_levels),
+                    "commitment_loss": sum(pending_commitment_losses)
+                    / max(1, len(pending_commitment_losses)),
                     "prefix_perplexity": [
-                        float(value.detach().item()) for value in output.perplexities
+                        sum(values[level] for values in pending_prefix_perplexities)
+                        / max(1, len(pending_prefix_perplexities))
+                        for level in range(len(pending_prefix_perplexities[0]))
                     ],
+                    "log_microbatches": len(pending_losses),
                 }
                 write_jsonl(log_path, record)
                 print(json.dumps(record, ensure_ascii=False))
                 pending_losses.clear()
+                pending_commitment_losses.clear()
+                pending_selected_levels.clear()
+                pending_prefix_perplexities.clear()
 
             next_epoch = epoch + 1 if batch_index + 1 == len(train_loader) else epoch
             next_batch = 0 if next_epoch != epoch else batch_index + 1
