@@ -1458,3 +1458,102 @@ python scripts/evaluate_ncm_reconstruction.py \
 Ожидаемый объём: 3 654 sequences, 802 310 valid tokens, 1 827 batches при batch size 2. Для обоих checkpoints сохранить и сравнить final CE, token-level accuracy, exact sequence accuracy, per-level CE/accuracy и masked codebook usage/perplexity. Также зафиксировать global step каждого checkpoint из metadata, особенно для `best.pt`, поскольку training log сообщает running-best quick-validation CE 0.25053883661, но не показывает в данном фрагменте step, на котором этот best был достигнут.
 
 До получения полного validation не выбирать победителя только по quick metrics, не объявлять достижение 99% и не менять архитектуру. Если full-split best/latest результаты существенно расходятся с quick validation, исследовать sample-selection bias и отдельно оценить качество реконструкций на фиксированных примерах. Все локальные checkpoints, dataset, `metrics.jsonl` и evaluation JSON остаются локальными; в Git хранить только этот handoff/aggregate summary, не бинарные run artifacts.
+
+
+### 13.14. Сравнение prefix sampling на контрольных продолжениях до global step 100 000 (2026-12-30)
+
+После полного validation baseline на 85 000 пользователь провёл два отдельных продолжения от одного и того же checkpoint `runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/latest.pt` (step 85 000) до общего `global_step=100000`. Архитектура, tokenizer, dataset, модельная конфигурация, optimizer и scheduler settings были одинаковыми; run directories были раздельными.
+
+Общие параметры обоих продолжений:
+- batch size 2, gradient accumulation 2 (effective batch 4);
+- seed 42;
+- learning rate 3e-4, weight decay 0.01;
+- warmup 1 000, cosine schedule, minimum LR 3e-5;
+- validation каждые 1 000 optimizer steps на 32 batches;
+- checkpoints/logs в отдельных run directories.
+
+Два режима:
+- **legacy control:** `runs/ncm-russian-tokenizer-legacy-control-100k/`, strategy `legacy_nested_dropout`;
+- **uniform:** `runs/ncm-russian-tokenizer-balanced-prefix-100k/`, strategy `uniform`.
+
+Оба run завершились на step 100 000 без сообщённых ошибок. В control логах среднее `selected_levels` около 9.24 на последнем training window; в uniform run — около 6.74. Это согласуется с ожидаемыми средними уровнями для двух стратегий (~9 и 6.5).
+
+#### 13.14.1. Full validation control run: legacy 100k
+
+Пользователь запустил `scripts/evaluate_ncm_reconstruction.py` с `--max-batches 0` на:
+- checkpoint: `runs/ncm-russian-tokenizer-legacy-control-100k/checkpoints/latest.pt`;
+- split: validation;
+- batches evaluated: 1 827;
+- evaluation sequences: 3 654;
+- valid tokens: 802 310;
+- device: CUDA, BF16 autocast.
+
+Результаты по уровням:
+
+| Level | CE | Token accuracy | Exact sequence accuracy |
+|---:|---:|---:|---:|
+| L1 | 7.671844 | 4.6961% | 0.0000% |
+| L2 | 7.333917 | 6.1863% | 0.0274% |
+| L3 | 6.892790 | 8.9556% | 0.0547% |
+| L4 | 6.348421 | 11.8124% | 0.0547% |
+| L5 | 5.660856 | 16.6149% | 0.0274% |
+| L6 | 4.956321 | 19.9170% | 0.0274% |
+| L7 | 4.172500 | 26.2618% | 0.0274% |
+| L8 | 3.104958 | 41.8948% | 0.0274% |
+| L9 | 2.396854 | 50.3394% | 0.0547% |
+| L10 | 1.798528 | 59.5675% | 0.0547% |
+| L11 | 1.333016 | 68.0819% | 0.0547% |
+| L12 | 0.246382 | 94.4986% | 0.1916% |
+
+Дополнительные агрегаты:
+- `val_final_ce=0.2463819217`;
+- `val_final_token_accuracy=94.4986%`;
+- `val_final_sequence_accuracy=0.1916%`, то есть 7 из 3 654 validation sequences реконструированы полностью;
+- `val_mean_prefix_ce=4.3263654970`.
+
+Codebook diagnostics на полном split не показывают резкого collapse: использовано 187/512 кодов на L1, 501/512 на L8, 498/512 на L9, 486/512 на L10, 500/512 на L11 и 503/512 на L12. Для L12 perplexity = 184.108.
+
+#### 13.14.2. Сравнение полного validation для 85k, uniform 100k и legacy 100k
+
+Все три full-validation оценки относятся к одному validation split (3 654 sequences / 802 310 valid tokens). Сводные значения, сообщённые в этой экспериментальной серии:
+
+| Checkpoint / strategy | L1 accuracy | L7 accuracy | L8 accuracy | L9 accuracy | L10 accuracy | L11 accuracy | L12 accuracy | L12 CE | Mean prefix CE |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| baseline 85k / legacy | 4.698% | 26.527% | 41.868% | 50.206% | 59.317% | 67.768% | 94.313% | 0.2575 | 4.3278 |
+| uniform 100k | 4.901% | 26.714% | 42.239% | 50.613% | 59.691% | 67.859% | 93.548% | 0.2909 | 4.3204 |
+| legacy control 100k | 4.696% | 26.262% | 41.895% | 50.339% | 59.567% | 68.082% | 94.499% | 0.2464 | 4.3264 |
+
+Интерпретация:
+- Uniform показывает небольшое преимущество на ранних и средних уровнях, наиболее заметное примерно на L8–L10.
+- Uniform ухудшает full-prefix L12 по сравнению с baseline 85k и legacy 100k.
+- Legacy control 100k имеет лучший L12 среди трёх указанных checkpoint: 94.499% accuracy и CE 0.24638.
+- Legacy продолжение также немного улучшает L8–L12 относительно исходного 85k; на L1–L7 результат близок к baseline либо немного ниже.
+- Mean prefix CE у uniform немного лучше, чем у legacy, но mean CE маскирует противоположные изменения на промежуточных и финальном уровнях. Для Stage 1 необходимо продолжать оценивать каждый уровень отдельно.
+- Следовательно, uniform не является общим улучшением: он сдвигает trade-off в сторону промежуточных уровней за счёт финальной реконструкции. Legacy лучше сохраняет L12.
+
+#### 13.14.3. Следующая экспериментальная гипотеза: смешанное распределение
+
+Предлагается проверить промежуточный режим: **80% microbatches используют legacy nested dropout, 20% microbatches используют explicit uniform prefix sampling**. Параметр режима: `--prefix-sampling-strategy legacy_uniform_mix --uniform-mixture-probability 0.2`.
+
+Для 12 уровней при существующем legacy dropout (`fine_drop_prob=0.5), ожидаемая вероятность выбранного уровня:
+- L12: 80% × 50% + 20% × 1/12 = 41.67%;
+- каждый из L1–L11: 80% × (50% / 11) + 20% × (1/12) ≈ 5.30%;
+- ожидаемый средний выбранный уровень: 8.5.
+
+Это находится между legacy (L12 около 50%, mean selected level около 9) и uniform (каждый уровень 8.33%, mean selected level 6.5). Цель — проверить, можно ли частично улучшить промежуточные уровни uniform, сохранив больше качества L12.
+
+Кандидатная реализация добавлена в отдельную ветку:
+- branch: `dev/ncm-legacy-uniform-mixture`;
+- PR #3: https://github.com/Teru3301/Diffusion-LM/pull/3;
+- base: `dev/ncm-balanced-prefix-training`;
+- strategy: `legacy_uniform_mix`;
+- CLI probability по умолчанию: 0.2;
+- код сохраняет probability в checkpoint metadata и training metrics; добавлены sampler distribution, probability-boundary и CLI tests.
+
+**Статус:** PR #3 открыт и не смержен. Он является stacked PR поверх ветки с balanced-prefix sampling; не сливать его отдельно от базовой зависимости. GitHub Actions run для PR #3 пока не подтверждён; локальные compile/pytest проверки новой ветки пользователем ещё не выполнены. GPU training для mixed strategy ещё не запускался. Не считать кандидатную реализацию проверенной до локального запуска тестов.
+
+После локальных тестов, если они проходят, запустить отдельный run до общего global step 100 000 от исходного 85k checkpoint. Run directory должен быть новым, например `runs/ncm-russian-tokenizer-legacy-uniform-mix20-100k/`. Сравнить full validation 85k, legacy 100k, uniform 100k и mixed 100k. Не менять модельную конфигурацию, optimizer или scheduler между этими режимами и не перезаписывать существующие run directories.
+
+Ограничение сравнения: RNG state и DataLoader shuffle state не восстанавливались из исходного checkpoint, поэтому одинаковый seed не обеспечивает побитово одинаковый порядок примеров. Продолжения сопоставимы по стартовым весам, модели, данным и scheduler settings, но не являются детерминированными paired runs.
+
+Архитектурное решение по этому эксперименту пока не принимается. Сначала нужен полный validation mixed run и оценка per-level trade-off.
