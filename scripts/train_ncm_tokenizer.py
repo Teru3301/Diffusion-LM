@@ -87,7 +87,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--encoder-layers", type=int, default=0)
     parser.add_argument("--decoder-layers", type=int, default=1)
     parser.add_argument("--dropout", type=float, default=0.1)
-    parser.add_argument("--codebook-size", type=int, default=512)
+    parser.add_argument("--codebook-size", type=int, default=4096)
     parser.add_argument(
         "--levels",
         type=str,
@@ -148,6 +148,17 @@ def parse_args() -> argparse.Namespace:
         )
     if args.kmeans_iters <= 0 or args.kmeans_max_vectors <= 0:
         parser.error("--kmeans-iters and --kmeans-max-vectors must be positive")
+    if args.kmeans_init_batches > 0:
+        if args.kmeans_max_vectors < args.codebook_size:
+            parser.error(
+                "--kmeans-max-vectors must be at least --codebook-size "
+                "when k-means initialization is enabled"
+            )
+        if args.batch_size * args.kmeans_init_batches < args.codebook_size:
+            parser.error(
+                "--batch-size * --kmeans-init-batches must provide at least "
+                "--codebook-size calibration sequences for the coarsest level"
+            )
     if args.kmeans_init_batches > 0 and args.resume is not None:
         parser.error("--kmeans-init-batches cannot be combined with --resume")
     if args.learning_rate <= 0 or args.weight_decay < 0:
@@ -383,9 +394,22 @@ def initialize_codebooks_from_data(
     max_vectors: int,
     kmeans_iters: int,
 ) -> None:
-    """Sequentially k-means initialize each scale from real encoder residuals."""
+    """Sequentially k-means initialize each scale from real encoder residuals.
+
+    Calibration encoder features are cached on CPU in FP16. Each level samples
+    a bounded, approximately batch-balanced set of residual vectors, initializes
+    its codebook, and then updates the cached residuals before the next level.
+    This avoids keeping the full calibration corpus and all per-level vectors
+    on the GPU, which is important for 4096-entry codebooks.
+    """
+    if max_batches <= 0:
+        raise ValueError("max_batches must be positive for k-means initialization")
+    if max_vectors <= 0:
+        raise ValueError("max_vectors must be positive")
+
     model.eval()
-    cached: list[tuple[torch.Tensor, torch.Tensor]] = []
+    residuals: list[torch.Tensor] = []
+    attention_masks: list[torch.Tensor] = []
     for batch_index, input_ids in enumerate(loader):
         if batch_index >= max_batches:
             break
@@ -393,22 +417,35 @@ def initialize_codebooks_from_data(
         attention_mask = input_ids.ne(model.config.pad_token_id)
         with autocast_context(device, amp_enabled):
             features = model.encoder(input_ids, ~attention_mask)
-        cached.append((features.float(), attention_mask))
-    if not cached:
+        # Keep the calibration cache off the accelerator. FP16 is sufficient
+        # for codebook fitting and halves host-memory use versus FP32.
+        residuals.append(features.detach().to(device="cpu", dtype=torch.float16))
+        attention_masks.append(attention_mask.detach().to(device="cpu"))
+
+    if not residuals:
         raise RuntimeError("No batches available for k-means initialization")
 
-    # Keep one residual tensor per calibration batch. After a scale is fitted,
-    # quantize its contribution and subtract it before fitting the next scale.
-    residuals = [features.clone() for features, _ in cached]
     quantizer = model.quantizer
+    batches_seen = len(residuals)
+    # Allocate an equal per-batch sample budget so long/fine levels do not
+    # monopolize the K-means sample pool. The final pool is capped globally.
+    vectors_per_batch = max(1, math.ceil(max_vectors / batches_seen))
+
     for level_index, level_length in enumerate(model.config.levels):
         vectors: list[torch.Tensor] = []
-        for residual, (_, attention_mask) in zip(residuals, cached):
+        for residual_cpu, attention_cpu in zip(residuals, attention_masks):
+            residual = residual_cpu.to(device=device, dtype=torch.float32)
+            attention_mask = attention_cpu.to(device=device, dtype=torch.bool)
             level_input = quantizer._downsample(residual, level_length)
             level_valid = quantizer._resize_valid_mask(
                 attention_mask, level_length
             )
             valid_vectors = level_input[level_valid]
+            if valid_vectors.shape[0] > vectors_per_batch:
+                chosen = torch.randperm(
+                    valid_vectors.shape[0], device=device
+                )[:vectors_per_batch]
+                valid_vectors = valid_vectors[chosen]
             if valid_vectors.numel():
                 vectors.append(valid_vectors)
 
@@ -416,11 +453,17 @@ def initialize_codebooks_from_data(
             raise RuntimeError(f"No valid residual vectors at level {level_index + 1}")
         samples = torch.cat(vectors, dim=0)
         if samples.shape[0] > max_vectors:
-            chosen = torch.randperm(
-                samples.shape[0], device=samples.device
-            )[:max_vectors]
+            chosen = torch.randperm(samples.shape[0], device=device)[:max_vectors]
             samples = samples[chosen]
+
         book = quantizer.codebooks[level_index]
+        if samples.shape[0] < book.codebook_size:
+            raise RuntimeError(
+                f"Insufficient calibration vectors at level {level_index + 1}: "
+                f"found {samples.shape[0]:,}, need at least {book.codebook_size:,}. "
+                "Increase --kmeans-init-batches and/or --batch-size."
+            )
+
         book.initialize_from_kmeans(samples, iterations=kmeans_iters)
         print(
             f"k-means initialized level {level_index + 1}/{len(model.config.levels)}: "
@@ -429,11 +472,12 @@ def initialize_codebooks_from_data(
             f"rms={samples.square().mean().sqrt().item():.4f}"
         )
 
-        # Commit this scale's quantized representation into every cached
-        # residual before collecting vectors for the next, finer scale.
-        for batch_index, (residual, (_, attention_mask)) in enumerate(
-            zip(residuals, cached)
-        ):
+        # Commit this scale's quantized representation to the CPU residual
+        # cache before fitting the next, finer scale.
+        updated_residuals: list[torch.Tensor] = []
+        for residual_cpu, attention_cpu in zip(residuals, attention_masks):
+            residual = residual_cpu.to(device=device, dtype=torch.float32)
+            attention_mask = attention_cpu.to(device=device, dtype=torch.bool)
             level_input = quantizer._downsample(residual, level_length)
             level_valid = quantizer._resize_valid_mask(
                 attention_mask, level_length
@@ -450,7 +494,12 @@ def initialize_codebooks_from_data(
                 level_index,
                 valid_mask=attention_mask,
             )
-            residuals[batch_index] = residual - contribution
+            updated_residuals.append(
+                (residual - contribution).detach().to(
+                    device="cpu", dtype=torch.float16
+                )
+            )
+        residuals = updated_residuals
 
     model.train()
 
