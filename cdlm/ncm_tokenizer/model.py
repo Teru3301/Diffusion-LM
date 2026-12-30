@@ -162,6 +162,9 @@ class NCMTokenizer(nn.Module):
             quant_resi_ratio=self.config.quant_resi_ratio,
             fine_drop_prob=self.config.fine_drop_prob,
             fine_drop_min_keep=self.config.fine_drop_min_keep,
+            learned_l1_sampling=self.config.learned_l1_sampling,
+            learned_l1_cascade=self.config.learned_l1_cascade,
+            learned_l1_cascade_base=self.config.learned_l1_cascade_base,
         )
         self.decoder = Decoder(self.config)
 
