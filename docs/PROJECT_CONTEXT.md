@@ -1324,3 +1324,96 @@ python scripts/evaluate_ncm_reconstruction.py \
 5. Не коммитить локальные datasets, checkpoints, training logs и JSON artifacts в Git; в репозитории сохранять только документированное описание и итоговые агрегаты.
 
 На момент фиксации GitHub подтверждает для PR #1 состояние `open`, `merged=false`, `mergeable=true`; head — `dev/ncm-tokenizer-eval-hardening` на SHA `5fb78fc0f61e395b12621b1ff4325bb4d2ebca73`, base — `dev/ncm-russian-tokenizer`. По последней проверке оба относящихся к PR GitHub Actions runs (#25 push и #26 PR check) завершились успешно. PR остаётся открытым, не смержен. Этот PR и его CI — отдельные от GPU run artifacts; перед следующей кодовой работой всё равно перепроверить PR и актуальные branch HEADs.
+
+
+### 13.13. Завершение основного training run на global step 85 000 (2026-12-30)
+
+Пользователь подтвердил завершение запланированного training run:
+- run directory: `runs/ncm-russian-tokenizer-kmeans-85000/`;
+- финальный global step: **85 000** (общий лимит достигнут);
+- epoch: 5;
+- последняя команда/сессия завершилась сообщением `Training finished at step 85000`;
+- latest checkpoint: `runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/latest.pt`;
+- best checkpoint по training evaluator: `runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/best.pt`;
+- локальный журнал: `runs/ncm-russian-tokenizer-kmeans-85000/metrics.jsonl`;
+- пользователь находился на ветке `dev/ncm-tokenizer-eval-hardening`.
+
+Модельная архитектура, dataset/tokenizer и параметры эксперимента в ходе run не менялись. Продолжено обучение от step 4 250 до total step 85 000, batch size 2 × gradient accumulation 2 (effective batch 4), warmup 1 000, cosine schedule с floor 3e-5, quick validation по 32 batches. На последнем шаге LR достиг `2.9999999999999997e-5`, то есть заданного floor.
+
+#### 13.13.1. Quick validation в завершающей части обучения
+
+Validation на всех приведённых ниже точках — это **64 первых validation sequences / 14 410 valid tokens**, а не полный split из 3 654 sequences. Нельзя трактовать эти показатели как full-validation performance.
+
+| Global step | Final CE | Token accuracy |
+|---:|---:|---:|
+| 77 000 | 0.288908 | 93.7058% |
+| 78 000 | 0.277032 | 93.9972% |
+| 79 000 | 0.264647 | 94.0458% |
+| 80 000 | 0.279151 | 93.9001% |
+| 81 000 | 0.255825 | 94.2401% |
+| 82 000 | 0.259301 | 94.1499% |
+| 83 000 | 0.251700 | 94.4414% |
+| 84 000 | 0.253998 | 94.2471% |
+| 85 000 | 0.274736 | 94.2262% |
+
+В этом наборе присланных точек наибольшая token accuracy наблюдалась на step 83 000 — 94.4414%; минимальная явно приведённая final CE среди validation events таблицы также на step 83 000 — 0.251700. На step 85 000 метрики составили:
+- final CE = 0.27473550496;
+- token accuracy = 0.94226231783 (94.2262%);
+- exact sequence accuracy = 0 из 64;
+- mean prefix CE = 4.41152.
+
+Training evaluator в конце run продолжал сообщать `best_val_final_ce=0.25053883661`. Это running-best значение на quick-validation subset; его точный global step в представленном пользователем фрагменте логов не указан. Поэтому не утверждать, что best checkpoint соответствует step 83 000 или step 85 000: global step best checkpoint следует прочитать из checkpoint metadata локально либо определить по полному `metrics.jsonl`.
+
+Для сравнения с предыдущим quick validation log step 47 000 (CE 0.286064, accuracy 93.6225%) финальная точка step 85 000 на той же фиксированной подвыборке имеет примерно +0.6037 процентного пункта token accuracy и более низкий CE примерно на 0.01133. Это лишь сравнение quick subset; полное качество переноса на validation split пока неизвестно.
+
+На финальном step 85 000 coarse-to-fine метрики оставались строго улучшающимися по уровням:
+- L01: CE 7.7422, token accuracy 4.1013%;
+- L06: CE 5.0739, token accuracy 19.5697%;
+- L09: CE 2.4633, token accuracy 49.5281%;
+- L12: CE 0.2747, token accuracy 94.2262%.
+Exact sequence accuracy была 0 на всех уровнях в этой подвыборке.
+
+#### 13.13.2. Codebook и training diagnostics на финальном шаге
+
+На step 85 000 (quick validation, 64 sequences):
+- L01: 64 assignments, 23/512 used codes, perplexity 13.1014, effective utilization 2.559%;
+- L02: 908 assignments, 37 used, perplexity 15.1007;
+- L03: 1 809 assignments, 62 used, perplexity 42.6994;
+- L04: 2 708 assignments, 96 used, perplexity 64.3355;
+- L05: 3 608 assignments, 142 used, perplexity 96.2220;
+- L06: 4 511 assignments, 134 used, perplexity 95.9924;
+- L07: 5 862 assignments, 178 used, perplexity 105.0115;
+- L08: 7 209 assignments, 257 used, perplexity 134.7437;
+- L09: 8 564 assignments, 239 used, perplexity 118.7546;
+- L10: 10 364 assignments, 237 used, perplexity 125.3620;
+- L11: 12 167 assignments, 226 used, perplexity 119.4844;
+- L12: 14 410 assignments, 322/512 used codes, perplexity 179.2641, effective utilization 35.013%.
+
+L01 still has only 64 assignments in this quick-validation subset, so its used-code count is strongly sample-count-limited; it is not sufficient by itself to conclude codebook collapse. L12 uses 322 unique codes in these 14 410 assignments; perplexity and used-count remain separate measures and should be reported together.
+
+В финальном отрезке training windows (steps 76 400–85 000) train loss в основном колебался приблизительно в диапазоне 3.1–3.9, commitment loss — около 1.27–1.43, среднее число выбранных levels — около 8.4–9.5 из 12. Prefix perplexity сохранял устойчивую coarse-to-fine структуру: L01 около 1.9, L02 около 9–10, L03 около 24, L08 около 78–81, L12 около 111–117. Резкого обвала fine-level prefix perplexity по этим логам не видно. Как и ранее, microbatch-averaged prefix perplexity не является глобальной codebook perplexity по всему train split.
+
+#### 13.13.3. Состояние эксперимента и следующие действия
+
+Основной controlled run завершён; не требуется продолжать его до более высокого шага в рамках прежнего плана. Однако критерий успеха проекта — не менее 99% token-level exact accuracy на полном независимо отобранном validation split — пока **не подтверждён**, поскольку до сих пор приведены только quick-validation metrics первых 64 sequences.
+
+Следующее действие — после завершения обучения выполнить полный aggregate evaluation двух доступных checkpoints. Команды для локальной машины пользователя:
+
+~~~bash
+source .venv/bin/activate
+python scripts/evaluate_ncm_reconstruction.py \\
+  --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/best.pt \\
+  --data-dir data/ncm-wikipedia-ru --split validation \\
+  --batch-size 2 --max-batches 0 --device auto --amp bf16 \\
+  --output runs/ncm-russian-tokenizer-kmeans-85000/full-validation-best.json
+
+python scripts/evaluate_ncm_reconstruction.py \\
+  --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/latest.pt \\
+  --data-dir data/ncm-wikipedia-ru --split validation \\
+  --batch-size 2 --max-batches 0 --device auto --amp bf16 \\
+  --output runs/ncm-russian-tokenizer-kmeans-85000/full-validation-latest.json
+~~~
+
+Ожидаемый объём: 3 654 sequences, 802 310 valid tokens, 1 827 batches при batch size 2. Для обоих checkpoints сохранить и сравнить final CE, token-level accuracy, exact sequence accuracy, per-level CE/accuracy и masked codebook usage/perplexity. Также зафиксировать global step каждого checkpoint из metadata, особенно для `best.pt`, поскольку training log сообщает running-best quick-validation CE 0.25053883661, но не показывает в данном фрагменте step, на котором этот best был достигнут.
+
+До получения полного validation не выбирать победителя только по quick metrics, не объявлять достижение 99% и не менять архитектуру. Если full-split best/latest результаты существенно расходятся с quick validation, исследовать sample-selection bias и отдельно оценить качество реконструкций на фиксированных примерах. Все локальные checkpoints, dataset, `metrics.jsonl` и evaluation JSON остаются локальными; в Git хранить только этот handoff/aggregate summary, не бинарные run artifacts.
