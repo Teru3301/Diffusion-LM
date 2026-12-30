@@ -327,3 +327,88 @@ def test_coarse_contributions_do_not_leak_into_padded_positions() -> None:
     output = quantizer(z, valid_mask=mask)
     for prefix in output.prefixes:
         assert torch.count_nonzero(prefix[:, 4:]) == 0
+
+
+
+def test_evaluate_masks_padding_and_supports_full_split() -> None:
+    from torch.utils.data import DataLoader
+
+    from scripts.train_ncm_tokenizer import evaluate
+
+    config = tiny_config()
+    model = NCMTokenizer(config).eval()
+    rows = torch.tensor(
+        [
+            [2, 3, 4, 0, 0, 0, 0, 0],
+            [5, 6, 7, 8, 0, 0, 0, 0],
+            [9, 10, 11, 12, 13, 14, 15, 16],
+        ],
+        dtype=torch.long,
+    )
+    loader = DataLoader(rows, batch_size=2, shuffle=False)
+
+    with torch.inference_mode():
+        expected = model(rows, rows.ne(config.pad_token_id))
+    expected_assignments = []
+    valid_mask = rows.ne(config.pad_token_id)
+    for level_ids in expected.level_indices:
+        level_valid = model.quantizer._resize_valid_mask(
+            valid_mask, level_ids.shape[1]
+        )
+        expected_assignments.append(int(level_valid.sum().item()))
+
+    full_metrics = evaluate(
+        model, loader, torch.device("cpu"), config.pad_token_id,
+        amp_enabled=False, max_batches=0,
+    )
+    assert full_metrics["evaluation_sequences"] == 3
+    assert full_metrics["validation_tokens"] == int(valid_mask.sum().item())
+    assert 0.0 <= full_metrics["val_final_sequence_accuracy"] <= 1.0
+    for level_index, expected_count in enumerate(expected_assignments, 1):
+        assert full_metrics[f"level_{level_index}_codebook_assignments"] == expected_count
+
+    partial_metrics = evaluate(
+        model, loader, torch.device("cpu"), config.pad_token_id,
+        amp_enabled=False, max_batches=1,
+    )
+    assert partial_metrics["evaluation_sequences"] == 2
+    assert partial_metrics["validation_tokens"] == int(valid_mask[:2].sum().item())
+
+
+def test_learning_rate_scale_warms_up_and_decays_to_floor() -> None:
+    from scripts.train_ncm_tokenizer import build_learning_rate_scale
+
+    scale = build_learning_rate_scale(
+        learning_rate=3e-4,
+        min_learning_rate=3e-5,
+        total_steps=100,
+        warmup_steps=10,
+    )
+    floor = 0.1
+    assert scale(0) == pytest.approx(floor + (1.0 - floor) / 10)
+    assert scale(9) == pytest.approx(1.0)
+    assert scale(10) == pytest.approx(1.0)
+    assert floor < scale(50) < 1.0
+    assert scale(100) == pytest.approx(floor)
+    assert scale(10) >= scale(50) >= scale(100)
+
+
+def test_train_cli_accepts_absolute_scheduler_and_full_eval_args(monkeypatch) -> None:
+    import sys
+
+    from scripts.train_ncm_tokenizer import parse_args
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_ncm_tokenizer.py",
+            "--warmup-steps", "1000",
+            "--min-learning-rate", "3e-5",
+            "--eval-batches", "0",
+        ],
+    )
+    args = parse_args()
+    assert args.warmup_steps == 1000
+    assert args.min_learning_rate == pytest.approx(3e-5)
+    assert args.eval_batches == 0
