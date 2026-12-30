@@ -197,13 +197,7 @@ class EMAVectorQuantizer(nn.Module):
     def forward(
         self, vectors: Tensor, valid_mask: Tensor | None = None
     ) -> tuple[Tensor, Tensor, Tensor]:
-        """Quantize vectors and optionally decode an explicit hierarchy prefix.
-
-        When selected_levels is None, training retains the legacy fine-level
-        dropout behavior. Supplying an integer overrides that sampling and
-        selects exactly that many coarse-to-fine levels for reconstruction.
-        EMA codebooks are still updated at every level in either mode.
-        """
+        """Quantize [B, L, D] vectors and update EMA using valid positions only."""
         if vectors.ndim != 3 or vectors.shape[-1] != self.embedding.shape[-1]:
             raise ValueError("vectors must have shape [batch, length, embed_dim]")
         batch, length, width = vectors.shape
@@ -341,6 +335,12 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         valid_mask: Tensor | None = None,
         selected_levels: int | None = None,
     ) -> ResidualQuantizerOutput:
+        """Quantize all levels and optionally select a prefix for text decoding.
+
+        EMA updates and commitment loss cover every level. The optional prefix
+        controls only which cumulative latent is sent to the text decoder.
+        When omitted, the legacy fine-level dropout policy is used in training.
+        """
         if z.ndim != 3:
             raise ValueError("z must have shape [batch, context_length, embed_dim]")
         if z.shape[1] != self.context_length or z.shape[2] != self.embed_dim:
