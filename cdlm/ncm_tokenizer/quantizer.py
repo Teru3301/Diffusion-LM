@@ -241,6 +241,63 @@ class ResidualPhi(nn.Module):
         return x * (1.0 - self.ratio) + convolved * self.ratio
 
 
+def _plan_l1_cascade_strides(total_stride: int, base: int) -> list[int]:
+    """Factor a first-level stride into small, exact down/up sampling stages."""
+    if total_stride <= 0:
+        raise ValueError("total_stride must be positive")
+    if base < 2:
+        raise ValueError("learned_l1_cascade_base must be at least 2")
+    remaining = int(total_stride)
+    strides: list[int] = []
+    while remaining > 1:
+        factor = min(base, remaining)
+        while factor > 1 and remaining % factor:
+            factor -= 1
+        if factor <= 1:
+            strides.append(remaining)
+            remaining = 1
+        else:
+            strides.append(factor)
+            remaining //= factor
+    return strides or [1]
+
+
+def _make_learned_l1_downsample(
+    embed_dim: int, strides: list[int]
+) -> nn.Sequential:
+    """Build average-pooling-initialized learned strided Conv1d stages."""
+    layers: list[nn.Module] = []
+    for stride in strides:
+        layer = nn.Conv1d(
+            embed_dim, embed_dim, kernel_size=stride, stride=stride, bias=True
+        )
+        with torch.no_grad():
+            layer.weight.zero_()
+            channels = torch.arange(embed_dim)
+            layer.weight[channels, channels, :] = 1.0 / stride
+            layer.bias.zero_()
+        layers.append(layer)
+    return nn.Sequential(*layers)
+
+
+def _make_learned_l1_upsample(
+    embed_dim: int, strides: list[int]
+) -> nn.Sequential:
+    """Build repeat-expansion-initialized learned ConvTranspose1d stages."""
+    layers: list[nn.Module] = []
+    for stride in reversed(strides):
+        layer = nn.ConvTranspose1d(
+            embed_dim, embed_dim, kernel_size=stride, stride=stride, bias=True
+        )
+        with torch.no_grad():
+            layer.weight.zero_()
+            channels = torch.arange(embed_dim)
+            layer.weight[channels, channels, :] = 1.0
+            layer.bias.zero_()
+        layers.append(layer)
+    return nn.Sequential(*layers)
+
+
 class MultiscaleResidualVectorQuantizer(nn.Module):
     """Residual VQ over a coarse-to-fine sequence-length hierarchy.
 
@@ -262,6 +319,9 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         quant_resi_ratio: float = 0.5,
         fine_drop_prob: float = 0.5,
         fine_drop_min_keep: int = 1,
+        learned_l1_sampling: bool = False,
+        learned_l1_cascade: bool = False,
+        learned_l1_cascade_base: int = 4,
     ) -> None:
         super().__init__()
         if len(levels) != len(codebook_sizes):
@@ -273,6 +333,35 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         self.commitment_cost = float(commitment_cost)
         self.fine_drop_prob = float(fine_drop_prob)
         self.fine_drop_min_keep = int(fine_drop_min_keep)
+        self.learned_l1_sampling = bool(learned_l1_sampling)
+        self.learned_l1_cascade = bool(learned_l1_cascade)
+        self.learned_l1_cascade_base = int(learned_l1_cascade_base)
+        if self.learned_l1_cascade_base < 2:
+            raise ValueError("learned_l1_cascade_base must be at least 2")
+        if self.learned_l1_sampling:
+            first_level = self.levels[0]
+            if self.context_length % first_level:
+                raise ValueError(
+                    "learned L1 sampling requires context_length to be "
+                    "divisible by the first level length"
+                )
+            total_stride = self.context_length // first_level
+            strides = (
+                _plan_l1_cascade_strides(
+                    total_stride, self.learned_l1_cascade_base
+                )
+                if self.learned_l1_cascade
+                else [total_stride]
+            )
+            self.learned_down_l1 = _make_learned_l1_downsample(
+                self.embed_dim, strides
+            )
+            self.learned_up_l1 = _make_learned_l1_upsample(
+                self.embed_dim, strides
+            )
+        else:
+            self.learned_down_l1 = None
+            self.learned_up_l1 = None
         self.codebooks = nn.ModuleList(
             EMAVectorQuantizer(
                 size, embed_dim, ema_decay, ema_epsilon, restart_threshold
@@ -292,6 +381,19 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         return sum(self.levels)
 
     def _downsample(self, x: Tensor, target_length: int) -> Tensor:
+        # The official NCM tokenizer replaces fixed area pooling only for L1.
+        # Infer L1 by its unique target length so calibration and diagnostics
+        # that call this helper directly use the same path as training.
+        if (
+            self.learned_down_l1 is not None
+            and target_length == self.levels[0]
+        ):
+            downsampled = self.learned_down_l1(x.transpose(1, 2)).transpose(1, 2)
+            if downsampled.shape[1] != target_length:
+                raise RuntimeError(
+                    "learned L1 downsampler produced an unexpected sequence length"
+                )
+            return downsampled.contiguous()
         if x.shape[1] == target_length:
             return x
         return F.interpolate(
@@ -322,7 +424,17 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         level_index: int,
         valid_mask: Tensor | None = None,
     ) -> Tensor:
-        contribution = self.quant_resi[level_index](self._upsample(code_vectors))
+        if level_index == 0 and self.learned_up_l1 is not None:
+            upsampled = self.learned_up_l1(
+                code_vectors.transpose(1, 2)
+            ).transpose(1, 2).contiguous()
+            if upsampled.shape[1] != self.context_length:
+                raise RuntimeError(
+                    "learned L1 upsampler produced an unexpected sequence length"
+                )
+        else:
+            upsampled = self._upsample(code_vectors)
+        contribution = self.quant_resi[level_index](upsampled)
         if valid_mask is not None:
             contribution = contribution.masked_fill(
                 ~valid_mask.unsqueeze(-1), 0.0
@@ -378,6 +490,13 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
             quantized_level, indices, perplexity = self.codebooks[level_index](
                 level_input, valid_mask=level_valid
             )
+            # Match the upstream L1 straight-through path: gradients from
+            # the VQ reconstruction objective train the learned downsampler,
+            # while the forward value remains the nearest codebook vector.
+            if level_index == 0 and self.learned_l1_sampling:
+                quantized_level = level_input + (
+                    quantized_level - level_input
+                ).detach()
             quantized_level = quantized_level.masked_fill(
                 ~level_valid.unsqueeze(-1), 0.0
             )
