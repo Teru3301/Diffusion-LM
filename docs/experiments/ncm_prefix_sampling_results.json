@@ -1,0 +1,188 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-30",
+  "validation_split": {
+    "sequences": 3654,
+    "valid_tokens": 802310,
+    "batches": 1827,
+    "device": "CUDA",
+    "amp": "BF16"
+  },
+  "results": [
+    {
+      "name": "Legacy baseline 85k",
+      "family": "legacy",
+      "step": 85000,
+      "accuracy": 94.313,
+      "ce": 0.2575,
+      "prefix_ce": 4.3278,
+      "exact": null,
+      "full_validation": true
+    },
+    {
+      "name": "Legacy control 100k",
+      "family": "legacy",
+      "step": 100000,
+      "accuracy": 94.4986,
+      "ce": 0.246382,
+      "prefix_ce": 4.326365,
+      "exact": 7,
+      "full_validation": true
+    },
+    {
+      "name": "Uniform continuation 100k",
+      "family": "uniform_resume",
+      "step": 100000,
+      "accuracy": 93.548,
+      "ce": 0.2909,
+      "prefix_ce": 4.3204,
+      "exact": null,
+      "full_validation": true
+    },
+    {
+      "name": "Mixed continuation 100k",
+      "family": "mixed_resume",
+      "step": 100000,
+      "accuracy": 94.2532,
+      "ce": 0.2605886713,
+      "prefix_ce": 4.3275410265,
+      "exact": 10,
+      "full_validation": true
+    },
+    {
+      "name": "Uniform scratch best",
+      "family": "uniform_scratch",
+      "step": 83000,
+      "accuracy": 91.5887873764505,
+      "ce": 0.40539761191258766,
+      "prefix_ce": 4.249497710461726,
+      "exact": 8,
+      "full_validation": true
+    },
+    {
+      "name": "Uniform scratch latest",
+      "family": "uniform_scratch",
+      "step": 100000,
+      "accuracy": 91.4466976605053,
+      "ce": 0.40494578728793995,
+      "prefix_ce": 4.245536567808705,
+      "exact": 12,
+      "full_validation": true
+    },
+    {
+      "name": "Mixed scratch best",
+      "family": "mixed_scratch",
+      "step": 73000,
+      "accuracy": 94.41313208111578,
+      "ce": 0.25219861972054786,
+      "prefix_ce": 4.292354794965039,
+      "exact": 14,
+      "full_validation": true
+    },
+    {
+      "name": "Mixed scratch latest",
+      "family": "mixed_scratch",
+      "step": 100000,
+      "accuracy": 94.40839575725094,
+      "ce": 0.2515417703288461,
+      "prefix_ce": 4.2701929662217335,
+      "exact": 24,
+      "full_validation": true
+    }
+  ],
+  "per_level_accuracy_percent": {
+    "Legacy baseline 85k": {
+      "1": 4.698,
+      "7": 26.527,
+      "8": 41.868,
+      "9": 50.206,
+      "10": 59.317,
+      "11": 67.768,
+      "12": 94.313
+    },
+    "Legacy control 100k": {
+      "1": 4.696,
+      "7": 26.262,
+      "8": 41.895,
+      "9": 50.339,
+      "10": 59.567,
+      "11": 68.082,
+      "12": 94.4986
+    },
+    "Uniform continuation 100k": {
+      "1": 4.901,
+      "7": 26.714,
+      "8": 42.239,
+      "9": 50.613,
+      "10": 59.691,
+      "11": 67.859,
+      "12": 93.548
+    },
+    "Mixed continuation 100k": {
+      "1": 4.8192,
+      "2": 6.3065,
+      "3": 9.0445,
+      "4": 11.8001,
+      "5": 16.7941,
+      "6": 20.1251,
+      "7": 26.5536,
+      "8": 41.7795,
+      "9": 50.3314,
+      "10": 59.4889,
+      "11": 67.91,
+      "12": 94.2532
+    },
+    "Uniform scratch latest 100k": {
+      "1": 4.6162954468464,
+      "2": 6.224402039112064,
+      "3": 9.09735638344281,
+      "4": 12.602859243933143,
+      "5": 17.789881716543483,
+      "6": 21.608605152621806,
+      "7": 28.362229063578916,
+      "8": 44.26904812354327,
+      "9": 52.37302289638668,
+      "10": 60.92034251099949,
+      "11": 68.55031097705375,
+      "12": 91.4466976605053
+    },
+    "Mixed scratch latest 100k": {
+      "1": 4.67238349266493,
+      "2": 6.28859169149082,
+      "3": 9.110069673854,
+      "4": 12.206877640812156,
+      "5": 16.969874487417584,
+      "6": 20.516010021064176,
+      "7": 26.930488215278388,
+      "8": 42.91209133626653,
+      "9": 51.43884533409779,
+      "10": 60.68776408121549,
+      "11": 68.96810459797337,
+      "12": 94.40839575725094
+    }
+  },
+  "scratch_training": {
+    "uniform": {
+      "strategy": "uniform",
+      "global_steps": 100000,
+      "logged_train_windows": 1000,
+      "logged_validation_events": 106,
+      "mean_selected_levels": 6.509233958333334
+    },
+    "mixed": {
+      "strategy": "legacy_uniform_mix",
+      "uniform_mixture_probability": 0.2,
+      "global_steps": 100000,
+      "logged_train_windows": 1000,
+      "logged_validation_events": 106,
+      "mean_selected_levels": 8.50740625
+    }
+  },
+  "caveats": [
+    "Historical series have per-level values only where recorded; absent values are not imputed.",
+    "Exact-sequence counts are null where not recorded in source history.",
+    "Scratch architecture configs match; the supplied config and metrics files do not independently verify seed or k-means initialization metadata.",
+    "Historical continuation runs did not restore RNG/DataLoader shuffle state from the legacy checkpoint.",
+    "The current BPE tokenizer had unsupervised validation-text exposure before article-level split."
+  ]
+}

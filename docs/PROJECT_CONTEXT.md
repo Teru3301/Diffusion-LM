@@ -1723,3 +1723,23 @@ Mixed 80/20 не превзошёл legacy control по главным фина�
 Значение `best_validation_loss=0.2505388366` в metadata осталось унаследованным из resume checkpoint и не является результатом этой полной evaluation; не сравнивать его напрямую с full-split CE без проверки области/процедуры исходной validation метрики.
 
 **Практическое решение:** сохранить legacy 100k как текущий лучший контрольный checkpoint по L12. Не объявлять mixed стратегию улучшением и не менять архитектуру на основании этих трёх sampling runs. Для следующего исследования сначала определить, важнее ли отдельно улучшать промежуточные уровни при сохранении L12 или повышать L12 без потери ранней реконструкции; mean prefix CE использовать только вместе с per-level CE/accuracy. Численные результаты и локальные evaluation JSON остаются на машине пользователя; бинарные checkpoints и данные в Git не добавлять.
+
+### 13.17. Независимые scratch runs Uniform и Mixed и сводное сравнение с legacy (2026-12-30)
+
+Полный протокол, таблица всех сравнимых full-validation результатов, per-level trade-off, графики и машиночитаемые агрегаты добавлены в:
+- `docs/experiments/ncm-tokenizer-prefix-sampling-results-2026-12-30.md`;
+- `docs/experiments/ncm_prefix_sampling_results.json`;
+- `docs/experiments/ncm_prefix_sampling_results.csv`;
+- SVG-графики в `docs/experiments/assets/`.
+
+Все новые scratch оценки выполнены на том же validation split: 3 654 sequences / 802 310 valid tokens / 1 827 batches. Mixed scratch latest (100k) достиг L12 accuracy 94.4084%, CE 0.251542, mean prefix CE 4.270193, exact sequence matches 24/3 654. Uniform scratch latest (100k): 91.4467%, CE 0.404946, mean prefix CE 4.245537, exact matches 12/3 654. Mixed best: step 73k; Uniform best: step 83k.
+
+Сравнение с legacy:
+- legacy control 100k остаётся лучшим по L12: 94.4986%, CE 0.246382;
+- Mixed scratch latest уступает ему 0.0902 pp accuracy и имеет CE выше на 0.005160, но превосходит legacy baseline 85k (94.3130%, CE 0.2575);
+- Uniform scratch latest заметно слабее на L12, хотя имеет лучшую mean prefix CE среди указанных checkpoint;
+- Mixed scratch лучше Uniform scratch latest на L12 на 2.9617 pp и имеет вдвое больше exact matches (24 vs 12), при этом Uniform сильнее на большинстве промежуточных L4–L10.
+
+По scratch training metrics средний `selected_levels` равен 6.5092 для Uniform и 8.5074 для Mixed; mixture probability Mixed = 0.2. Архитектурные конфиги совпадают, но переданные config/metrics файлы не подтверждают точное совпадение seed/k-means metadata; это ограничение явно отмечено в отчёте.
+
+Не добавлялись checkpoints, datasets и training logs. Сохраняются только агрегированные validation metrics и визуализации. Существующее ограничение unsupervised BPE leakage остаётся актуальным; эти результаты считать внутренним сравнением текущих runs, не leakage-free benchmark.

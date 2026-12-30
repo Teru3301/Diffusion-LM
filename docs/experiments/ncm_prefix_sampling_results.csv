@@ -1,0 +1,9 @@
+name,family,global_step,l12_token_accuracy_percent,l12_ce,mean_prefix_ce,exact_sequences,validation_split
+"Legacy baseline 85k",legacy,85000,94.313,0.2575,4.3278,,3654 sequences; 802310 valid tokens
+"Legacy control 100k",legacy,100000,94.4986,0.246382,4.326365,7,3654 sequences; 802310 valid tokens
+"Uniform continuation 100k",uniform_resume,100000,93.548,0.2909,4.3204,,3654 sequences; 802310 valid tokens
+"Mixed continuation 100k",mixed_resume,100000,94.2532,0.2605886713,4.3275410265,10,3654 sequences; 802310 valid tokens
+"Uniform scratch best",uniform_scratch,83000,91.5887873764505,0.40539761191258766,4.249497710461726,8,3654 sequences; 802310 valid tokens
+"Uniform scratch latest",uniform_scratch,100000,91.4466976605053,0.40494578728793995,4.245536567808705,12,3654 sequences; 802310 valid tokens
+"Mixed scratch best",mixed_scratch,73000,94.41313208111578,0.25219861972054786,4.292354794965039,14,3654 sequences; 802310 valid tokens
+"Mixed scratch latest",mixed_scratch,100000,94.40839575725094,0.2515417703288461,4.2701929662217335,24,3654 sequences; 802310 valid tokens
