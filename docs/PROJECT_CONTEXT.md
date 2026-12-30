@@ -1557,3 +1557,83 @@ Codebook diagnostics на полном split не показывают резк�
 Ограничение сравнения: RNG state и DataLoader shuffle state не восстанавливались из исходного checkpoint, поэтому одинаковый seed не обеспечивает побитово одинаковый порядок примеров. Продолжения сопоставимы по стартовым весам, модели, данным и scheduler settings, но не являются детерминированными paired runs.
 
 Архитектурное решение по этому эксперименту пока не принимается. Сначала нужен полный validation mixed run и оценка per-level trade-off.
+
+
+### 13.15. Завершение mixed legacy-uniform run на global step 100 000 (2026-12-30)
+
+Пользователь прислал полный хвост training log для run directory `runs/ncm-russian-tokenizer-legacy-uniform-mix20-100k/`. Run завершился сообщением `Training finished at step 100000`; созданные файлы:
+- `checkpoints/latest.pt`;
+- `checkpoints/best.pt`;
+- `metrics.jsonl`.
+
+Фактические настройки подтверждаются логами:
+- strategy `legacy_uniform_mix`, `uniform_mixture_probability=0.2`;
+- batch size 2, gradient accumulation 2 (effective batch 4);
+- seed 42;
+- общий global step 100 000, epoch 6;
+- финальный LR = 3e-5.
+
+Предоставленный лог содержит 90 train windows с шагами 91 100–100 000 (по 200 microbatches каждый) и quick-validation events на шагах 92k, 93k, …, 100k.
+
+#### 13.15.1. Training diagnostics
+
+По 90 train windows:
+- средний `selected_levels=8.4922`, стандартное отклонение между окнами 0.2603; диапазон window means 7.715–9.160;
+- средний train loss = 3.7576;
+- средний commitment loss = 1.3528;
+- LR снизился с 3.53484e-5 на step 91 100 до 3e-5 на step 100 000;
+- prefix perplexity и loss не показывают резкого скачка или численной нестабильности в предоставленном отрезке.
+
+Значение среднего selected level подтверждает реализацию смеси: наблюдаемое 8.492 близко к ожидаемому 8.5 при 80% legacy dropout и 20% uniform prefix selection.
+
+#### 13.15.2. Quick-validation динамика
+
+Каждая validation-точка ниже рассчитана на 64 первых sequences / 14 410 valid tokens, не на полном validation split. Нельзя напрямую считать её full-validation итогом.
+
+| Step | Final CE | Token accuracy | Mean prefix CE |
+|---:|---:|---:|---:|
+| 92 000 | 0.276021 | 94.1360% | 4.397887 |
+| 93 000 | 0.291738 | 93.7682% | 4.423817 |
+| 94 000 | 0.284409 | 93.9972% | 4.420316 |
+| 95 000 | 0.274435 | 93.7682% | 4.412464 |
+| 96 000 | 0.281322 | 93.7682% | 4.432680 |
+| 97 000 | 0.256856 | 94.2054% | 4.442648 |
+| 98 000 | 0.260811 | 94.4344% | 4.444940 |
+| 99 000 | 0.264739 | 94.0458% | 4.410129 |
+| 100 000 | 0.255397 | 94.2679% | 4.415608 |
+
+На final step 100 000:
+- L1 accuracy 4.1152%;
+- L8 40.5482%;
+- L9 48.9591%;
+- L10 58.1957%;
+- L11 67.4740%;
+- L12 94.2679%;
+- L12 CE = 0.2553973841;
+- exact sequence accuracy = 0/64;
+- L12 codebook: 317/512 unique codes, perplexity 173.2913.
+
+На лучшей по token accuracy quick-validation точке step 98 000 L12 accuracy достигла 94.4344%, но final CE была 0.260811. Минимальный final CE в этом диапазоне — step 100 000 (0.255397). Running `best_val_final_ce=0.2505388366` в логах не менялся от исходного resume checkpoint, то есть ни одна из этих quick-validation точек не превзошла прежний best criterion.
+
+Для ограниченного сопоставления с quick-validation исходного 85k checkpoint (64 sequences): L12 accuracy изменилась с 94.2262% до 94.2679% (+0.0417 процентного пункта), CE с 0.274736 до 0.255397 (улучшилась на 0.01934), mean prefix CE с 4.41152 до 4.41561 (незначительно хуже). Это небольшой эффект на одной и той же короткой подвыборке, не доказательство общего улучшения.
+
+#### 13.15.3. Интерпретация и следующий шаг
+
+Mixed schedule выполнил заданную цель по распределению выбранных уровней и завершился без сообщённых ошибок. На quick validation финальный L12 находится близко к legacy контрольному run, но промежуточные уровни остаются ниже uniform контрольного run. Mean prefix CE здесь хуже, чем у обоих 100k control runs по предыдущей полной таблице; это пока несопоставимое сравнение, поскольку текущие значения — quick subset, а control values — full split.
+
+Важно: `best_val_final_ce` унаследован из исходного checkpoint и не улучшился. Новый run directory начинался без собственного `best.pt`; по логике training script fallback при отсутствии файла создаёт `best.pt` из финального состояния. Поэтому не считать `best.pt` автоматически лучшим checkpoint и проверить его `global_step`/metadata перед выбором для evaluation.
+
+Обязательный следующий шаг — full validation на `latest.pt`:
+```bash
+source .venv/bin/activate
+
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-legacy-uniform-mix20-100k/checkpoints/latest.pt \
+  --data-dir data/ncm-wikipedia-ru --split validation \
+  --batch-size 2 --max-batches 0 --device auto --amp bf16 \
+  --output runs/ncm-russian-tokenizer-legacy-uniform-mix20-100k/full-validation-latest.json
+```
+
+Перед отдельной оценкой `best.pt` проверить его metadata (`global_step`, `best_validation_loss`) и сравнить с `latest.pt`; если оба указывают на step 100 000, достаточно одного полного evaluation. Для корректного выбора между legacy, uniform и mixed нужны только сравнимые full-validation метрики на одном и том же split: per-level CE/accuracy, final token accuracy, exact sequence accuracy, mean prefix CE и masked codebook usage/perplexity.
+
+Не менять архитектуру или hyperparameters до получения full validation mixed run. Все checkpoints/logs/evaluation JSON остаются локальными; в Git фиксируется только агрегированное описание эксперимента.
