@@ -474,10 +474,13 @@ def initialize_codebooks_from_data(
 
         # Commit this scale's quantized representation to the CPU residual
         # cache before fitting the next, finer scale.
-        updated_residuals: list[torch.Tensor] = []
-        for residual_cpu, attention_cpu in zip(residuals, attention_masks):
-            residual = residual_cpu.to(device=device, dtype=torch.float32)
-            attention_mask = attention_cpu.to(device=device, dtype=torch.bool)
+        for batch_index in range(len(residuals)):
+            residual = residuals[batch_index].to(
+                device=device, dtype=torch.float32
+            )
+            attention_mask = attention_masks[batch_index].to(
+                device=device, dtype=torch.bool
+            )
             level_input = quantizer._downsample(residual, level_length)
             level_valid = quantizer._resize_valid_mask(
                 attention_mask, level_length
@@ -494,12 +497,11 @@ def initialize_codebooks_from_data(
                 level_index,
                 valid_mask=attention_mask,
             )
-            updated_residuals.append(
-                (residual - contribution).detach().to(
-                    device="cpu", dtype=torch.float16
-                )
+            # Replace each CPU cache entry immediately rather than holding both
+            # old and new residual lists at once.
+            residuals[batch_index] = (residual - contribution).detach().to(
+                device="cpu", dtype=torch.float16
             )
-        residuals = updated_residuals
 
     model.train()
 
