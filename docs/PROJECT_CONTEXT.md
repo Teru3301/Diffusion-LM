@@ -1152,3 +1152,42 @@ runs/ncm-russian-tokenizer-384d-4096/
 
 Папки с локальными checkpoint/dataset не коммитить в Git. Архивную ветку `archive/ncm-russian-tokenizer-kmeans-smoke-2026-12-30` считать read-only reference. Любой новый run должен содержать собственные config и metrics; baseline checkpoints и старые smoke runs остаются точками возврата.
 
+
+
+### 13.10. Реализация этапа оценки и scheduler controls (2026-12-30)
+
+Первый кодовый этап плана реализован в отдельной ветке `dev/ncm-tokenizer-eval-hardening`, основанной на актуальном `dev/ncm-russian-tokenizer` HEAD `36b94d3746b610a640cda1a85b168a48f57d0d66`. Открыт PR [#1 — Harden NCM tokenizer evaluation and training schedule](https://github.com/Teru3301/Diffusion-LM/pull/1) в `dev/ncm-russian-tokenizer`. PR открыт и не смержен; исходная рабочая ветка пока не изменена.
+
+Кодовые commits:
+- `9c80ffe4091d2ef1b8d9ddf0af7788429fde38dc` — основная реализация;
+- `5fb78fc0f61e395b12621b1ff4325bb4d2ebca73` — исправление dataset fixture в новом тесте.
+
+Реализовано:
+1. В `scripts/train_ncm_tokenizer.py:evaluate()` codebook assignment counts теперь агрегируются только по resized valid mask уровня; PAD-only positions исключены из used codes, perplexity и effective utilization.
+2. Добавлены отдельные per-level exact sequence accuracy и итоговая `val_final_sequence_accuracy`. Последовательность засчитывается только при совпадении всех непустых valid token positions; PAD positions игнорируются. Основная `val_final_token_accuracy` сохранена как token-level argmax accuracy.
+3. В codebook metrics добавлены число валидных assignments и `codebook_effective_utilization = perplexity / codebook_size`.
+4. Добавлен `scripts/evaluate_ncm_reconstruction.py` для агрегатной оценки всего split. `--max-batches 0` (default) означает полный split. Скрипт проверяет совместимость dataset metadata и checkpoint config.
+5. Training log window теперь усредняет commitment loss, выбранное число уровней и prefix perplexity по всем microbatches окна; дополнительно пишет min/max selected levels и число microbatches.
+6. Добавлены scheduler параметры `--warmup-steps` (абсолютное число, overrides `--warmup-ratio`) и `--min-learning-rate` (абсолютный cosine floor). Старые defaults оставлены совместимыми: по умолчанию применяется старый warmup ratio и нулевой floor.
+7. `--eval-batches 0` теперь включает полный split и в training evaluator.
+8. Workflow `.github/workflows/ncm-tokenizer-checks.yml` запускается также на feature branch.
+
+**Проверка:** GitHub Actions push run 52757448718 для HEAD `5fb78fc0f61e395b12621b1ff4325bb4d2ebca73` завершился `success`; dependency installation, compileall и pytest завершились успешно. PR-triggered run 52757793862 был поставлен в очередь после открытия PR. Локальный clone в среде ассистента невозможен из-за DNS, поэтому локальный pytest не заявляется. GPU training и full evaluation на пользовательских локальных checkpoint/data здесь не выполнялись.
+
+После получения PR в рабочую ветку выполнить полный validation на текущем лучшем checkpoint step 4250. Для каждого нового терминала сначала активировать виртуальное окружение:
+
+~~~bash
+source .venv/bin/activate
+python scripts/evaluate_ncm_reconstruction.py \\
+  --checkpoint runs/ncm-russian-tokenizer-kmeans-5000/checkpoints/best.pt \\
+  --data-dir data/ncm-wikipedia-ru \\
+  --split validation \\
+  --batch-size 2 \\
+  --max-batches 0 \\
+  --device auto \\
+  --amp bf16 \\
+  --output runs/ncm-russian-tokenizer-kmeans-5000/full-validation.json
+~~~
+
+Для текущих 3 654 validation chunks и batch size 2 это 1 827 batches. Сохранить JSON и реконструкции/метрики как baseline; только после разбора полного result переходить к длительному resume run. Для планируемого run используются `--max-steps 85000` как общий total-step limit, `--warmup-steps 1000` и `--min-learning-rate 3e-5`; это не 85 000 дополнительных шагов от checkpoint.
+
