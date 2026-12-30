@@ -43,7 +43,7 @@ class NCMTokenizerConfig:
     decoder_layers: int = 1
     mlp_ratio: float = 4.0
     dropout: float = 0.1
-    codebook_sizes: tuple[int, ...] = (512,) * 12
+    codebook_sizes: tuple[int, ...] = (4096,) * 12
     levels: tuple[int, ...] = (
         1, 16, 32, 48, 64, 80, 104, 128, 152, 184, 216, 256
     )
