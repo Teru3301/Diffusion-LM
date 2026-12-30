@@ -6,11 +6,13 @@ on:
       - dev/ncm-russian-tokenizer
       - dev/ncm-tokenizer-eval-hardening
       - dev/ncm-codebook-capacity-4096
+      - dev/ncm-learned-l1-sampling
   pull_request:
     branches:
       - dev/ncm-russian-tokenizer
       - dev/ncm-tokenizer-eval-hardening
       - dev/ncm-codebook-capacity-4096
+      - dev/ncm-residual-diagnostics
 
 jobs:
   cpu-tests:
