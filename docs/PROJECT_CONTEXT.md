@@ -1803,3 +1803,20 @@ Train loss снижается на этом раннем отрезке; при�
 **Важное толкование `prefix_perplexity`:** training log усредняет perplexity, вычисленную отдельно по assignments одного microbatch. При batch size 2 и L1 sequence length 1 в microbatch есть всего две валидные позиции, поэтому L1 perplexity около 2 ожидаема и не свидетельствует о collapse codebook. На fine levels число assignments в одном microbatch больше; их train-window perplexity также не является агрегатной оценкой использования 4096 кодов по всему validation split. Для вывода о codebook usage использовать полную validation evaluation и её masked counts/perplexity.
 
 Следующая контрольная точка — validation на шаге 1000 (quick, 32 batches), затем оценивать устойчивость кривой по дальнейшим checkpoint. Не менять гиперпараметры на основании первых 600 шагов. Полную validation выполнить на `best.pt` после завершения run и сравнить с 512-codebook baseline на том же split. Пользовательские данные, checkpoints, metrics и evaluation JSON остаются локальными и не коммитятся.
+
+#### 13.17.2. Завершение 4096-codebook run и quick-validation результаты (2026-12-31)
+
+Пользователь подтвердил конфигурацию из `runs/ncm-russian-tokenizer-codebook4096-100k/config.json`: 4096 кодов на каждом из 12 уровней; остальные параметры соответствуют плану раздела 13.17.
+
+Пользователь загрузил полный `metrics.jsonl` для этого run. Файл содержит 1106 корректных JSONL records: 1000 train windows, 105 validation events и один final_validation. Training и final validation завершились на global step 100 000. Train logs: loss на step 100 = 10.5156, на step 100 000 = 2.7567; LR на последнем шаге = 3e-5; commitment loss = 1.1927; mean selected_levels в последнем train window = 9.30.
+
+Quick-validation выполнялась на 64 sequences / 14 410 valid tokens (32 batches), а не на полном validation split. Лучший quick-validation checkpoint по CE и token accuracy — step 98 000:
+- step 98 000: L12 accuracy = 95.3851%, L12 CE = 0.230062, mean prefix CE = 4.200158;
+- step 100 000: L12 accuracy = 94.9618%, L12 CE = 0.248358, mean prefix CE = 4.201843;
+- на step 100 000 `final_validation` повторяет quick validation на тех же 64 sequences / 14 410 tokens; это не полный split.
+
+Quick-validation динамика (L12): step 1k 47.8279%, 10k 87.495%, 20k 91.888%, 30k 93.588%, 50k 94.400%, 80k 94.774%, 98k 95.385%, 100k 94.9618%. Последние точки колеблются; дальнейшее обучение до нового step budget без полной проверки не обосновано.
+
+Quick validation codebook diagnostics на step 100 000 по этим 64 sequences: L12 использовал 1376/4096 кодов (33.59% distinct utilization), perplexity = 418.61 (effective utilization = 10.22%). Для L1 было только 64 assignments, поэтому 32 unique codes и perplexity 19.54 не являются основанием делать вывод о collapse. Все codebook metrics в этом событии рассчитаны по небольшой выборке и должны быть подтверждены полной validation. Train-window prefix perplexity усредняется по microbatches и не эквивалентна агрегированной validation perplexity.
+
+**Обязательный следующий шаг:** выполнить full-split evaluation отдельно для `best.pt` и `latest.pt`. `best.pt` ожидаемо сохранён на step 98 000 по минимальному quick-validation CE, `latest.pt` — финальный step 100 000. Сравнить оба с legacy 512 baseline на 3654 sequences / 802310 valid tokens. Только эти full validation результаты позволят утверждать, дало ли увеличение codebook улучшение; quick-validation 95.385% нельзя непосредственно сравнивать с legacy full-split 94.4986%.
