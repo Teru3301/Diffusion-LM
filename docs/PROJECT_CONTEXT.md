@@ -1723,3 +1723,60 @@ Mixed 80/20 не превзошёл legacy control по главным фина�
 Значение `best_validation_loss=0.2505388366` в metadata осталось унаследованным из resume checkpoint и не является результатом этой полной evaluation; не сравнивать его напрямую с full-split CE без проверки области/процедуры исходной validation метрики.
 
 **Практическое решение:** сохранить legacy 100k как текущий лучший контрольный checkpoint по L12. Не объявлять mixed стратегию улучшением и не менять архитектуру на основании этих трёх sampling runs. Для следующего исследования сначала определить, важнее ли отдельно улучшать промежуточные уровни при сохранении L12 или повышать L12 без потери ранней реконструкции; mean prefix CE использовать только вместе с per-level CE/accuracy. Численные результаты и локальные evaluation JSON остаются на машине пользователя; бинарные checkpoints и данные в Git не добавлять.
+
+### 13.17. Отдельная capacity-версия NCM с codebook 4096 (2026-12-30)
+
+**Решение пользователя:** проверить увеличение размера каждого codebook с 512 до 4096, сохранив текущую архитектуру и legacy_nested_dropout. Это отдельный эксперимент с обучением с нуля; checkpoint модели с codebook 512 несовместим по размерности и не должен передаваться через --resume.
+
+Кодовая ветка:
+- branch: dev/ncm-codebook-capacity-4096;
+- base: dev/ncm-balanced-prefix-training, commit dc57c2114527d5de0f11a08202bea92f2b2e7a59;
+- implementation HEAD: 169efd828d3c40fee83b831d5424e35585279b77;
+- отдельная ветка; main, baseline branch и старые run/checkpoints не изменяются.
+
+Изменения:
+- NCMTokenizerConfig.codebook_sizes теперь по умолчанию (4096,) * 12;
+- scripts/train_ncm_tokenizer.py --codebook-size по умолчанию 4096; параметр остаётся переопределяемым;
+- остальные настройки сохранены для контролируемого capacity-сравнения: BPE 16k, context 256, embed dim 256, уровни (1,16,32,48,64,80,104,128,152,184,216,256), EMA decay 0.99, commitment 0.25, quant-resi ratio 0.5, fine-drop 0.5 и legacy prefix sampling;
+- K-means calibration переработана для ограниченного GPU memory: encoder features/residuals хранятся на CPU в FP16, выборка для каждого уровня ограничена и приблизительно сбалансирована по calibration batches, остатки обновляются in-place; это не хранит весь набор residual vectors на GPU;
+- CLI проверяет, что при включённой K-means инициализации --kmeans-max-vectors >= --codebook-size и batch_size * kmeans_init_batches >= codebook_size;
+- unit tests расширены проверкой нового default и раннего отказа при заведомо недостаточном числе calibration sequences;
+- GitHub Actions workflow добавил новую feature-ветку в branch filters.
+
+**Параметры калибровки для рекомендуемого запуска:** при batch size 2 задавать --kmeans-init-batches 4096 и --kmeans-max-vectors 8192. Это предоставляет до 8192 calibration sequences для самого грубого уровня и до 8192 sampled vectors на уровень. CPU FP16 cache для 8192 sequences приблизительно занимает 1 GiB RAM; дополнительный GPU cache всей калибровки не создаётся. Если train split содержит меньше нужного числа непустых chunks, initializer выдаст явную ошибку, а не будет молча инициализировать неполный codebook.
+
+План первого сравнимого scratch run (run directory должен быть новым и отсутствовать до запуска):
+
+~~~bash
+source .venv/bin/activate
+
+python scripts/train_ncm_tokenizer.py \
+  --device auto --amp bf16 \
+  --batch-size 2 --grad-accum-steps 2 \
+  --epochs 6 --max-steps 100000 \
+  --learning-rate 3e-4 --weight-decay 0.01 \
+  --warmup-steps 1000 --min-learning-rate 3e-5 \
+  --eval-steps 1000 --save-steps 1000 --log-steps 100 \
+  --eval-batches 32 --seed 42 \
+  --codebook-size 4096 \
+  --kmeans-init-batches 4096 --kmeans-iters 10 \
+  --kmeans-max-vectors 8192 \
+  --prefix-sampling-strategy legacy_nested_dropout \
+  --run-dir runs/ncm-russian-tokenizer-codebook4096-100k
+~~~
+
+После обучения обязательна полная validation на том же split (3654 sequences / 802310 valid tokens), не quick eval:
+
+~~~bash
+source .venv/bin/activate
+
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-codebook4096-100k/checkpoints/best.pt \
+  --data-dir data/ncm-wikipedia-ru --split validation \
+  --batch-size 2 --max-batches 0 --device auto --amp bf16 \
+  --output runs/ncm-russian-tokenizer-codebook4096-100k/full-validation-best.json
+~~~
+
+Сравнивать с legacy 512 baseline по L12 token accuracy/CE, exact sequence accuracy, всем per-level метрикам и masked codebook usage/perplexity. Не объявлять улучшение по quick validation. Checkpoints, локальные данные и evaluation JSON в Git не коммитить.
+
+**Проверки на момент реализации:** исходники и тесты обновлены, но локальные compileall/pytest не были выполнены в рабочей среде ассистента, поскольку репозиторий не удалось клонировать из-за недоступности DNS GitHub; API также не вернул GitHub Actions run для feature-branch commits. Следовательно, CI и локальные тесты считать ожидающими подтверждения, а не пройденными. Перед GPU training пользователь должен выполнить compileall и полный pytest.
