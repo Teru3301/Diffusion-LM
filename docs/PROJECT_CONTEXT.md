@@ -1003,3 +1003,152 @@ Validation (32 batches, 14,410 tokens) последовательно улучш
 
 
 Обновление resume fix (2026-12-30): в `dev/ncm-russian-tokenizer` изменения реализованы в commits `9fbee758ef0594de5c7e446c46f280c90ab9f98b` (сохранение epoch/batch position и восстановление LR для расширенного schedule) и `09c0c464c49b885fac676c62f716d1d328e148fc` (unit test schedule rebasing). GitHub Actions для обоих commits был в состоянии in_progress на момент записи; требуется дождаться результата/выполнить локальный pytest. Для продолжения 500-step модели использовать checkpoint `best.pt` и сначала проверить metadata: ожидаются global_step=500, epoch=0, batch_in_epoch=1000. После обновления кода и успешных тестов команда resume должна задать `--max-steps 5000 --epochs 3`, сохранить результат в новом run directory и не передавать `--kmeans-init-batches`.
+
+
+## 13. План повышения reconstruction accuracy NCM Russian tokenizer (2026-12-30)
+
+> **Статус:** согласованный технический план экспериментов. На момент этой записи пункты ниже не реализованы, если явно не указано обратное. Этот раздел фиксирует последовательность работ и критерии принятия решений; он не означает, что 99% accuracy уже достигнуты или гарантированы.
+
+### 13.1. Текущая контрольная точка
+
+Рабочая кодовая ветка: `dev/ncm-russian-tokenizer`. На момент записи её HEAD — `36b94d3746b610a640cda1a85b168a48f57d0d66` (`Fix scheduler LR test helper import`). GitHub Actions workflow `NCM tokenizer checks` для актуального HEAD завершился успешно. Resume logic сохраняет позицию внутри epoch и пересчитывает LR при продолжении с новым общим `max_steps`; lambda-функция scheduler сама по себе в optimizer checkpoint не сериализуется.
+
+Последний пользовательский запуск обучался в `runs/ncm-russian-tokenizer-kmeans-5000/`:
+- стартовал с checkpoint 500-step run; использовались batch size 2, gradient accumulation 2, effective batch 4, BF16/CUDA;
+- завершился на global step 5000; `--max-steps 5000` ограничил run раньше лимита `--epochs 3`;
+- train split содержит 68 767 chunks, следовательно 5 000 optimizer steps при effective batch 4 соответствуют примерно 20 000 предъявлений chunks, то есть около 29% одного прохода по train split;
+- лучший checkpoint: `runs/ncm-russian-tokenizer-kmeans-5000/checkpoints/best.pt`, validation best на step 4250: CE = 4.35059, token accuracy = 0.523595 (52.36%);
+- `latest.pt` — финальное состояние step 5000; его быстрый validation результат: CE = 4.36462, token accuracy = 0.521513 (52.15%).
+
+**Ограничение сравнения:** оба приведённых результата получены с `--eval-batches 32` (batch size 2, максимум 64 validation chunks), а validation split содержит 3 654 chunks. Это ранний индикатор динамики, а не полная оценка качества. Пока нет надёжной aggregate-оценки на всём validation split и нет основания считать 52.36% итоговой/generalization accuracy модели.
+
+Для продолжения использовать именно лучший checkpoint step 4250, а не финальный `latest.pt`, и не выполнять повторную k-means-инициализацию при resume. Предыдущие run directories и архивная ветка `archive/ncm-russian-tokenizer-kmeans-smoke-2026-12-30` должны оставаться неизменными.
+
+### 13.2. Целевой критерий и определение accuracy
+
+Целевой ориентир следующего цикла — приблизиться к **99% exact token reconstruction accuracy** на полном независимом validation split. Это исследовательская цель, а не обещание достижимости на текущей конфигурации.
+
+В работе NCM Appendix G reconstruction accuracy определяется как точность точного восстановления отдельных токенов на held-out text. Следовательно:
+- основной показатель для сравнения с paper — token-level argmax accuracy по всем валидным (не PAD) токенам;
+- дополнительно обязательно считать exact sequence accuracy: долю последовательностей, в которых совпали все валидные токены;
+- sequence accuracy не подменяет token accuracy и не должна напрямую сравниваться с опубликованными token-level числами;
+- вместе с accuracy сохранять CE, per-level CE/accuracy, количество использованных кодов, codebook perplexity и effective utilization (perplexity / codebook size).
+
+Первоисточник: Kumbong et al., *Next-Concept Modeling: Fast, Parallel Coarse-to-Fine Text Generation*, https://arxiv.org/abs/2610.14162; официальная реализация: https://github.com/HazyResearch/ncm. Опубликованные высокие reconstruction numbers относятся к конкретным корпусам, размерам модели, бюджетам обучения и процедуре оценки paper; их нельзя переносить как гарантию для русского Wikipedia, текущего словаря и effective batch 4.
+
+### 13.3. Этап 0 — сделать оценку надёжной до следующего большого запуска
+
+Перед длительным экспериментом исправить/добавить диагностические инструменты в `dev/ncm-russian-tokenizer`:
+
+1. **PAD mask для codebook usage.** В validation codebook counts в `scripts/train_ncm_tokenizer.py:evaluate()` сейчас агрегируются по `level_ids.reshape(-1)` без соответствующей resized valid mask. PAD positions могут искусственно увеличивать число assignments. Применять valid mask на каждом уровне до подсчёта used codes и perplexity.
+2. **Корректные train log aggregates.** `train_loss` усредняется по pending microbatches, но `commitment_loss`, `selected_levels` и `prefix_perplexity` отражают только последний microbatch окна. Либо агрегировать их согласованно за log window, либо явно подписывать как last-microbatch metrics; не выдавать их за средние.
+3. **Полный aggregate evaluator.** Добавить отдельный `scripts/evaluate_ncm_reconstruction.py`, который проходит весь validation split и выдаёт token-level exact accuracy, exact sequence accuracy, CE, per-level метрики и masked codebook stats. Результат должен включать число фактически обработанных sequences/tokens и checkpoint/global step.
+4. **Контроль реконструкций.** Сохранить фиксированный набор исходных validation examples и их coarse-to-fine реконструкции для сравнения checkpoints. Не выбирать checkpoint только по одной scalar metric.
+
+Текущая быстрая validation на 32 batches может оставаться частым training signal; полноценный evaluator запускать на контрольных точках и обязательно в конце каждого существенного эксперимента.
+
+### 13.4. Этап 1 — продолжить ту же модель без изменения архитектуры
+
+Сначала изолировать эффект дополнительного обучения: не менять размеры модели, уровни, codebook, loss weights, dropout или k-means initialization.
+
+Стартовый checkpoint:
+`runs/ncm-russian-tokenizer-kmeans-5000/checkpoints/best.pt` (global step 4250).
+
+Целевой training schedule:
+- общий `max_steps = 85000` (это total/global step limit с учётом уже сохранённого global step, **не 85 000 дополнительных шагов**);
+- `epochs = 6` как верхний safety cap для DataLoader;
+- batch size 2 × gradient accumulation 2 = effective batch 4;
+- peak learning rate 3e-4;
+- warmup 1 000 optimizer steps;
+- cosine decay с ненулевым floor 3e-5;
+- оставить остальные optimizer/model параметры неизменными для чистоты сравнения;
+- частый quick validation/logging каждые 1 000 / 100 steps; полный validation evaluator на контрольных точках, после заметных улучшений и в конце.
+
+При 68 767 train chunks и effective batch 4, 85 000 total optimizer steps соответствуют приблизительно 340 000 chunk presentations, или около 4.94 прохода по train split, если считать полные batch exposures. Это ориентировочная оценка; sampler/resume position и неполные batch могут немного менять фактическое число.
+
+**Важно о scheduler CLI:** текущий код восстанавливает LR при rebasing общего schedule, но целевой ненулевой floor и явно задаваемые warmup параметры должны быть поддержаны train CLI до запуска именно этого плана. Не передавать `--warmup-steps` или `--min-learning-rate`, пока эти аргументы не добавлены и не покрыты тестами. После реализации CLI команда должна быть эквивалентна следующей:
+
+~~~bash
+source .venv/bin/activate
+python scripts/train_ncm_tokenizer.py \\
+  --device auto \\
+  --batch-size 2 \\
+  --grad-accum-steps 2 \\
+  --epochs 6 \\
+  --max-steps 85000 \\
+  --eval-steps 1000 \\
+  --save-steps 1000 \\
+  --log-steps 100 \\
+  --eval-batches 32 \\
+  --warmup-steps 1000 \\
+  --min-learning-rate 3e-5 \\
+  --resume runs/ncm-russian-tokenizer-kmeans-5000/checkpoints/best.pt \\
+  --run-dir runs/ncm-russian-tokenizer-kmeans-85000
+~~~
+
+Создать новый run directory `runs/ncm-russian-tokenizer-kmeans-85000/`; существующие `kmeans-500` и `kmeans-5000` не переиспользовать и не перезаписывать. Перед длительным запуском проверить, что resume восстановил global step 4250, optimizer state, epoch/batch position и корректный LR нового schedule. K-means init при resume не запускать.
+
+### 13.5. Этап 2 — отдельные архитектурные и optimizer ablations
+
+Только после получения полной validation-кривой этапа 1 переходить к отдельным ablations. Менять по одному фактору, использовать новые run directories и фиксировать seed/data/checkpoint.
+
+**A. Learned L1 sampling.** Проверить адаптацию идеи из официального NCM TinyStories config: `learned_l1_sampling`, при необходимости cascade-вариант. Добавить обучаемое downsampling-преобразование на самом грубом уровне с инициализацией, близкой к average pooling, и upsampling-преобразование с инициализацией, близкой к repeat/nearest expansion. Инициализировать новые слои из текущего поведения, чтобы сохранить максимально близкий warm start; существующие encoder/decoder/codebooks/ResidualPhi переносить без переинициализации. Оптимизаторное состояние после добавления новых параметров сбросить или корректно мигрировать; выбор зафиксировать в экспериментальном описании. Сравнить с baseline при одинаковом бюджете обучения.
+
+**B. EMA и optimizer dynamics.**
+- отдельно сравнить AdamW `beta2` текущего baseline с 0.99 и 0.95;
+- отдельно проверить EMA decay 0.99 против 0.95;
+- отдельно исследовать update EMA на каждом microbatch против накопления EMA sufficient statistics до optimizer boundary (с учётом gradient accumulation).
+Последний пункт — экспериментальная ablation, а не предположение, что текущий per-microbatch EMA update сам по себе ошибочен: похожий режим используется и в официальной реализации, но reference training работает с существенно большими global batches.
+
+### 13.6. Этап 3 — увеличение ёмкости после диагностики
+
+Проверять capacity changes по лестнице, не менять несколько размеров одновременно:
+1. codebook size 512 → 2048 при прежней embedding dimension;
+2. затем, если usage и качество обосновывают это, codebook size 4096;
+3. отдельный эксперимент с embedding dimension 256 → 384.
+
+Для больших codebook data-dependent k-means init должен получить достаточное число residual vectors на каждом уровне (как минимум не меньше размера codebook; для надёжной кластеризации желательно с запасом). На L1 один глобальный вектор соответствует одному chunk, поэтому для codebook 4096 требуется собрать минимум 4096 валидных L1 vectors. Текущая калибровка кэширует features в памяти GPU; до увеличения calibration scale предусмотреть streaming/reservoir sampling или CPU-backed reservoir, чтобы не создавать OOM риск.
+
+Каждый вариант — отдельный checkpoint lineage и run directory; изменение embedding dimension, не совместимое с формами весов, начинать как новый model initialization либо явно документировать допустимый перенос весов.
+
+### 13.7. Этап 4 — строгая ревизия tokenizer/data split
+
+В текущем `scripts/prepare_ncm_data.py` BPE tokenizer обучается на ограниченной выборке статей до окончательного article-level train/validation split. Из-за этого часть validation articles может повлиять на learned BPE merges. Это unsupervised preprocessing leakage: модель не обучается на validation chunks как targets, но tokenizer vocabulary не является строго train-only.
+
+Для строгого benchmark подготовить отдельную dataset revision:
+1. сначала разделить статьи на train/validation/test на уровне документов;
+2. обучить BPE только на train articles;
+3. преобразовать validation/test уже обученным tokenizer без обновления vocabulary;
+4. зафиксировать dataset revision, split seed/hash и tokenizer artifact в metadata.
+
+Не менять текущий `data/ncm-wikipedia-ru/` на месте. Новый BPE меняет token IDs и делает старые checkpoints несовместимыми с новой разметкой; поэтому leakage cleanup — отдельная dataset/model revision после baseline, не незаметное изменение текущего эксперимента.
+
+### 13.8. Критерии принятия результата
+
+Модель можно считать достигшей целевого reconstruction benchmark только после полного независимого validation:
+- token-level exact accuracy не ниже 99% по всем валидным токенам;
+- отдельно опубликована exact sequence accuracy;
+- приведены CE и per-level CE/accuracy;
+- приведены masked codebook used-count, perplexity и effective utilization;
+- оценка выполнена на зафиксированном held-out split, не на случайной подвыборке из 32 batches;
+- сохранены качественные реконструкции нескольких фиксированных validation examples;
+- tokenizer/data preprocessing leakage устранён для финального benchmark либо явно раскрыт как ограничение;
+- checkpoint, config, tokenizer metadata, dataset revision, seed и training budget однозначно связаны друг с другом.
+
+Если token accuracy растёт, но CE ухудшается, codebook utilization падает или визуальные реконструкции деградируют, не принимать checkpoint только по accuracy: провести per-level/logit calibration и qualitative diagnostics.
+
+### 13.9. Планируемые экспериментальные каталоги и сохранность
+
+Новые эксперименты размещать отдельно, не перезаписывая существующие артефакты:
+
+~~~text
+runs/ncm-russian-tokenizer-kmeans-500/
+runs/ncm-russian-tokenizer-kmeans-5000/
+runs/ncm-russian-tokenizer-kmeans-85000/
+runs/ncm-russian-tokenizer-learned-l1/
+runs/ncm-russian-tokenizer-2048/
+runs/ncm-russian-tokenizer-384d-4096/
+~~~
+
+Папки с локальными checkpoint/dataset не коммитить в Git. Архивную ветку `archive/ncm-russian-tokenizer-kmeans-smoke-2026-12-30` считать read-only reference. Любой новый run должен содержать собственные config и metrics; baseline checkpoints и старые smoke runs остаются точками возврата.
+
