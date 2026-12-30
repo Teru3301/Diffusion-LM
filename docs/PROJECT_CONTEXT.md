@@ -1820,3 +1820,95 @@ Quick-validation динамика (L12): step 1k 47.8279%, 10k 87.495%, 20k 91.8
 Quick validation codebook diagnostics на step 100 000 по этим 64 sequences: L12 использовал 1376/4096 кодов (33.59% distinct utilization), perplexity = 418.61 (effective utilization = 10.22%). Для L1 было только 64 assignments, поэтому 32 unique codes и perplexity 19.54 не являются основанием делать вывод о collapse. Все codebook metrics в этом событии рассчитаны по небольшой выборке и должны быть подтверждены полной validation. Train-window prefix perplexity усредняется по microbatches и не эквивалентна агрегированной validation perplexity.
 
 **Обязательный следующий шаг:** выполнить full-split evaluation отдельно для `best.pt` и `latest.pt`. `best.pt` ожидаемо сохранён на step 98 000 по минимальному quick-validation CE, `latest.pt` — финальный step 100 000. Сравнить оба с legacy 512 baseline на 3654 sequences / 802310 valid tokens. Только эти full validation результаты позволят утверждать, дало ли увеличение codebook улучшение; quick-validation 95.385% нельзя непосредственно сравнивать с legacy full-split 94.4986%.
+
+#### 13.17.3. Полная validation для codebook 4096: best и latest (2026-12-31)
+
+Пользователь выполнил отдельную полную evaluation для обоих checkpoint через `scripts/evaluate_ncm_reconstruction.py`:
+
+~~~bash
+source .venv/bin/activate
+
+python scripts/evaluate_ncm_reconstruction.py \\
+  --checkpoint runs/ncm-russian-tokenizer-codebook4096-100k/checkpoints/best.pt \\
+  --data-dir data/ncm-wikipedia-ru --split validation \\
+  --batch-size 2 --max-batches 0 --device auto --amp bf16 \\
+  --output runs/ncm-russian-tokenizer-codebook4096-100k/full-validation-best.json
+
+python scripts/evaluate_ncm_reconstruction.py \\
+  --checkpoint runs/ncm-russian-tokenizer-codebook4096-100k/checkpoints/latest.pt \\
+  --data-dir data/ncm-wikipedia-ru --split validation \\
+  --batch-size 2 --max-batches 0 --device auto --amp bf16 \\
+  --output runs/ncm-russian-tokenizer-codebook4096-100k/full-validation-latest.json
+~~~
+
+Обе оценки завершились на полном validation split: 3 654 sequences, 802 310 valid tokens, 1 827 batches, CUDA и BF16 autocast. `best.pt` соответствует global step 98 000; `latest.pt` — step 100 000.
+
+##### Основные результаты
+
+| Checkpoint | Global step | L12 CE | L12 token accuracy | Exact sequence accuracy | Mean prefix CE |
+|---|---:|---:|---:|---:|---:|
+| 4096 best | 98 000 | **0.229907** | **95.3048%** | 1.9978% (73/3 654) | **4.107487** |
+| 4096 latest | 100 000 | 0.238128 | 95.1643% | **2.3262% (85/3 654)** | 4.118377 |
+
+На best checkpoint per-level результаты:
+
+| Level | CE | Token accuracy | Exact sequence accuracy |
+|---:|---:|---:|---:|
+| L1 | 7.643469 | 4.8423% | 0.0000% |
+| L2 | 7.253331 | 6.9062% | 0.0274% |
+| L3 | 6.731331 | 10.7520% | 0.0274% |
+| L4 | 6.094218 | 15.0929% | 0.0274% |
+| L5 | 5.302943 | 21.7000% | 0.0547% |
+| L6 | 4.584044 | 26.0707% | 0.0547% |
+| L7 | 3.836620 | 33.1573% | 0.0547% |
+| L8 | 2.789950 | 50.7694% | 0.1095% |
+| L9 | 2.127809 | 57.6478% | 0.1095% |
+| L10 | 1.564449 | 65.7850% | 0.1916% |
+| L11 | 1.131772 | 73.3546% | 0.3284% |
+| L12 | 0.229907 | 95.3048% | 1.9978% |
+
+Для latest checkpoint L12 CE = 0.238128, token accuracy = 95.1643%, exact sequence accuracy = 2.3262%, mean prefix CE = 4.118377. Остальные per-level значения и codebook diagnostics сохранены в локальном JSON пользователя; их не нужно дублировать в Git.
+
+##### Сравнение с полным validation legacy 512
+
+Для legacy control 100k из раздела 13.16 на том же split зафиксированы L12 accuracy 94.4986%, L12 CE 0.246382, mean prefix CE 4.326365 и 7/3 654 exact sequences.
+
+| Метрика | Legacy 512, 100k | 4096 best, 98k | Разница best vs legacy |
+|---|---:|---:|---:|
+| L12 token accuracy | 94.4986% | **95.3048%** | **+0.8062 п.п.** |
+| L12 CE | 0.246382 | **0.229907** | **−0.016475 (−6.69%)** |
+| Mean prefix CE | 4.326365 | **4.107487** | **−0.218878** |
+| Exact sequences | 7/3 654 | 73/3 654 | +66 sequences |
+
+Таким образом, увеличение codebook с 512 до 4096 подтвердило улучшение не только на quick validation, но и на полном validation split. Это результат конкретного контролируемого run с сохранёнными остальными параметрами; он не доказывает, что 4096 является глобально оптимальным размером codebook или что достигнута целевая accuracy 99%.
+
+##### Codebook diagnostics для best checkpoint
+
+| Level | Assignments | Used codes / 4096 | Perplexity | Effective utilization |
+|---:|---:|---:|---:|---:|
+| L1 | 3 654 | 314 (7.67%) | 81.44 | 1.99% |
+| L2 | 50 613 | 1 301 (31.76%) | 77.72 | 1.90% |
+| L3 | 100 735 | 1 983 (48.41%) | 117.92 | 2.88% |
+| L4 | 150 904 | 2 565 (62.62%) | 189.05 | 4.62% |
+| L5 | 200 967 | 3 231 (78.88%) | 329.47 | 8.04% |
+| L6 | 251 211 | 3 332 (81.35%) | 299.26 | 7.31% |
+| L7 | 326 438 | 3 601 (87.92%) | 422.57 | 10.32% |
+| L8 | 401 405 | 3 950 (96.44%) | 657.15 | 16.04% |
+| L9 | 476 856 | 3 790 (92.53%) | 294.98 | 7.20% |
+| L10 | 577 146 | 3 778 (92.24%) | 250.29 | 6.11% |
+| L11 | 677 433 | 3 714 (90.67%) | 247.67 | 6.05% |
+| L12 | 802 310 | 4 027 (98.32%) | 533.18 | 13.02% |
+
+`codebook_utilization` (used codes / codebook size) и `codebook_effective_utilization` (perplexity / codebook size) — разные показатели. На L12 хотя бы раз назначались 4 027 из 4 096 кодов, однако perplexity равна 533.18, то есть частоты назначений сильно неравномерны. Это не collapse по критерию количества используемых кодов, но и не равномерно используемый словарь. Для ранних уровней количество assignments существенно меньше, особенно L1; их distinct usage и perplexity нужно интерпретировать с учётом этого ограничения.
+
+##### Интерпретация и зафиксированное решение
+
+- `best.pt` на step 98 000 — лучший checkpoint по двум основным token-level метрикам (L12 CE и accuracy), поэтому использовать его как основной reference checkpoint для последующего анализа и controlled ablations.
+- `latest.pt` на step 100 000 имеет немного более высокую exact sequence accuracy (85 против 73), но уступает по L12 CE и token accuracy. Сохранить это расхождение в отчётности; не сводить выбор к одному показателю.
+- Улучшение относительно legacy 512 подтверждено на идентичном полном validation split.
+- Codebook не демонстрирует простого collapse по числу различных назначенных кодов на fine levels. При этом effective utilization остаётся значительно ниже 100%; следующий анализ должен исследовать распределение частот назначений (top-k mass, хвост, энтропия/перплексия и стабильность между checkpoint), а не только количество уникальных кодов.
+- CE и accuracy улучшаются coarse-to-fine, но переход L11→L12 особенно велик (CE 1.1318→0.2299; accuracy 73.35%→95.30%). Перед причинной интерпретацией следует проверить реализацию resize/mask и вычисления logits/loss для уровней в evaluator/model: убедиться, что сравниваемые значения относятся к сопоставимым позициям и одинаковой процедуре.
+- На основании этой evaluation пока не увеличивать codebook выше 4096 и не менять число уровней. Сначала провести диагностику распределений assignments и qualitative reconstruction на фиксированных validation examples, затем выбрать одну контролируемую ablation.
+
+Checkpoints, tokenizer/data artifacts и оба JSON остаются локальными; в Git фиксируется только текстовый экспериментальный отчёт. Эти full-validation результаты предоставлены пользователем; локальное повторное выполнение evaluation или pytest со стороны ассистента не заявляется.
+
