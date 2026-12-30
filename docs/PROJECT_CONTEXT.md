@@ -1637,3 +1637,89 @@ python scripts/evaluate_ncm_reconstruction.py \
 Перед отдельной оценкой `best.pt` проверить его metadata (`global_step`, `best_validation_loss`) и сравнить с `latest.pt`; если оба указывают на step 100 000, достаточно одного полного evaluation. Для корректного выбора между legacy, uniform и mixed нужны только сравнимые full-validation метрики на одном и том же split: per-level CE/accuracy, final token accuracy, exact sequence accuracy, mean prefix CE и masked codebook usage/perplexity.
 
 Не менять архитектуру или hyperparameters до получения full validation mixed run. Все checkpoints/logs/evaluation JSON остаются локальными; в Git фиксируется только агрегированное описание эксперимента.
+
+
+### 13.16. Full validation смешанного legacy-uniform run на global step 100 000 (2026-12-30)
+
+Пользователь завершил полный evaluation checkpoint:
+- checkpoint: `runs/ncm-russian-tokenizer-legacy-uniform-mix20-100k/checkpoints/latest.pt`;
+- стратегия: `legacy_uniform_mix`, `uniform_mixture_probability=0.2`;
+- metadata `latest.pt`: global step 100 000, epoch 5, `best_validation_loss=0.25053883661088805`;
+- metadata `best.pt`: те же global step 100 000, epoch 5, значение `best_validation_loss`, strategy и mixture probability;
+- validation split: 3 654 sequences, 802 310 valid tokens, 1 827 batches;
+- device CUDA, BF16 autocast;
+- evaluation завершился без сообщённых ошибок.
+
+Оба checkpoint metadata указывают на один и тот же global step. Это не доказывает побайтовую идентичность файлов или весов, но отдельная полная оценка `best.pt` по различию global step не требуется. Основная полная оценка ниже выполнена для `latest.pt`.
+
+#### 13.16.1. Full-validation metrics по уровням
+
+| Level | CE | Token accuracy | Exact sequence accuracy |
+|---:|---:|---:|---:|
+| L1 | 7.678454 | 4.8192% | 0.0000% |
+| L2 | 7.347022 | 6.3065% | 0.0274% |
+| L3 | 6.900106 | 9.0445% | 0.0547% |
+| L4 | 6.351530 | 11.8001% | 0.0547% |
+| L5 | 5.649196 | 16.7941% | 0.0274% |
+| L6 | 4.951191 | 20.1251% | 0.0274% |
+| L7 | 4.161381 | 26.5536% | 0.0274% |
+| L8 | 3.104287 | 41.7795% | 0.0274% |
+| L9 | 2.388424 | 50.3314% | 0.0274% |
+| L10 | 1.796767 | 59.4889% | 0.0274% |
+| L11 | 1.341545 | 67.9100% | 0.0274% |
+| L12 | 0.260589 | 94.2532% | 0.2737% |
+
+Итоговые агрегаты:
+- `val_final_ce=0.2605886713`;
+- `val_final_token_accuracy=94.2532%`;
+- `val_final_sequence_accuracy=0.2737%`, то есть 10 из 3 654 sequences;
+- `val_mean_prefix_ce=4.3275410265`.
+
+Codebook diagnostics:
+- L1: 207/512 codes used, perplexity 43.67;
+- L2: 261/512, perplexity 18.51;
+- L3: 335/512, perplexity 45.35;
+- L4: 378/512, perplexity 65.90;
+- L5: 431/512, perplexity 102.07;
+- L6: 447/512, perplexity 98.66;
+- L7: 456/512, perplexity 111.24;
+- L8: 499/512, perplexity 151.47;
+- L9: 493/512, perplexity 129.19;
+- L10: 493/512, perplexity 136.13;
+- L11: 493/512, perplexity 132.04;
+- L12: 503/512, perplexity 182.57, utilization 98.24%, effective utilization 35.66%.
+
+На финальном уровне используется 503 из 512 кодов; резкого collapse по used-code count не видно. Utilization и perplexity — разные характеристики распределения кодов, поэтому один used-code count не подтверждает равномерность назначений.
+
+#### 13.16.2. Сравнение полных validation результатов
+
+Сводная таблица использует одинаковый validation split — 3 654 sequences / 802 310 valid tokens:
+
+| Checkpoint / strategy | L12 accuracy | L12 CE | Mean prefix CE | Exact sequences |
+|---|---:|---:|---:|---:|
+| legacy control 100k | **94.4986%** | **0.246382** | 4.326365 | 7/3 654 |
+| mixed 80/20 100k | 94.2532% | 0.260589 | 4.327541 | 10/3 654 |
+| baseline legacy 85k | 94.3130% | 0.257500 | 4.327800 | ранее отдельно не зафиксировано |
+| uniform 100k | 93.5480% | 0.290900 | **4.320400** | ранее отдельно не зафиксировано |
+
+Разницы mixed относительно других вариантов:
+- против legacy 100k: L12 accuracy ниже на 0.2454 процентного пункта, CE выше на 0.014207, mean prefix CE выше на 0.001176;
+- против baseline 85k: L12 accuracy ниже примерно на 0.0598 процентного пункта, CE выше на 0.003089, mean prefix CE ниже примерно на 0.000259;
+- против uniform 100k: L12 accuracy выше на 0.7052 процентного пункта, CE ниже на 0.030311, но mean prefix CE выше на 0.007141.
+
+Exact-sequence accuracy mixed составляет 10/3 654 против 7/3 654 у legacy control. Это небольшой абсолютный счётчик; его следует фиксировать как наблюдение, но не считать достаточным доказательством улучшения без повторов или оценки статистической неопределённости.
+
+#### 13.16.3. Интерпретация и решение по эксперименту
+
+Mixed 80/20 не превзошёл legacy control по главным финальным метрикам L12. При этом его L12 результат близок к baseline 85k и заметно лучше uniform 100k. Mean prefix CE смешанного режима почти совпадает с legacy, но немного хуже; преимущество uniform по этой усреднённой метрике сохраняется, несмотря на его худший L12.
+
+На текущих данных:
+- **legacy control 100k остаётся лучшим по L12 token accuracy и CE**;
+- mixed 80/20 не подтвердил гипотезу, что 20% uniform sampling улучшат итоговый компромисс относительно legacy;
+- uniform улучшает mean prefix CE и некоторые промежуточные уровни, но ухудшает финальный L12;
+- mixed демонстрирует больше exact-sequence matches, чем legacy, однако 10 против 7 случаев недостаточно для уверенного вывода;
+- целевой уровень Stage 1 в 99% L12 token accuracy не достигнут ни одним из перечисленных checkpoint.
+
+Значение `best_validation_loss=0.2505388366` в metadata осталось унаследованным из resume checkpoint и не является результатом этой полной evaluation; не сравнивать его напрямую с full-split CE без проверки области/процедуры исходной validation метрики.
+
+**Практическое решение:** сохранить legacy 100k как текущий лучший контрольный checkpoint по L12. Не объявлять mixed стратегию улучшением и не менять архитектуру на основании этих трёх sampling runs. Для следующего исследования сначала определить, важнее ли отдельно улучшать промежуточные уровни при сохранении L12 или повышать L12 без потери ранней реконструкции; mean prefix CE использовать только вместе с per-level CE/accuracy. Численные результаты и локальные evaluation JSON остаются на машине пользователя; бинарные checkpoints и данные в Git не добавлять.
