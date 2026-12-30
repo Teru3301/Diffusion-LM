@@ -97,6 +97,22 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--commitment-cost", type=float, default=0.25)
     parser.add_argument("--ema-decay", type=float, default=0.99)
     parser.add_argument("--restart-threshold", type=float, default=0.0)
+    parser.add_argument(
+        "--learned-l1-sampling",
+        action="store_true",
+        help="Use the original NCM learned down/up sampler on the coarsest level.",
+    )
+    parser.add_argument(
+        "--learned-l1-cascade",
+        action="store_true",
+        help="Factor the learned L1 sampler into small strided convolution stages.",
+    )
+    parser.add_argument(
+        "--learned-l1-cascade-base",
+        type=int,
+        default=4,
+        help="Maximum preferred stride per stage in the learned L1 cascade.",
+    )
     parser.add_argument("--fine-drop-prob", type=float, default=0.5)
     parser.add_argument("--fine-drop-min-keep", type=int, default=1)
     parser.add_argument(
@@ -148,6 +164,10 @@ def parse_args() -> argparse.Namespace:
         )
     if args.kmeans_iters <= 0 or args.kmeans_max_vectors <= 0:
         parser.error("--kmeans-iters and --kmeans-max-vectors must be positive")
+    if args.learned_l1_cascade and not args.learned_l1_sampling:
+        parser.error("--learned-l1-cascade requires --learned-l1-sampling")
+    if args.learned_l1_cascade_base < 2:
+        parser.error("--learned-l1-cascade-base must be at least 2")
     if args.kmeans_init_batches > 0:
         if args.kmeans_max_vectors < args.codebook_size:
             parser.error(
@@ -240,6 +260,9 @@ def make_config(args: argparse.Namespace, vocab_size: int, pad_id: int) -> NCMTo
         commitment_cost=args.commitment_cost,
         ema_decay=args.ema_decay,
         restart_threshold=args.restart_threshold,
+        learned_l1_sampling=args.learned_l1_sampling,
+        learned_l1_cascade=args.learned_l1_cascade,
+        learned_l1_cascade_base=args.learned_l1_cascade_base,
         fine_drop_prob=args.fine_drop_prob,
         fine_drop_min_keep=args.fine_drop_min_keep,
         pad_token_id=pad_id,
@@ -757,6 +780,11 @@ def main() -> int:
         f"planned optimizer steps: {total_steps:,}"
     )
     print(f"prefix sampling strategy: {args.prefix_sampling_strategy}")
+    print(
+        "learned L1 sampling: "
+        f"{config.learned_l1_sampling}; cascade={config.learned_l1_cascade}; "
+        f"base={config.learned_l1_cascade_base}"
+    )
     (args.run_dir / "config.json").write_text(
         json.dumps(config.to_dict(), ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
