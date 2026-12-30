@@ -171,7 +171,7 @@ def test_uniform_prefix_sampler_is_balanced_and_legacy_returns_none() -> None:
     ) is None
 
 
-def test_resume_restores_lr_for_extended_schedule() -> None;
+def test_resume_restores_lr_for_extended_schedule() -> None:
     from scripts.train_ncm_tokenizer import restore_scheduler_lr_for_step
 
     parameter_old = torch.nn.Parameter(torch.tensor(1.0))
