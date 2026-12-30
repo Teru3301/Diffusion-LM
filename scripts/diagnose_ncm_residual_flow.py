@@ -212,9 +212,11 @@ class MetricAccumulator:
         *,
         collect_codes: bool,
         collect_rank: bool,
+        rank_samples_per_batch: int | None = None,
     ) -> None:
         self.embed_dim = embed_dim
         self.rank_samples_limit = rank_samples
+        self.rank_samples_per_batch = rank_samples_per_batch or rank_samples
         self.collect_codes = collect_codes
         self.collect_rank = collect_rank
 
@@ -305,6 +307,7 @@ class MetricAccumulator:
         if self.collect_rank and coarse_count and self.rank_count < self.rank_samples_limit:
             take = min(
                 self.rank_samples_limit - self.rank_count,
+                self.rank_samples_per_batch,
                 coarse_count,
             )
             # Evenly spaced positions make the bounded covariance sample
@@ -418,6 +421,7 @@ class MetricAccumulator:
             )
             rank_stats["sample_count"] = self.rank_count
             rank_stats["sample_limit"] = self.rank_samples_limit
+            rank_stats["sample_per_batch_limit"] = self.rank_samples_per_batch
             result["downsampled_input_geometry"] = rank_stats
 
         return result
@@ -481,6 +485,13 @@ def analyze_model(
     config = model.config
     levels = config.levels
     bucket_defs = _length_buckets(config.context_length)
+    loader_batches = len(loader)
+    evaluated_batches = (
+        min(max_batches, loader_batches) if max_batches else loader_batches
+    )
+    rank_samples_per_batch = max(
+        1, math.ceil(rank_samples / max(1, evaluated_batches))
+    )
 
     global_accumulators = [
         MetricAccumulator(
@@ -489,6 +500,7 @@ def analyze_model(
             rank_samples,
             collect_codes=True,
             collect_rank=True,
+            rank_samples_per_batch=rank_samples_per_batch,
         )
         for book in model.quantizer.codebooks
     ]
@@ -607,7 +619,8 @@ def analyze_model(
             for label, lower, upper in bucket_defs
         ],
         "rank_estimation": (
-            "Effective rank uses a deterministic evenly spaced sample of at most "
+            "Effective rank uses a deterministic evenly spaced sample across the "
+            "processed batches, capped at "
             f"{rank_samples:,} downsampled residual vectors per level. All other "
             "reported residual, code usage, and valid-fraction statistics use "
             "every evaluated validation token/assignment."
