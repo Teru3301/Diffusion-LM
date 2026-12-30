@@ -170,6 +170,7 @@ def test_uniform_prefix_sampler_is_balanced_and_legacy_returns_none() -> None:
         12, "legacy_nested_dropout", torch.device("cpu")
     ) is None
 
+
 def test_legacy_uniform_mixture_uses_uniform_prefixes_at_requested_rate() -> None:
     from scripts.train_ncm_tokenizer import choose_training_prefix
 
@@ -509,13 +510,29 @@ def test_train_cli_accepts_absolute_scheduler_and_full_eval_args(monkeypatch) ->
             "--warmup-steps", "1000",
             "--min-learning-rate", "3e-5",
             "--eval-batches", "0",
-            "--prefix-sampling-strategy", "legacy_uniform_mix",
-            "--uniform-mixture-probability", "0.2",
+            "--prefix-sampling-strategy", "uniform",
         ],
     )
     args = parse_args()
     assert args.warmup_steps == 1000
     assert args.min_learning_rate == pytest.approx(3e-5)
     assert args.eval_batches == 0
+    assert args.prefix_sampling_strategy == "uniform"
+
+def test_train_cli_accepts_legacy_uniform_mix_args(monkeypatch) -> None:
+    import sys
+
+    from scripts.train_ncm_tokenizer import parse_args
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_ncm_tokenizer.py",
+            "--prefix-sampling-strategy", "legacy_uniform_mix",
+            "--uniform-mixture-probability", "0.2",
+        ],
+    )
+    args = parse_args()
     assert args.prefix_sampling_strategy == "legacy_uniform_mix"
     assert args.uniform_mixture_probability == pytest.approx(0.2)
