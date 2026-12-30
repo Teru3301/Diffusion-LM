@@ -348,6 +348,13 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
                 f"expected [batch, {self.context_length}, {self.embed_dim}], "
                 f"got {tuple(z.shape)}"
             )
+        if selected_levels is not None:
+            selected_levels = int(selected_levels)
+            if not 1 <= selected_levels <= len(self.levels):
+                raise ValueError(
+                    f"selected_levels must be in [1, {len(self.levels)}]"
+                )
+
         if valid_mask is None:
             valid_mask = torch.ones(z.shape[:2], device=z.device, dtype=torch.bool)
         elif valid_mask.shape != z.shape[:2]:
@@ -411,13 +418,6 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
                         device=z.device,
                     ).item()
                 )
-        else:
-            selected_levels = int(selected_levels)
-            if not 1 <= selected_levels <= len(self.levels):
-                raise ValueError(
-                    f"selected_levels must be in [1, {len(self.levels)}]"
-                )
-
         chosen = prefixes[selected_levels - 1].to(z.dtype)
         z_q = z + (chosen - z).detach()
         indices_packed = torch.cat(level_indices, dim=1)
