@@ -1401,16 +1401,16 @@ L01 still has only 64 assignments in this quick-validation subset, so its used-c
 
 ~~~bash
 source .venv/bin/activate
-python scripts/evaluate_ncm_reconstruction.py \\
-  --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/best.pt \\
-  --data-dir data/ncm-wikipedia-ru --split validation \\
-  --batch-size 2 --max-batches 0 --device auto --amp bf16 \\
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/best.pt \
+  --data-dir data/ncm-wikipedia-ru --split validation \
+  --batch-size 2 --max-batches 0 --device auto --amp bf16 \
   --output runs/ncm-russian-tokenizer-kmeans-85000/full-validation-best.json
 
-python scripts/evaluate_ncm_reconstruction.py \\
-  --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/latest.pt \\
-  --data-dir data/ncm-wikipedia-ru --split validation \\
-  --batch-size 2 --max-batches 0 --device auto --amp bf16 \\
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/latest.pt \
+  --data-dir data/ncm-wikipedia-ru --split validation \
+  --batch-size 2 --max-batches 0 --device auto --amp bf16 \
   --output runs/ncm-russian-tokenizer-kmeans-85000/full-validation-latest.json
 ~~~
 
