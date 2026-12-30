@@ -171,6 +171,64 @@ def test_uniform_prefix_sampler_is_balanced_and_legacy_returns_none() -> None:
     ) is None
 
 
+def test_legacy_uniform_mixture_uses_uniform_prefixes_at_requested_rate() -> None:
+    from scripts.train_ncm_tokenizer import choose_training_prefix
+
+    generator = torch.Generator().manual_seed(9876)
+    legacy_count = 0
+    uniform_counts = [0] * 12
+    for _ in range(12_000):
+        selected = choose_training_prefix(
+            12,
+            "legacy_uniform_mix",
+            torch.device("cpu"),
+            generator=generator,
+            uniform_mixture_probability=0.2,
+        )
+        if selected is None:
+            legacy_count += 1
+        else:
+            uniform_counts[selected - 1] += 1
+
+    # About 80% of microbatches keep legacy dropout; 20% draw a uniform prefix.
+    assert 9_300 < legacy_count < 9_900
+    assert min(uniform_counts) > 130
+    assert max(uniform_counts) < 270
+
+
+def test_legacy_uniform_mixture_probability_boundaries_and_validation() -> None:
+    from scripts.train_ncm_tokenizer import choose_training_prefix
+
+    generator = torch.Generator().manual_seed(4321)
+    for _ in range(100):
+        assert choose_training_prefix(
+            12,
+            "legacy_uniform_mix",
+            torch.device("cpu"),
+            generator=generator,
+            uniform_mixture_probability=0.0,
+        ) is None
+
+    for _ in range(100):
+        selected = choose_training_prefix(
+            12,
+            "legacy_uniform_mix",
+            torch.device("cpu"),
+            generator=generator,
+            uniform_mixture_probability=1.0,
+        )
+        assert selected is not None
+        assert 1 <= selected <= 12
+
+    with pytest.raises(ValueError, match="must be in"):
+        choose_training_prefix(
+            12,
+            "legacy_uniform_mix",
+            torch.device("cpu"),
+            uniform_mixture_probability=1.1,
+        )
+
+
 def test_resume_restores_lr_for_extended_schedule() -> None:
     from scripts.train_ncm_tokenizer import restore_scheduler_lr_for_step
 
@@ -460,3 +518,21 @@ def test_train_cli_accepts_absolute_scheduler_and_full_eval_args(monkeypatch) ->
     assert args.min_learning_rate == pytest.approx(3e-5)
     assert args.eval_batches == 0
     assert args.prefix_sampling_strategy == "uniform"
+
+def test_train_cli_accepts_legacy_uniform_mix_args(monkeypatch) -> None:
+    import sys
+
+    from scripts.train_ncm_tokenizer import parse_args
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_ncm_tokenizer.py",
+            "--prefix-sampling-strategy", "legacy_uniform_mix",
+            "--uniform-mixture-probability", "0.2",
+        ],
+    )
+    args = parse_args()
+    assert args.prefix_sampling_strategy == "legacy_uniform_mix"
+    assert args.uniform_mixture_probability == pytest.approx(0.2)

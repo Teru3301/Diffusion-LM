@@ -100,13 +100,24 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fine-drop-prob", type=float, default=0.5)
     parser.add_argument("--fine-drop-min-keep", type=int, default=1)
     parser.add_argument(
+        "--uniform-mixture-probability",
+        type=float,
+        default=0.2,
+        help=(
+            "For legacy_uniform_mix, probability per microbatch of using a "
+            "uniformly sampled prefix instead of legacy fine-level dropout."
+        ),
+    )
+    parser.add_argument(
         "--prefix-sampling-strategy",
-        choices=("legacy_nested_dropout", "uniform"),
+        choices=("legacy_nested_dropout", "uniform", "legacy_uniform_mix"),
         default="legacy_nested_dropout",
         help=(
             "Training-only policy for choosing the reconstruction prefix. "
             "'uniform' samples one prefix uniformly from 1..num_levels; "
-            "'legacy_nested_dropout' preserves the checkpoint-era behavior."
+            "'legacy_nested_dropout' preserves checkpoint-era behavior; "
+            "'legacy_uniform_mix' uses legacy dropout except for a fraction "
+            "of microbatches selected by --uniform-mixture-probability."
         ),
     )
     parser.add_argument("--resume", type=Path, default=None)
@@ -158,6 +169,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--warmup-steps must be non-negative")
     if args.min_learning_rate < 0 or args.min_learning_rate >= args.learning_rate:
         parser.error("--min-learning-rate must be non-negative and below --learning-rate")
+    if not 0.0 <= args.uniform_mixture_probability <= 1.0:
+        parser.error("--uniform-mixture-probability must be in [0, 1]")
     if args.max_grad_norm <= 0:
         parser.error("--max-grad-norm must be positive")
     try:
@@ -174,18 +187,21 @@ def choose_training_prefix(
     strategy: str,
     device: torch.device,
     generator: torch.Generator | None = None,
+    uniform_mixture_probability: float = 0.2,
 ) -> int | None:
-    """Choose the prefix used for text reconstruction in one microbatch.
+    """Choose the reconstruction prefix policy for one training microbatch.
 
     The legacy strategy returns None so the quantizer applies its original
-    fine-level dropout behavior. Uniform sampling returns one integer in
-    [1, num_levels], with every hierarchy prefix having equal probability.
+    fine-level dropout. Uniform samples one prefix from 1..num_levels.
+    The mixed strategy uses legacy dropout except for a configured fraction
+    of microbatches, which use uniform prefix sampling.
     """
     if num_levels <= 0:
         raise ValueError("num_levels must be positive")
-    if strategy == "legacy_nested_dropout":
-        return None
-    if strategy == "uniform":
+    if not 0.0 <= uniform_mixture_probability <= 1.0:
+        raise ValueError("uniform_mixture_probability must be in [0, 1]")
+
+    def sample_uniform() -> int:
         return int(
             torch.randint(
                 1,
@@ -195,6 +211,14 @@ def choose_training_prefix(
                 generator=generator,
             ).item()
         )
+
+    if strategy == "legacy_nested_dropout":
+        return None
+    if strategy == "uniform":
+        return sample_uniform()
+    if strategy == "legacy_uniform_mix":
+        use_uniform = torch.rand((), device=device, generator=generator).item()
+        return sample_uniform() if use_uniform < uniform_mixture_probability else None
     raise ValueError(f"Unsupported prefix sampling strategy: {strategy}")
 
 
@@ -545,6 +569,7 @@ def save_checkpoint(
         "best_validation_loss": best_validation_loss,
         "seed": args.seed,
         "prefix_sampling_strategy": args.prefix_sampling_strategy,
+        "uniform_mixture_probability": args.uniform_mixture_probability,
         "codebook_initialization": (
             "kmeans" if args.kmeans_init_batches > 0 else "random"
         ),
@@ -671,6 +696,18 @@ def main() -> int:
                 "Changing prefix sampling strategy from "
                 f"{saved_prefix_strategy!r} to {args.prefix_sampling_strategy!r}."
             )
+        saved_mix_probability = float(
+            checkpoint.get("uniform_mixture_probability", 0.2)
+        )
+        if (
+            args.prefix_sampling_strategy == "legacy_uniform_mix"
+            and saved_mix_probability != args.uniform_mixture_probability
+        ):
+            print(
+                "Changing uniform mixture probability from "
+                f"{saved_mix_probability:.4f} to "
+                f"{args.uniform_mixture_probability:.4f}."
+            )
         if global_step < total_steps:
             restore_scheduler_lr_for_step(optimizer, scheduler, global_step)
         print(
@@ -706,6 +743,11 @@ def main() -> int:
         f"planned optimizer steps: {total_steps:,}"
     )
     print(f"prefix sampling strategy: {args.prefix_sampling_strategy}")
+    if args.prefix_sampling_strategy == "legacy_uniform_mix":
+        print(
+            "uniform prefix mixture probability: "
+            f"{args.uniform_mixture_probability:.4f}"
+        )
     (args.run_dir / "config.json").write_text(
         json.dumps(config.to_dict(), ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -744,6 +786,7 @@ def main() -> int:
                 config.num_levels,
                 args.prefix_sampling_strategy,
                 device,
+                uniform_mixture_probability=args.uniform_mixture_probability,
             )
             with autocast_context(device, amp_enabled):
                 output = model(
@@ -783,6 +826,11 @@ def main() -> int:
                     "step": global_step,
                     "epoch": epoch + 1,
                     "prefix_sampling_strategy": args.prefix_sampling_strategy,
+                    "uniform_mixture_probability": (
+                        args.uniform_mixture_probability
+                        if args.prefix_sampling_strategy == "legacy_uniform_mix"
+                        else 0.0
+                    ),
                     "train_loss": sum(pending_losses) / max(1, len(pending_losses)),
                     "learning_rate": scheduler.get_last_lr()[0],
                     "selected_levels": sum(pending_selected_levels)
