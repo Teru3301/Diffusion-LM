@@ -198,7 +198,7 @@ def choose_training_prefix(
     raise ValueError(f"Unsupported prefix sampling strategy: {strategy}")
 
 
-def set_seed(seed: int) -> None;
+def set_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
