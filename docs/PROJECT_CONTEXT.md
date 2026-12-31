@@ -3281,7 +3281,7 @@ CLI:
 
 Validation diagnostics для Stage 1 используют глобальный accumulator по всей выбранной validation-выборке (CPU float64 sufficient statistics): mean, variance, covariance-derived correlation и count. Это не усреднение covariance minibatch.
 
-**Проверки:** новые тесты покрывают независимое включение mean/variance/correlation components, parser defaults и Stage-1-only mode, checkpoint metadata, validation diagnostics и CPU smoke training с включённым Stage-1 Gaussian loss. GitHub Actions run #76 для commit 82af706e39085c43fccdb79c9fc1de5cb27e3082 был in progress при записи этого раздела. GPU training, k-means calibration и сравнение Stage-2 качества на реальных Stage-1 ablation checkpoints ещё не проводились.
+**Проверки:** новые тесты покрывают независимое включение mean/variance/correlation components, parser defaults и Stage-1-only mode, checkpoint metadata, validation diagnostics и CPU smoke training с включённым Stage-1 Gaussian loss. GitHub Actions run #76 для commit 82af706e39085c43fccdb79c9fc1de5cb27e3082 завершился success: dependency installation, compileall и полный pytest прошли. GPU training, k-means calibration и сравнение Stage-2 качества на реальных Stage-1 ablation checkpoints ещё не проводились.
 
 ### Этап 0 — измерить исходные распределения
 
