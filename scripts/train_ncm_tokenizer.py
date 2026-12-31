@@ -69,6 +69,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-steps", type=int, default=2_000, help="0 means no step cap")
     parser.add_argument("--learning-rate", type=float, default=3e-4)
     parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument("--adam-beta1", type=float, default=0.9)
+    parser.add_argument("--adam-beta2", type=float, default=0.999)
+    parser.add_argument(
+        "--final-prefix-ce-weight",
+        type=float,
+        default=0.0,
+        help=(
+            "Additional L12 reconstruction CE weight on microbatches whose "
+            "sampled prefix is truncated; 0 preserves legacy behavior."
+        ),
+    )
     parser.add_argument("--warmup-ratio", type=float, default=0.03)
     parser.add_argument(
         "--warmup-steps", type=int, default=None,
@@ -191,6 +202,12 @@ def parse_args() -> argparse.Namespace:
         parser.error("--kmeans-init-batches cannot be combined with --resume")
     if args.learning_rate <= 0 or args.weight_decay < 0:
         parser.error("learning rate must be positive and weight decay non-negative")
+    if not 0.0 <= args.adam_beta1 < 1.0:
+        parser.error("--adam-beta1 must be in [0, 1)")
+    if not 0.0 <= args.adam_beta2 < 1.0:
+        parser.error("--adam-beta2 must be in [0, 1)")
+    if args.final_prefix_ce_weight < 0.0:
+        parser.error("--final-prefix-ce-weight must be non-negative")
     if not 0.0 <= args.warmup_ratio < 1.0:
         parser.error("--warmup-ratio must be in [0, 1)")
     if args.warmup_steps is not None and args.warmup_steps < 0:
@@ -291,6 +308,35 @@ def reconstruction_loss(
         target.reshape(-1),
         ignore_index=pad_token_id,
     )
+
+
+def compute_reconstruction_objective(
+    model: NCMTokenizer,
+    output,
+    target: torch.Tensor,
+    attention_mask: torch.Tensor,
+    pad_token_id: int,
+    final_prefix_ce_weight: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """Optionally supervise the final hierarchy prefix on every microbatch.
+
+    The sampled-prefix CE is unchanged. When the sampled prefix is truncated,
+    an additional decoder pass computes CE from the full L12 latent prefix.
+    A zero weight exactly preserves the legacy objective, and a full-prefix
+    sample is never counted twice.
+    """
+    if final_prefix_ce_weight < 0.0:
+        raise ValueError("final_prefix_ce_weight must be non-negative")
+    selected_ce = reconstruction_loss(output.logits, target, pad_token_id)
+    if (
+        final_prefix_ce_weight == 0.0
+        or output.selected_levels == model.config.num_levels
+    ):
+        return selected_ce, selected_ce, None
+
+    final_logits = model.decoder(output.latent_prefixes[-1], ~attention_mask)
+    final_ce = reconstruction_loss(final_logits, target, pad_token_id)
+    return selected_ce + final_prefix_ce_weight * final_ce, selected_ce, final_ce
 
 
 @torch.no_grad()
@@ -614,6 +660,8 @@ def save_checkpoint(
     best_validation_loss: float,
     args: argparse.Namespace,
     data_metadata: dict,
+    examples_seen: int = 0,
+    valid_tokens_seen: int = 0,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -631,6 +679,13 @@ def save_checkpoint(
             "kmeans" if args.kmeans_init_batches > 0 else "random"
         ),
         "kmeans_init_batches": args.kmeans_init_batches,
+        "final_prefix_ce_weight": args.final_prefix_ce_weight,
+        "adam_betas": [args.adam_beta1, args.adam_beta2],
+        "physical_batch_size": args.batch_size,
+        "grad_accum_steps": args.grad_accum_steps,
+        "effective_batch_size": args.batch_size * args.grad_accum_steps,
+        "examples_seen": int(examples_seen),
+        "valid_tokens_seen": int(valid_tokens_seen),
         "data_metadata": data_metadata,
     }
     temporary_path = path.with_suffix(path.suffix + ".tmp")
@@ -696,7 +751,10 @@ def main() -> int:
         print("BF16 is not supported by this GPU; continuing in FP32.")
 
     optimizer = torch.optim.AdamW(
-        model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay
+        model.parameters(),
+        lr=args.learning_rate,
+        weight_decay=args.weight_decay,
+        betas=(args.adam_beta1, args.adam_beta2),
     )
     steps_per_epoch = math.ceil(len(train_loader) / args.grad_accum_steps)
     planned_steps = steps_per_epoch * args.epochs
@@ -727,6 +785,8 @@ def main() -> int:
     checkpoint_epoch = 0
     checkpoint_batch = 0
     best_validation_loss = math.inf
+    examples_seen = 0
+    valid_tokens_seen = 0
     if args.resume is not None:
         if not args.resume.is_file():
             raise SystemExit(f"Checkpoint not found: {args.resume}")
@@ -738,6 +798,13 @@ def main() -> int:
         optimizer.load_state_dict(checkpoint["optimizer"])
         scheduler.load_state_dict(checkpoint["scheduler"])
         global_step = int(checkpoint["global_step"])
+        examples_seen = int(
+            checkpoint.get(
+                "examples_seen",
+                global_step * args.batch_size * args.grad_accum_steps,
+            )
+        )
+        valid_tokens_seen = int(checkpoint.get("valid_tokens_seen", 0))
         start_epoch = int(checkpoint["epoch"])
         resume_batch = int(checkpoint.get("batch_in_epoch", 0))
         checkpoint_epoch = start_epoch
@@ -811,6 +878,10 @@ def main() -> int:
         pending_commitment_losses: list[float] = []
         pending_selected_levels: list[int] = []
         pending_prefix_perplexities: list[list[float]] = []
+        pending_selected_ce_losses: list[float] = []
+        pending_final_aux_ce_losses: list[float] = []
+        pending_examples = 0
+        pending_valid_tokens = 0
         last_batch_index = -1
 
         for batch_index, input_ids in enumerate(train_loader):
@@ -819,6 +890,12 @@ def main() -> int:
                 continue
             input_ids = input_ids.to(device, non_blocking=True)
             attention_mask = input_ids.ne(pad_id)
+            batch_examples = int(input_ids.shape[0])
+            batch_valid_tokens = int(attention_mask.sum().item())
+            examples_seen += batch_examples
+            valid_tokens_seen += batch_valid_tokens
+            pending_examples += batch_examples
+            pending_valid_tokens += batch_valid_tokens
             accumulation_start = (
                 batch_index // args.grad_accum_steps
             ) * args.grad_accum_steps
@@ -838,11 +915,25 @@ def main() -> int:
                     attention_mask,
                     selected_levels=selected_levels,
                 )
-                ce_loss = reconstruction_loss(output.logits, input_ids, pad_id)
-                loss = ce_loss + output.commitment_loss
+                reconstruction_objective, ce_loss, final_aux_ce = (
+                    compute_reconstruction_objective(
+                        model,
+                        output,
+                        input_ids,
+                        attention_mask,
+                        pad_id,
+                        args.final_prefix_ce_weight,
+                    )
+                )
+                loss = reconstruction_objective + output.commitment_loss
 
             (loss / accumulation_size).backward()
             pending_losses.append(float(loss.detach().item()))
+            pending_selected_ce_losses.append(float(ce_loss.detach().item()))
+            if final_aux_ce is not None:
+                pending_final_aux_ce_losses.append(
+                    float(final_aux_ce.detach().item())
+                )
             pending_commitment_losses.append(
                 float(output.commitment_loss.detach().item())
             )
@@ -871,6 +962,23 @@ def main() -> int:
                     "epoch": epoch + 1,
                     "prefix_sampling_strategy": args.prefix_sampling_strategy,
                     "train_loss": sum(pending_losses) / max(1, len(pending_losses)),
+                    "selected_prefix_ce": sum(pending_selected_ce_losses)
+                    / max(1, len(pending_selected_ce_losses)),
+                    "final_aux_ce": (
+                        sum(pending_final_aux_ce_losses)
+                        / len(pending_final_aux_ce_losses)
+                        if pending_final_aux_ce_losses else None
+                    ),
+                    "physical_batch_size": args.batch_size,
+                    "grad_accum_steps": args.grad_accum_steps,
+                    "effective_batch_size": args.batch_size * args.grad_accum_steps,
+                    "adam_beta1": args.adam_beta1,
+                    "adam_beta2": args.adam_beta2,
+                    "final_prefix_ce_weight": args.final_prefix_ce_weight,
+                    "window_examples": pending_examples,
+                    "window_valid_tokens": pending_valid_tokens,
+                    "examples_seen": examples_seen,
+                    "valid_tokens_seen": valid_tokens_seen,
                     "learning_rate": scheduler.get_last_lr()[0],
                     "selected_levels": sum(pending_selected_levels)
                     / max(1, len(pending_selected_levels)),
@@ -891,6 +999,10 @@ def main() -> int:
                 pending_commitment_losses.clear()
                 pending_selected_levels.clear()
                 pending_prefix_perplexities.clear()
+                pending_selected_ce_losses.clear()
+                pending_final_aux_ce_losses.clear()
+                pending_examples = 0
+                pending_valid_tokens = 0
 
             next_epoch = epoch + 1 if batch_index + 1 == len(train_loader) else epoch
             next_batch = 0 if next_epoch != epoch else batch_index + 1
@@ -922,6 +1034,8 @@ def main() -> int:
                         best_validation_loss=best_validation_loss,
                         args=args,
                         data_metadata=metadata,
+                        examples_seen=examples_seen,
+                        valid_tokens_seen=valid_tokens_seen,
                     )
                 validation_record = {
                     "event": "validation",
@@ -946,6 +1060,8 @@ def main() -> int:
                     best_validation_loss=best_validation_loss,
                     args=args,
                     data_metadata=metadata,
+                        examples_seen=examples_seen,
+                        valid_tokens_seen=valid_tokens_seen,
                 )
 
             if global_step >= total_steps:
@@ -977,6 +1093,8 @@ def main() -> int:
                     best_validation_loss=best_validation_loss,
                     args=args,
                     data_metadata=metadata,
+                        examples_seen=examples_seen,
+                        valid_tokens_seen=valid_tokens_seen,
                 )
             write_jsonl(
                 log_path,
@@ -1000,6 +1118,8 @@ def main() -> int:
                 best_validation_loss=best_validation_loss,
                 args=args,
                 data_metadata=metadata,
+                        examples_seen=examples_seen,
+                        valid_tokens_seen=valid_tokens_seen,
             )
 
     # Always validate and write a checkpoint for the exact final model state,
@@ -1027,6 +1147,8 @@ def main() -> int:
             best_validation_loss=best_validation_loss,
             args=args,
             data_metadata=metadata,
+                        examples_seen=examples_seen,
+                        valid_tokens_seen=valid_tokens_seen,
         )
     write_jsonl(
         log_path,
@@ -1049,6 +1171,8 @@ def main() -> int:
         best_validation_loss=best_validation_loss,
         args=args,
         data_metadata=metadata,
+                        examples_seen=examples_seen,
+                        valid_tokens_seen=valid_tokens_seen,
     )
 
     if not (checkpoint_dir / "latest.pt").is_file():
@@ -1064,6 +1188,8 @@ def main() -> int:
             best_validation_loss=best_validation_loss,
             args=args,
             data_metadata=metadata,
+                        examples_seen=examples_seen,
+                        valid_tokens_seen=valid_tokens_seen,
         )
     if not (checkpoint_dir / "best.pt").is_file():
         save_checkpoint(
@@ -1078,6 +1204,8 @@ def main() -> int:
             best_validation_loss=best_validation_loss,
             args=args,
             data_metadata=metadata,
+                        examples_seen=examples_seen,
+                        valid_tokens_seen=valid_tokens_seen,
         )
 
     print(f"Training finished at step {global_step}.")
