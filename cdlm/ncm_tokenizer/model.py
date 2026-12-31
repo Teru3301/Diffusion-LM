@@ -216,6 +216,8 @@ class NCMTokenizerOutput:
     latent_prefixes: tuple[Tensor, ...]
     perplexities: tuple[Tensor, ...]
     selected_levels: int
+    z_hat_st: Tensor
+    residual_inputs: tuple[Tensor, ...]
 
 
 class NCMTokenizer(nn.Module):
@@ -265,6 +267,7 @@ class NCMTokenizer(nn.Module):
         input_ids: Tensor,
         attention_mask: Tensor | None = None,
         selected_levels: int | None = None,
+        collect_residuals: bool = False,
     ) -> NCMTokenizerOutput:
         if input_ids.ndim != 2:
             raise ValueError("input_ids must have shape [batch, context_length]")
@@ -284,6 +287,7 @@ class NCMTokenizer(nn.Module):
             features,
             valid_mask=~padding_mask,
             selected_levels=selected_levels,
+            collect_residuals=collect_residuals,
         )
         logits = self.decoder(quantized.z_q, padding_mask)
         return NCMTokenizerOutput(
@@ -296,6 +300,8 @@ class NCMTokenizer(nn.Module):
             latent_prefixes=quantized.prefixes,
             perplexities=quantized.perplexities,
             selected_levels=quantized.selected_levels,
+            z_hat_st=quantized.z_hat_st,
+            residual_inputs=quantized.residual_inputs,
         )
 
     @torch.no_grad()
