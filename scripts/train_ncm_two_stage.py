@@ -28,6 +28,10 @@ sys.path.insert(0, str(ROOT))
 from cdlm.ncm_tokenizer import NCMTokenizer, NCMTokenizerConfig
 from cdlm.ncm_tokenizer.model import Decoder, Encoder
 from cdlm.ncm_tokenizer.config import default_levels
+from cdlm.ncm_tokenizer.gaussian import (
+    GaussianMomentAccumulator,
+    gaussian_moment_regularizer,
+)
 from scripts.train_ncm_tokenizer import (
     TokenChunkDataset,
     autocast_context,
@@ -106,6 +110,30 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=1.0,
         help="Auxiliary full-prefix CE weight when a shorter prefix was sampled.",
+    )
+    parser.add_argument(
+        "--gaussian-final-weight",
+        type=float,
+        default=0.0,
+        help=(
+            "Weight of moment matching on the full cumulative L12 output. "
+            "Zero disables Gaussian regularization and preserves the baseline objective."
+        ),
+    )
+    parser.add_argument(
+        "--gaussian-residual-weight",
+        type=float,
+        default=0.0,
+        help=(
+            "Optional weight of level-wise residual moment matching. "
+            "Zero disables residual regularization."
+        ),
+    )
+    parser.add_argument(
+        "--gaussian-ramp-steps",
+        type=int,
+        default=2_000,
+        help="Linear warm-in period for Gaussian loss weights; zero enables them immediately.",
     )
     parser.add_argument(
         "--learned-l1-sampling",
@@ -199,6 +227,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--max-grad-norm must be positive")
     if args.final_prefix_ce_weight < 0:
         parser.error("--final-prefix-ce-weight must be non-negative")
+    if (
+        not math.isfinite(args.gaussian_final_weight)
+        or args.gaussian_final_weight < 0
+    ):
+        parser.error("--gaussian-final-weight must be finite and non-negative")
+    if (
+        not math.isfinite(args.gaussian_residual_weight)
+        or args.gaussian_residual_weight < 0
+    ):
+        parser.error("--gaussian-residual-weight must be finite and non-negative")
+    if args.gaussian_ramp_steps < 0:
+        parser.error("--gaussian-ramp-steps must be non-negative")
     if args.kmeans_init_batches <= 0 or args.kmeans_iters <= 0:
         parser.error("k-means batches and iterations must be positive")
     if args.kmeans_max_vectors < args.codebook_size:
@@ -392,6 +432,9 @@ def save_stage2_checkpoint(
             "kmeans_init_batches": args.kmeans_init_batches,
             "stage1_checkpoint": str(stage1_checkpoint),
             "final_prefix_ce_weight": args.final_prefix_ce_weight,
+            "gaussian_final_weight": getattr(args, "gaussian_final_weight", 0.0),
+            "gaussian_residual_weight": getattr(args, "gaussian_residual_weight", 0.0),
+            "gaussian_ramp_steps": getattr(args, "gaussian_ramp_steps", 2_000),
             "adam_betas": [args.adam_beta1, args.adam_beta2],
             "physical_batch_size": args.batch_size,
             "grad_accum_steps": args.grad_accum_steps,
@@ -401,6 +444,64 @@ def save_stage2_checkpoint(
             "data_metadata": data_metadata,
         },
     )
+
+
+@torch.inference_mode()
+def evaluate_gaussian_latents(
+    model: NCMTokenizer,
+    loader: DataLoader,
+    device: torch.device,
+    *,
+    max_batches: int,
+    include_residuals: bool,
+) -> dict[str, float]:
+    """Measure global Gaussian moment statistics on the validation stream."""
+    model.eval()
+    final_accumulator = GaussianMomentAccumulator(model.config.embed_dim)
+    residual_accumulators = (
+        [
+            GaussianMomentAccumulator(model.config.embed_dim)
+            for _ in model.config.levels
+        ]
+        if include_residuals
+        else []
+    )
+
+    for batch_index, input_ids in enumerate(loader):
+        if max_batches and batch_index >= max_batches:
+            break
+        input_ids = input_ids.to(device, non_blocking=True)
+        attention_mask = input_ids.ne(model.config.pad_token_id)
+        if not attention_mask.any():
+            continue
+        output = model(
+            input_ids,
+            attention_mask,
+            selected_levels=model.config.num_levels,
+            collect_residuals=include_residuals,
+        )
+        final_accumulator.update(output.z_hat, attention_mask)
+        if include_residuals:
+            for level_index, (residual, accumulator) in enumerate(
+                zip(output.residual_inputs, residual_accumulators)
+            ):
+                level_valid = model.quantizer._resize_valid_mask(
+                    attention_mask, residual.shape[1]
+                )
+                accumulator.update(residual, level_valid)
+
+    final_stats = final_accumulator.compute(preserve_scale=False)
+    if final_stats["count"] == 0:
+        raise RuntimeError("Gaussian validation yielded no valid latent vectors")
+    metrics = {
+        f"val_gaussian_final_{name}": value
+        for name, value in final_stats.items()
+    }
+    for level_index, accumulator in enumerate(residual_accumulators, 1):
+        level_stats = accumulator.compute(preserve_scale=True)
+        for name, value in level_stats.items():
+            metrics[f"val_gaussian_residual_l{level_index}_{name}"] = value
+    return metrics
 
 
 def next_batch(loader: DataLoader, iterator):
@@ -584,6 +685,12 @@ def train_stage2(
     valid_tokens_seen = 0
     model.train()
 
+    gaussian_final_weight = float(getattr(args, "gaussian_final_weight", 0.0))
+    gaussian_residual_weight = float(
+        getattr(args, "gaussian_residual_weight", 0.0)
+    )
+    gaussian_ramp_steps = int(getattr(args, "gaussian_ramp_steps", 2_000))
+
     for step in range(1, args.stage2_steps + 1):
         optimizer.zero_grad(set_to_none=True)
         total_losses: list[float] = []
@@ -591,6 +698,19 @@ def train_stage2(
         commitment_losses: list[float] = []
         selected_ce_losses: list[float] = []
         final_aux_losses: list[float] = []
+        gaussian_final_losses: list[float] = []
+        gaussian_residual_losses: list[float] = []
+        gaussian_final_mean_losses: list[float] = []
+        gaussian_final_variance_losses: list[float] = []
+        gaussian_final_correlation_losses: list[float] = []
+        gaussian_residual_level_losses: list[list[float]] = [
+            [] for _ in model.config.levels
+        ]
+        gaussian_ramp = (
+            min(1.0, step / gaussian_ramp_steps)
+            if gaussian_ramp_steps > 0
+            else 1.0
+        )
         micro_tokens = 0
         micro_examples = 0
 
@@ -608,6 +728,7 @@ def train_stage2(
                     input_ids,
                     attention_mask,
                     selected_levels=selected_levels,
+                    collect_residuals=gaussian_residual_weight > 0.0,
                 )
                 reconstruction_objective, selected_ce, final_aux_ce = (
                     compute_reconstruction_objective(
@@ -619,9 +740,68 @@ def train_stage2(
                         args.final_prefix_ce_weight,
                     )
                 )
-                loss = reconstruction_objective + output.commitment_loss
+                zero = output.commitment_loss.new_zeros(())
+                final_gaussian_loss = zero
+                residual_gaussian_loss = zero
+                final_gaussian_stats: dict[str, Tensor] = {}
+                residual_level_losses: list[Tensor] = []
+
+                if gaussian_final_weight > 0.0:
+                    final_gaussian_loss, final_gaussian_stats = (
+                        gaussian_moment_regularizer(
+                            output.z_hat_st,
+                            attention_mask,
+                            preserve_scale=False,
+                        )
+                    )
+
+                if gaussian_residual_weight > 0.0:
+                    for residual, level_length in zip(
+                        output.residual_inputs, model.config.levels
+                    ):
+                        level_valid = model.quantizer._resize_valid_mask(
+                            attention_mask, level_length
+                        )
+                        level_loss, _ = gaussian_moment_regularizer(
+                            residual,
+                            level_valid,
+                            preserve_scale=True,
+                        )
+                        residual_level_losses.append(level_loss)
+                    if residual_level_losses:
+                        residual_gaussian_loss = torch.stack(
+                            residual_level_losses
+                        ).mean()
+
+                gaussian_objective = gaussian_ramp * (
+                    gaussian_final_weight * final_gaussian_loss
+                    + gaussian_residual_weight * residual_gaussian_loss
+                )
+                loss = (
+                    reconstruction_objective
+                    + output.commitment_loss
+                    + gaussian_objective
+                )
             (loss / args.grad_accum_steps).backward()
             total_losses.append(float(loss.detach().item()))
+            gaussian_final_losses.append(float(final_gaussian_loss.detach().item()))
+            gaussian_residual_losses.append(
+                float(residual_gaussian_loss.detach().item())
+            )
+            if final_gaussian_stats:
+                gaussian_final_mean_losses.append(
+                    float(final_gaussian_stats["mean_rms"].detach().item())
+                )
+                gaussian_final_variance_losses.append(
+                    float(final_gaussian_stats["variance_loss"].detach().item())
+                )
+                gaussian_final_correlation_losses.append(
+                    float(final_gaussian_stats["correlation_loss"].detach().item())
+                )
+            for level_index, level_loss in enumerate(residual_level_losses):
+                gaussian_residual_level_losses[level_index].append(
+                    float(level_loss.detach().item())
+                )
             reconstruction_losses.append(float(reconstruction_objective.detach().item()))
             commitment_losses.append(float(output.commitment_loss.detach().item()))
             selected_ce_losses.append(float(selected_ce.detach().item()))
@@ -639,22 +819,14 @@ def train_stage2(
         train_loss = sum(total_losses) / len(total_losses)
 
         if step % args.log_steps == 0 or step == 1:
-            write_jsonl(
-                metrics_path,
-                {
-                    "phase": "quantized",
-                    "event": "train",
-                    "global_step": step,
-                    "train_loss": train_loss,
-                    "train_reconstruction_loss": sum(reconstruction_losses) / len(reconstruction_losses),
-                    "train_selected_ce": sum(selected_ce_losses) / len(selected_ce_losses),
-                    "train_final_aux_ce": sum(final_aux_losses) / len(final_aux_losses),
-                    "train_commitment_loss": sum(commitment_losses) / len(commitment_losses),
-                    "learning_rate": optimizer.param_groups[0]["lr"],
-                    "examples_seen": examples_seen,
-                    "valid_tokens_seen": valid_tokens_seen,
-                },
-            )
+            for level_index, level_losses in enumerate(
+                gaussian_residual_level_losses, 1
+            ):
+                if level_losses:
+                    record[f"train_gaussian_residual_l{level_index}_loss"] = (
+                        sum(level_losses) / len(level_losses)
+                    )
+            write_jsonl(metrics_path, record)
 
         should_evaluate = step % args.eval_steps == 0 or step == args.stage2_steps
         if should_evaluate:
@@ -670,6 +842,16 @@ def train_stage2(
                 metrics[f"level_{index}_token_accuracy"]
                 for index in range(1, model.config.num_levels + 1)
             ) / model.config.num_levels
+            if gaussian_final_weight > 0.0 or gaussian_residual_weight > 0.0:
+                metrics.update(
+                    evaluate_gaussian_latents(
+                        model,
+                        validation_loader,
+                        device,
+                        max_batches=args.eval_batches,
+                        include_residuals=gaussian_residual_weight > 0.0,
+                    )
+                )
             write_jsonl(
                 metrics_path,
                 {
@@ -792,8 +974,16 @@ def main(argv: list[str] | None = None) -> int:
                     "stage2": (
                         "initialize residual codebooks with sequential k-means from "
                         "Stage-1 encoder residuals; joint fine-tuning with "
-                        "reconstruction CE + commitment loss"
+                        "reconstruction CE + commitment loss and optional Gaussian "
+                        "moment regularization on the final L12 output and residual inputs"
                     ),
+                    "gaussian_regularization": {
+                        "final_weight": args.gaussian_final_weight,
+                        "residual_weight": args.gaussian_residual_weight,
+                        "ramp_steps": args.gaussian_ramp_steps,
+                        "final_target": "N(0, I) moment matching on the cumulative L12 output",
+                        "residual_target": "per-level zero-mean/isotropic covariance while preserving each level's current average variance",
+                    },
                 },
             },
             ensure_ascii=False,
