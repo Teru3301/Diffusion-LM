@@ -17,6 +17,7 @@ def build_args(**overrides):
         "shuffle_seed": 42,
         "shuffle_buffer_size": 10_000,
         "max_articles": 20_000,
+        "vocab_size": 16_000,
     }
     values.update(overrides)
     return argparse.Namespace(**values)
@@ -33,6 +34,7 @@ def source_metadata(**overrides):
         "shuffle_seed": 42,
         "shuffle_buffer_size": 10_000,
         "max_articles": 20_000,
+        "vocab_size": 16_000,
     }
     values.update(overrides)
     return values
