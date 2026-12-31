@@ -9,6 +9,7 @@ from torch.utils.data import DataLoader
 from cdlm.ncm_tokenizer import NCMTokenizer, NCMTokenizerConfig
 from scripts.train_ncm_two_stage import (
     ContinuousAutoencoder,
+    initialize_codebooks_from_data,
     parse_args,
     train_stage1,
     train_stage2,
@@ -27,7 +28,7 @@ def tiny_config(**overrides) -> NCMTokenizerConfig:
         "mlp_ratio": 2.0,
         "dropout": 0.0,
         "levels": (1, 2, 4, 8),
-        "codebook_sizes": (16, 16, 16, 16),
+        "codebook_sizes": (2, 2, 2, 2),
         "commitment_cost": 0.25,
         "ema_decay": 0.9,
         "restart_threshold": 0.0,
@@ -154,6 +155,15 @@ def test_two_stage_trainers_smoke_on_cpu(tmp_path: Path) -> None:
 
     tokenizer = NCMTokenizer(config)
     transfer_continuous_weights(stage1_checkpoint, tokenizer)
+    initialize_codebooks_from_data(
+        tokenizer,
+        loader,
+        device,
+        amp_enabled=False,
+        max_batches=2,
+        max_vectors=16,
+        kmeans_iters=2,
+    )
 
     stage2_args = Namespace(
         run_dir=tmp_path / "run",
