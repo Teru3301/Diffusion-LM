@@ -45,9 +45,7 @@ class NCMTokenizerConfig:
     mlp_ratio: float = 4.0
     dropout: float = 0.1
     codebook_sizes: tuple[int, ...] = (4096,) * 12
-    levels: tuple[int, ...] = (
-        1, 16, 32, 48, 64, 80, 104, 128, 152, 184, 216, 256
-    )
+    levels: tuple[int, ...] | None = None
     commitment_cost: float = 0.25
     ema_decay: float = 0.99
     ema_epsilon: float = 1e-5
@@ -62,6 +60,9 @@ class NCMTokenizerConfig:
     pad_token_id: int = 0
 
     def __post_init__(self) -> None:
+        if self.levels is None:
+            object.__setattr__(self, "levels", default_levels(self.context_length))
+
         positive = {
             "vocab_size": self.vocab_size,
             "context_length": self.context_length,
@@ -141,6 +142,6 @@ class NCMTokenizerConfig:
     def from_dict(cls, values: dict) -> "NCMTokenizerConfig":
         values = dict(values)
         for key in ("levels", "codebook_sizes"):
-            if key in values:
+            if key in values and values[key] is not None:
                 values[key] = tuple(values[key])
         return cls(**values)
