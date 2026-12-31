@@ -3157,7 +3157,7 @@ Until these evaluations are supplied, this two-stage method remains a documented
 
 ### Статус и мотивация
 
-**Открытая исследовательская задача; это целевое требование для эксперимента, а не утверждённое архитектурное решение. Реализация не начиналась.**
+**Открытая исследовательская задача; это целевое требование для эксперимента, а не утверждённое архитектурное решение. Первая реализация Stage-2 Gaussian moment regularization подготовлена в отдельной ветке; training и downstream evaluation ещё не проводились.**
 
 Главная цель — сформировать такое распределение непрерывных векторов, которые NCM выдаёт после прохождения всех 12 уровней и передаёт следующей модели, чтобы их было проще обрабатывать следующей моделью. В первую очередь требуется приблизить распределение итогового представления к стандартному многомерному Gaussian:
 
@@ -3201,6 +3201,35 @@ Z_{12} \approx \mathcal{N}(0,I).
 Gaussian не является uniform distribution. Более того, Gaussian-подобные маргинальные распределения отдельных векторов не означают, что последовательность векторов должна стать независимой или потерять временную/позиционную структуру. Не навязывать независимость между позициями: следующая модель должна по-прежнему получать полезные зависимости и информацию последовательности.
 
 Задача относится к NCM-128-D384 two-stage tokenizer experiment path. Она не реализует и не утверждает архитектуру CDLM Diffusion Decoder, semantic merge или cyclic refinement. Изменения кода и training recipe выполняются только после отдельного согласования.
+
+
+### Реализация Stage 2 — initial implementation
+
+Кодовая реализация первой экспериментальной версии находится в отдельной ветке:
+
+- Branch: \`dev/ncm-stage2-gaussian-output\`.
+- Base: \`dev/ncm-d384-two-stage-training\` at \`883489fe0f14d4120514639cb137d5efa8a35cb8\`.
+- Current implementation commit при записи этого раздела: \`fca6c87d55684a226617b53c9903c3db34d0bed7\`.
+- Файлы: \`cdlm/ncm_tokenizer/gaussian.py\`, \`cdlm/ncm_tokenizer/quantizer.py\`, \`cdlm/ncm_tokenizer/model.py\`, \`scripts/train_ncm_two_stage.py\`, \`tests/test_ncm_two_stage_training.py\`, \`.github/workflows/ncm-tokenizer-checks.yml\`.
+
+Реализован начальный **moment matching**, а не полноценное matching всей Gaussian density:
+
+- Для финального кумулятивного выхода после L12 применяется loss на zero mean, unit per-channel variance и reduced off-diagonal correlation. Forward value loss-input совпадает с фактическим quantized output; отдельный straight-through gradient path передаёт градиент к Encoder и trainable contribution transforms.
+- Для residual inputs каждого уровня добавлен отдельный опциональный loss. Он вычисляется по фактическим downsampled residual vectors, поступающим в соответствующий codebook. Каждый уровень считается отдельно; residual loss сохраняет свой средний variance level-specific (стремится к isotropic covariance с текущим средним масштабом уровня), а не принуждает все уровни к единичной дисперсии.
+- Padding positions исключаются из loss и validation statistics.
+- Финальный и residual Gaussian losses имеют независимые weights, общую линейную ramp-up и по умолчанию выключены, чтобы запуск без новых флагов сохранял прежний Stage-2 objective.
+- Validation statistics вычисляются накоплением глобальных sufficient statistics по validation stream в CPU float64; per-minibatch covariance не усредняются как будто они глобальная covariance.
+
+CLI для Stage 2:
+
+- \`--gaussian-final-weight\`: вес moment matching финального L12 output; default \`0.0\`.
+- \`--gaussian-residual-weight\`: общий вес среднего moment loss по уровням L1–L12; default \`0.0\`.
+- \`--gaussian-ramp-steps\`: число optimizer steps для линейного включения Gaussian loss; default \`2000\`, значение \`0\` включает вес сразу.
+- \`--stage1-checkpoint\`: путь к существующему continuous Stage-1 checkpoint; при передаче этого аргумента Stage 1 пропускается. Script проверяет наличие файла, совместимость model config и совпадение dataset metadata (если оно сохранено в checkpoint).
+
+Для controlled Stage-2 ablation следует использовать новый \`--run-dir\`, чтобы не затронуть старые checkpoints/metrics, и один и тот же Stage-1 \`best.pt\` для baseline и Gaussian variants. Сначала измерить loss/gradient scales и подобрать малый положительный weight; значение lambda в качестве оптимального не зафиксировано и не должно угадываться. Residual weight следует испытывать отдельно после проверки финального-output-only варианта.
+
+**Проверки:** GitHub Actions run #73 для commit \`85cd9d1510fb7e7105220fdf36354b5079fc99f7\` завершился success: compileall и полный pytest прошли, включая тесты Gaussian regularizer, padding mask, accumulator, straight-through gradient path и Stage-2 smoke run с обеими Gaussian losses. После этого добавлена возможность Stage-2-only запуска с существующим Stage-1 checkpoint; GitHub Actions run #75 для commit \`fca6c87d55684a226617b53c9903c3db34d0bed7\` был in progress при обновлении документации. Полноценное обучение на GPU и оценка реальных NCM checkpoints ещё не проводились. Успешный CPU smoke/CI не доказывает улучшение Gaussian geometry или downstream model quality.
 
 ### Этап 0 — измерить исходные распределения
 
@@ -3287,5 +3316,5 @@ Codebook utilization и perplexity — диагностические показ
 5. Достаточно ли moment matching или нужно полноценное distribution matching / отдельный Gaussianizing Adapter?
 6. Сохраняются ли межпозиционные и семантические зависимости, необходимые следующей модели, после Gaussian-регуляризации отдельных векторов?
 
-**Текущий статус:** уточнённая задача зафиксирована для последующего проектирования и согласования эксперимента. Основная Gaussian-цель — финальный кумулятивный выход \(Z_{12}\) после всех 12 уровней; Gaussian-подобность residual-векторов каждого уровня — дополнительная цель «по возможности». Код, конфигурации обучения и существующие checkpoints не изменялись; новые training runs не запускались.
+**Текущий статус:** первая реализация Gaussian moment regularization для Stage 2 размещена в ветке `dev/ncm-stage2-gaussian-output`. Основная Gaussian-цель — финальный кумулятивный выход \(Z_{12}\) после всех 12 уровней; Gaussian-подобность residual-векторов каждого уровня — дополнительная и отключённая по умолчанию цель. Код прошёл CPU smoke/CI для основной интеграции; отдельный CI run для последнего Stage-1 checkpoint reuse change и фактические GPU training/evaluation ожидают проверки. Архитектурная гипотеза не подтверждена эмпирически.
 
