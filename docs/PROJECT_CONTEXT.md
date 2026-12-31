@@ -2229,3 +2229,106 @@ GitHub Actions на текущем HEAD `5ee51f3b370f590c86295d49f564f3d5f972df7
 5. Для выбранных checkpoint выполнить full-split reconstruction metrics, CER/WER, qualitative reconstruction и анализ ошибок по частоте токенов/позициям. Не принимать модель по одной token accuracy. Для строгого benchmark позже создать отдельную dataset revision с article split до обучения BPE и BPE, обученным только на train documents; существующие data/checkpoints не перезаписывать.
 
 **Не запускать новые GPU runs, не заменять контрольные checkpoint и не менять текущий dataset автоматически.** Все перечисленные эксперименты требуют отдельных run directories и пользовательского запуска на GPU. Результаты записывать после получения фактических логов и full-validation JSON.
+
+
+## 13.19. Два scratch-пилота на 15k шагов: matched comparison (2026-12-31)
+
+Пользователь решил ограничить оба следующих training runs 15 000 optimizer steps из-за высокой стоимости полного обучения. Оба эксперимента запускаются **с нуля**, без resume, с одинаковыми batch/EMA/K-means/optimizer/data/scheduler settings.
+
+### Историческая anchor-точка
+
+Предыдущий Learned-L1 run runs/ncm-russian-tokenizer-learned-l1-batch16-100k/ содержит quick-validation event на global step 15 043:
+- validation subset: 512 sequences / 108 967 valid tokens;
+- L12 CE = 0.093263;
+- L12 token accuracy = 97.9865%;
+- L12 exact sequence accuracy = 5.8594%;
+- mean prefix CE = 3.724171.
+
+Это quick validation, не полный validation split. Протокол будущих запусков использует --eval-batches 32 и physical batch 16, то есть те же первые 512 validation sequences. Таким образом ранние точки будут сопоставимы; full validation для новых 15k checkpoints дополнительно запускается отдельно. Из старого run известен logged metric на step 15 043, но нет подтверждённого сохранённого checkpoint ровно на step 15 000.
+
+### Общие условия A и B
+
+- Fresh initialization, без --resume.
+- Physical batch 16, gradient accumulation 2 (nominal effective batch 32).
+- global_step=15 000; epochs=10 даёт запас планируемых шагов.
+- LR = 3e-4; AdamW beta1=0.9, beta2=0.999; weight decay 0.01.
+- Warmup 1 000; minimum LR 3e-5; cosine scheduler horizon **100 000 steps**.
+- EMA decay 0.9801.
+- 12 levels: 1,16,32,48,64,80,104,128,152,184,216,256.
+- Codebook 4096 на каждом уровне.
+- K-means init: 512 training batches × 16 = 8192 calibration sequences, 10 iterations, max 8192 residual vectors per level.
+- Legacy nested dropout, fine-drop probability 0.5, minimum keep 1.
+- Seed 42, BF16, validation каждые 1000 steps по 32 batches, checkpoints каждые 1000.
+- Same data revision and tokenizer; new run directories, no overwrite of historical artifacts.
+
+Train split содержит 68 767 chunks. При batch16 и drop-last DataLoader содержит 4 297 microbatches; при accumulation2 получается около 2 149 optimizer steps/epoch. epochs=10 даёт примерно 21 490 planned steps, а run cap останавливает обучение на 15 000.
+
+**Почему scheduler horizon отделён от run cap:** предыдущий Learned-L1 training был запланирован на 100k steps. Если короткий run автоматически менял бы cosine horizon на 15k, LR на step15k уже упал бы к floor, и сравнение с исторической точкой было бы некорректным. В экспериментальной ветке добавлен --schedule-steps 100000, чтобы остановить обучение на 15k, но сохранить тот же 100k LR curve. Старое поведение не меняется, если параметр оставить равным 0.
+
+### Experiment A — control без Learned L1
+
+- Learned L1 sampling: disabled.
+- Learned L1 cascade: disabled.
+- --final-prefix-ce-weight 0.
+
+Run directory: runs/ncm-russian-tokenizer-no-learned-l1-batch16-15k/.
+
+~~~bash
+python scripts/train_ncm_tokenizer.py \
+  --run-dir runs/ncm-russian-tokenizer-no-learned-l1-batch16-15k \
+  --device auto --amp bf16 \
+  --batch-size 16 --grad-accum-steps 2 \
+  --epochs 10 --max-steps 15000 --schedule-steps 100000 \
+  --learning-rate 3e-4 --weight-decay 0.01 \
+  --adam-beta1 0.9 --adam-beta2 0.999 \
+  --warmup-steps 1000 --min-learning-rate 3e-5 \
+  --ema-decay 0.9801 --codebook-size 4096 \
+  --kmeans-init-batches 512 --kmeans-iters 10 --kmeans-max-vectors 8192 \
+  --prefix-sampling-strategy legacy_nested_dropout \
+  --fine-drop-prob 0.5 --fine-drop-min-keep 1 \
+  --eval-steps 1000 --save-steps 1000 --eval-batches 32 \
+  --seed 42 --final-prefix-ce-weight 0
+~~~
+
+### Experiment B — Learned L1 + auxiliary final-prefix CE
+
+- Learned L1 sampling: enabled.
+- Learned L1 cascade: enabled, base4.
+- --final-prefix-ce-weight 1.
+- QK-Norm remains disabled; embed_dim256 / 8 heads / decoder1 are held constant.
+
+Run directory: runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-15k/.
+
+~~~bash
+python scripts/train_ncm_tokenizer.py \
+  --run-dir runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-15k \
+  --device auto --amp bf16 \
+  --batch-size 16 --grad-accum-steps 2 \
+  --epochs 10 --max-steps 15000 --schedule-steps 100000 \
+  --learning-rate 3e-4 --weight-decay 0.01 \
+  --adam-beta1 0.9 --adam-beta2 0.999 \
+  --warmup-steps 1000 --min-learning-rate 3e-5 \
+  --ema-decay 0.9801 --codebook-size 4096 \
+  --learned-l1-sampling --learned-l1-cascade --learned-l1-cascade-base 4 \
+  --kmeans-init-batches 512 --kmeans-iters 10 --kmeans-max-vectors 8192 \
+  --prefix-sampling-strategy legacy_nested_dropout \
+  --fine-drop-prob 0.5 --fine-drop-min-keep 1 \
+  --eval-steps 1000 --save-steps 1000 --eval-batches 32 \
+  --seed 42 --final-prefix-ce-weight 1
+~~~
+
+B выполняет дополнительный decoder forward для microbatches с неполным prefix, поэтому может работать медленнее A. Дополнительный loss отключён на microbatch, где уже выбран полный L12, чтобы не считать его дважды.
+
+### Как интерпретировать сравнение
+
+Два запуска не являются единственным сравнением A против B, потому что B меняет сразу Learned L1 и auxiliary CE. Для разделения факторов использовать три пары:
+
+1. **A vs historical Learned-L1/no-aux anchor на step 15 043** — оценка эффекта удаления Learned L1 при сохранении batch16, EMA, k-means, scheduler horizon и остальных параметров. Из-за различия в 43 optimizer steps разница мала, но явно указать её.
+2. **B vs historical Learned-L1/no-aux anchor на step 15 043** — оценка эффекта добавления auxiliary L12 CE=1 при сохранении Learned L1 и остального recipe.
+3. **A vs B** — практическое сравнение двух предлагаемых конфигураций; само по себе не изолирует один механизм.
+
+Primary early comparison: L12 CE, L12 token accuracy, exact sequence accuracy и mean prefix CE на одинаковой validation subset 512 sequences / 108 967 tokens, в первую очередь на step15k. Также сохранять validation points 1k–15k для кривой обучения. Не выбирать результат по одной точке: проверить стабильность последних 3–5 validation events.
+
+После завершения каждого run выполнить full validation для checkpoints/latest.pt на всех 3 654 sequences / 802 310 valid tokens, используя scripts/evaluate_ncm_reconstruction.py, batch size16, --max-batches 0. Отдельно можно оценить best.pt, но для сравнения ровно step15k использовать latest.pt, поскольку он сохраняет состояние на global step15 000. Сопоставление с исторической anchor-точкой на step15 043 остаётся quick-subset comparison: исторический full validation checkpoint на этом шаге не зафиксирован.
+
+После экспериментов обновить этот раздел фактическими результатами, run metadata, examples_seen, valid_tokens_seen, per-level metrics и full-validation JSON. Никаких GPU запусков от имени ассистента не заявлять; выполнять команды на локальной CUDA машине пользователя. Не перезаписывать исходный Learned-L1 run и его checkpoints.
