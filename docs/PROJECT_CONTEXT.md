@@ -2758,3 +2758,152 @@ D имеет ниже CE на уровнях L2–L9; B — на L1 и L10–L12
 - `best.pt` оставить для сравнения/инференса; не перезаписывать существующие артефакты.
 - Результат full validation 52k — 99.2603% L12 token accuracy и 24.4663% exact-sequence accuracy на 3654 sequences / 802310 tokens. Цель 99.9% не достигнута.
 - GPU обучение и evaluation выполнял пользователь. Ассистент анализировал предоставленные логи и результаты; локальные checkpoint-файлы ассистентом не открывались и не запускались.
+
+
+
+## 13.25. NCM-128: context-128 tokenizer experiment and B/15k baseline (2026-12-31)
+
+Пользователь решил перейти от экспериментов с context 256 к отдельной конфигурации context 128 по оригинальной 12-уровневой иерархии TinyStories NCM. **Сравнение проводить с experiment B на global step 15,000**, а не с более поздним продолжением B до step 52,000.
+
+### Baseline: Experiment B at 15k
+
+Источник: раздел 13.20, run `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-15k/`, checkpoint `checkpoints/latest.pt`.
+
+Full validation, CUDA/BF16, 3,654 sequences, 802,310 valid tokens:
+
+| Метрика | B / step 15k |
+|---|---:|
+| L12 CE ↓ | **0.07191500** |
+| L12 token accuracy ↑ | **98.4295%** |
+| L12 exact-sequence accuracy | 8.8396% (323 / 3654) |
+| Mean prefix CE ↓ | 3.79767414 |
+| Training examples seen | 479,904 |
+| Training valid tokens seen | **105,648,245** |
+| Codebook size | 4096 на каждом из 12 уровней |
+| L1 codebook entries used / perplexity | 780 / 292.38 |
+| L12 codebook entries used / perplexity | 4078 / 1242.06 |
+
+B recipe: vocab 16,000; physical batch 16; gradient accumulation 2 (nominal effective batch 32); seed 42; BF16; AdamW betas 0.9/0.999; LR 3e-4; weight decay 0.01; warmup 1,000; cosine schedule horizon 100,000; minimum LR 3e-5; EMA decay 0.9801; K-means initialization 512 batches × 16 = 8192 calibration sequences; legacy nested dropout with fine-drop 0.5/min keep 1; Learned L1 sampling and cascade base 4; auxiliary final-prefix CE weight 1.0; QK-Norm OFF; embed 256; 8 heads; encoder layers 0; decoder layers 1; dropout 0.1.
+
+### NCM-128 hierarchy and model configuration
+
+Выбранное расписание позиций:
+
+`(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)`
+
+Суммарно 641 code position на chunk, против 1281 при context 256. L1 остаётся одним глобальным кодом независимо от длины контекста.
+
+Для первого NCM-128 run перенести B architecture/recipe без одновременной смены размерности, числа heads, decoder depth или normalization:
+- context length 128; BPE vocabulary 16,000, тот же исходный `tokenizer.json`;
+- embed_dim 256; 8 heads; encoder layers 0; decoder layers 1; QK-Norm OFF; dropout 0.1;
+- 12 codebooks по 4096; EMA 0.9801; epsilon 1e-5; commitment 0.25; residual Phi ratio 0.5;
+- Learned L1 sampling ON; Learned L1 Cascade ON, base 4;
+- legacy nested dropout; fine-drop 0.5/min keep 1; auxiliary final-prefix CE weight 1.0;
+- K-means++ initialization; остальные B optimizer/data settings без изменений.
+
+Это контролируемый перенос лучшего русского recipe, а не утверждение, что эти параметры доказанно оптимальны для context 128. Оригинальный TinyStories VQ-VAE действительно использует context 128 и указанную иерархию; официальные reference параметры при этом отличаются (384d, 6 heads, dropout 0.3, QK-Norm ON, EMA decay 0.95), поэтому их не смешивать с первым matched experiment.
+
+### Matched token-exposure protocol
+
+B/15k обработал 105,648,245 валидных training tokens. При том же physical batch 16 и context 128 в одном optimizer step будет обрабатываться примерно вдвое меньше токенов. Поэтому для сопоставимого exposure планируется:
+
+- run stop: `--max-steps 30000`;
+- scheduler horizon: `--schedule-steps 200000`;
+- warmup: 2000 steps;
+- сохранить physical batch 16 / accumulation 2, LR 3e-4 и floor 3e-5;
+- после run обязательно сверить фактический `valid_tokens_seen` с baseline 105.65M; 30k — предварительная оценка по отношению context lengths, а не гарантия точного совпадения.
+
+Относительная точка cosine schedule совпадает: B/15k при warmup 1k/horizon 100k соответствует NCM-128/30k при warmup 2k/horizon 200k.
+
+### Code implementation
+
+Кодовая ветка: `dev/ncm-tokenizer-128`, base `dev/ncm-reconstruction-99-9-study` (base SHA `b75d893deb50693ee2f96f9d5de827618f2237ce`), текущий записанный HEAD на момент добавления раздела: `c3f2c7bda5ff95927d044ed0def5bb22e587311c`.
+
+Открыт PR #5: https://github.com/Teru3301/Diffusion-LM/pull/5
+
+Реализовано:
+1. `NCMTokenizerConfig` выводит default level schedule из context length. Для 128 получается оригинальная TinyStories ladder; для 256 сохраняется прежнее расписание, включая L1=1.
+2. `train_ncm_tokenizer.py` при отсутствии явного `--levels` использует контекстно-зависимое расписание. Значение по умолчанию context остаётся 256 для обратной совместимости; NCM-128 run должен явно передать `--context-length 128`.
+3. `prepare_ncm_data.py` получил `--tokenizer-path` и `--tokenizer-metadata`. При reuse он не обучает новый BPE, загружает и копирует исходный tokenizer, проверяет dataset revision, vocabulary, source split/language, validation ratio, shuffle seed/buffer, article limit и special-token IDs. Новый output dir не должен перезаписывать исходные данные.
+4. Добавлен `scripts/evaluate_ncm_articles.py`: evaluator повторно проходит тот же детерминированный article stream и article-level split, а каждую статью режет по context конкретного checkpoint. Это даёт сопоставимые full-article CER/WER и exact-article accuracy для B/15k и NCM-128, даже когда количество и длина chunks различаются. Evaluator проверяет checkpoint/data provenance.
+
+### Commands for the user-local run
+
+Подготовка контекста 128 с повторным использованием BPE из исходного контекста 256:
+
+```bash
+source .venv/bin/activate
+python scripts/prepare_ncm_data.py \
+  --output-dir data/ncm-wikipedia-ru-128 \
+  --tokenizer-path data/ncm-wikipedia-ru/tokenizer.json \
+  --tokenizer-metadata data/ncm-wikipedia-ru/metadata.json \
+  --max-articles 20000 \
+  --vocab-size 16000 \
+  --sequence-length 128 \
+  --validation-percent 5 \
+  --revision 90f4255398cf28a623e5843079bd99bce484e8ba \
+  --shuffle-seed 42 \
+  --shuffle-buffer-size 10000
+```
+
+Обучение NCM-128, recipe B и token-matched бюджет:
+
+```bash
+source .venv/bin/activate
+python scripts/train_ncm_tokenizer.py \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --run-dir runs/ncm-russian-tokenizer-128-learned-l1-prefixce1-batch16-30k \
+  --device auto --amp bf16 \
+  --batch-size 16 --grad-accum-steps 2 \
+  --epochs 10 --max-steps 30000 --schedule-steps 200000 \
+  --learning-rate 3e-4 --weight-decay 0.01 \
+  --adam-beta1 0.9 --adam-beta2 0.999 \
+  --warmup-steps 2000 --min-learning-rate 3e-5 \
+  --ema-decay 0.9801 --codebook-size 4096 \
+  --kmeans-init-batches 512 --kmeans-iters 10 --kmeans-max-vectors 8192 \
+  --learned-l1-sampling --learned-l1-cascade --learned-l1-cascade-base 4 \
+  --prefix-sampling-strategy legacy_nested_dropout \
+  --fine-drop-prob 0.5 --fine-drop-min-keep 1 \
+  --eval-steps 1000 --save-steps 1000 --eval-batches 32 \
+  --seed 42 --final-prefix-ce-weight 1.0
+```
+
+Full chunk-level reconstruction metrics:
+
+```bash
+source .venv/bin/activate
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-128-learned-l1-prefixce1-batch16-30k/checkpoints/latest.pt \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --split validation --batch-size 16 --max-batches 0 \
+  --device auto --amp bf16 \
+  --output runs/ncm-russian-tokenizer-128-learned-l1-prefixce1-batch16-30k/full-validation.json
+```
+
+Article-level comparison: run evaluator for both B/15k and NCM-128 against the *same* `data/ncm-wikipedia-ru-128` metadata/tokenizer. The evaluator uses each checkpoint's own context length and verifies its stored data metadata.
+
+```bash
+source .venv/bin/activate
+python scripts/evaluate_ncm_articles.py \
+  --checkpoint runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-15k/checkpoints/latest.pt \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --split validation --levels 8,11,12 --batch-size 16 \
+  --device auto --amp bf16 \
+  --output runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-15k/article-validation.json
+
+python scripts/evaluate_ncm_articles.py \
+  --checkpoint runs/ncm-russian-tokenizer-128-learned-l1-prefixce1-batch16-30k/checkpoints/latest.pt \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --split validation --levels 8,11,12 --batch-size 16 \
+  --device auto --amp bf16 \
+  --output runs/ncm-russian-tokenizer-128-learned-l1-prefixce1-batch16-30k/article-validation.json
+```
+
+**Comparison cautions:** full-split token CE/accuracy use the same underlying source articles and BPE token IDs, so they remain primary chunk-level metrics. Chunk exact-sequence accuracy is not directly comparable because each sequence represents a different amount of text at context 128. Article-level CER/WER and exact-article accuracy are the primary context-agnostic comparison. Keep the historical B checkpoints/results unchanged.
+
+### Validation and status
+
+GitHub Actions run 53013233453 for HEAD `c3f2c7bda5ff95927d044ed0def5bb22e587311c` completed successfully: compileall passed and pytest **68 passed**. Earlier failed runs were from intermediate commits before the L1 schedule and provenance-test fixes; they are superseded by this successful HEAD run.
+
+GPU training and local checkpoint evaluation have **not** been run by the assistant. The next step is for the user to prepare the new data directory, run the NCM-128 training locally, and provide `metrics.jsonl`, full-validation JSON and article-level comparison JSON for analysis.
+
