@@ -14,7 +14,8 @@ def default_levels(context_length: int) -> tuple[int, ...]:
     if context_length < 2:
         raise ValueError("context_length must be at least 2")
     reference = (1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)
-    scaled = [max(1, round(value * context_length / 128)) for value in reference]
+    # The coarsest level is one global code at every context length.
+    scaled = [1, *[round(value * context_length / 128) for value in reference[1:]]]
     levels: list[int] = []
     for value in scaled:
         value = min(value, context_length)
