@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from argparse import Namespace
 from pathlib import Path
 
@@ -229,6 +230,11 @@ def test_quantizer_exposes_final_and_residual_straight_through_paths() -> None:
     assert torch.isfinite(encoder_gradient).all()
     assert encoder_gradient.abs().sum() > 0
 
+    residual_transform_gradient = model.quantizer.quant_resi[0].conv.weight.grad
+    assert residual_transform_gradient is not None
+    assert torch.isfinite(residual_transform_gradient).all()
+    assert residual_transform_gradient.abs().sum() > 0
+
 
 def test_two_stage_trainers_smoke_on_cpu(tmp_path: Path) -> None:
     torch.manual_seed(7)
@@ -340,7 +346,6 @@ def test_two_stage_trainers_smoke_on_cpu(tmp_path: Path) -> None:
     training_record = (tmp_path / "run" / "stage2" / "metrics.jsonl").read_text(
         encoding="utf-8"
     ).splitlines()[0]
-    import json
     training_metrics = json.loads(training_record)
     assert training_metrics["train_gaussian_final_loss"] >= 0.0
     assert training_metrics["train_gaussian_residual_loss"] >= 0.0
