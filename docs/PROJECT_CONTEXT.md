@@ -2544,3 +2544,72 @@ C против B (выключение auxiliary CE при сохранённо�
 
 До выбора окончательного recipe желательно повторить C/B с другим seed или сравнить auxiliary weights (например, 0.5 и 1.0) на matched runs. Не менять существующие checkpoint/run directories; новые эксперименты запускать в новых каталогах. Не заявлять, что GPU training/evaluation выполнялись ассистентом.
 
+## 13.22. B continued training to 30k: full validation (2026-12-31)
+
+Пользователь продолжил обучение run B (Learned L1 sampling + cascade base4 + `final_prefix_ce_weight=1`) из checkpoint `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-15k/checkpoints/latest.pt` до global_step=30 000, сохранив continuation в отдельном каталоге `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-30k/`. Затем пользователь запустил full reconstruction evaluation на CUDA / BF16. GPU training и evaluation выполнялись пользователем, не ассистентом.
+
+### Training continuation
+
+- Resume checkpoint: B `latest.pt` at global_step=15 000.
+- Final global_step: 30 000 (добавлено ещё 15 000 optimizer steps).
+- Final run directory: `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-30k/`.
+- Architecture/config unchanged: vocab 16000, context256, embed256, 8 heads, encoder0, decoder1, QK-Norm off, 12 levels, codebooks4096, EMA .9801, Learned L1 + cascade base4, fine-drop .5/min keep1.
+- Auxiliary final L12 CE weight = 1.0; AdamW betas .9/.999; physical batch16, accumulation2 (effective32); seed42; legacy nested dropout.
+- Scheduler horizon remained 100 000 steps. At step30k LR = 0.00024675730776358497.
+- Training journal `metrics(4).jsonl`: 600 train records and 23 validation/final-validation records. At step30k: `examples_seen=959792`, `valid_tokens_seen=211292517`.
+- At initial B step15k: `examples_seen=479904`, `valid_tokens_seen=105648245`; continuation approximately doubled training exposure, with matching effective recipe.
+- Resume restores model, optimizer and scheduler state. The training script does not save/restore RNG states, so random sampling and shuffled batch sequence are not bitwise-continuous with an uninterrupted 30k run. The checkpoint's weights/optimizer/scheduler did continue.
+- The 30k run's quick validation log (512 sequences / 108 967 valid tokens) at step30k: L12 CE=0.03053205, token accuracy=99.2319%, exact sequence accuracy=24.21875%, mean prefix CE=3.529059. This is a quick subset; primary result below is full split.
+
+### Full validation at step30k
+
+Checkpoint: `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-30k/checkpoints/latest.pt`.
+
+- Split: validation.
+- 229 batches, 3 654 sequences, 802 310 valid tokens.
+- Device CUDA, BF16.
+- L12 CE = 0.0372570512.
+- L12 token accuracy = 0.990908751 (99.0908751%).
+- L12 exact sequence accuracy = 0.211548987 (21.1548987%; 773 / 3654 sequences).
+- Mean prefix CE = 3.597710970.
+
+### Matched full-validation comparison: B step15k vs B step30k
+
+| Metric | B at 15k | B at 30k | Change |
+|---|---:|---:|---:|
+| L12 CE ↓ | 0.07191500 | **0.03725705** | −48.19% |
+| L12 token accuracy ↑ | 98.4295% | **99.0909%** | +0.6613 p.p. |
+| L12 exact sequence accuracy ↑ | 8.8396% | **21.1549%** | 2.393× |
+| Exact reconstructed sequences | 323 / 3654 | **773 / 3654** | +450 |
+| Mean prefix CE ↓ | 3.79767414 | **3.59771097** | −5.27% |
+| Incorrect L12 tokens (derived from accuracy × 802310) | 12 600 | **7 294** | −42.11% |
+
+The error counts are derived from the reported full-split token accuracies and total valid-token count; they are integer-consistent with the reported rounded accuracies.
+
+### Per-level CE at 15k and 30k
+
+| Level | B 15k CE ↓ | B 30k CE ↓ |
+|---:|---:|---:|
+| L1 | 7.94677 | 7.97067 |
+| L2 | 7.24878 | 7.11933 |
+| L3 | 6.64697 | 6.46283 |
+| L4 | 5.82071 | 5.56985 |
+| L5 | 4.81365 | 4.55346 |
+| L6 | 3.94281 | 3.63924 |
+| L7 | 3.14797 | 2.85905 |
+| L8 | 2.28789 | 1.93875 |
+| L9 | 1.68143 | 1.40485 |
+| L10 | 1.17630 | 0.96704 |
+| L11 | 0.78689 | 0.65019 |
+| L12 | 0.07191 | **0.03726** |
+
+CE improved from L2 through L12; L1 CE is essentially flat/slightly worse (7.94677 → 7.97067). Mean prefix CE nevertheless improved by 5.27%, so this continuation did not exhibit the earlier overall prefix-quality trade-off.
+
+### What the result says about the 99.9% target
+
+At 30k full validation the target gap is 0.8091 percentage points. The current error rate is about 0.9091%, while a 99.9% target permits 0.1%; reaching it requires reducing the remaining errors by approximately 89.0% (about 9.1× fewer errors than at 30k). The substantial continued improvement makes further training worthwhile, but this trajectory does not justify promising 99.9%. Generalization and the long-tail residual errors must be measured.
+
+Recommended next checkpoint: continue the same B recipe from 30k to 45k or 50k, preserve the original 100k LR schedule, evaluate full validation, and inspect token-level residual error slices before changing architecture or auxiliary-loss weight. Keep each continuation in a new run directory and do not overwrite the 15k/30k artifacts.
+
+**Status:** B reached 30k; full validation confirms 99.0909% L12 token accuracy and 21.1549% exact-sequence accuracy. The 99.9% goal remains unachieved.
+
