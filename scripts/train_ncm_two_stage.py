@@ -503,6 +503,12 @@ def train_stage1(
                 **metrics,
             }
             write_jsonl(metrics_path, record)
+            print(
+                f"[stage 1/2] validation step {step}/{args.stage1_steps} "
+                f"val_ce={metrics['val_ce']:.5f} "
+                f"token_acc={metrics['val_token_accuracy']:.2%} "
+                f"sequence_acc={metrics['val_sequence_accuracy']:.2%}"
+            )
             if metrics["val_ce"] < best_validation_ce:
                 best_validation_ce = metrics["val_ce"]
                 save_stage1_checkpoint(
@@ -660,6 +666,10 @@ def train_stage2(
                 amp_enabled,
                 max_batches=args.eval_batches,
             )
+            metrics["val_mean_prefix_token_accuracy"] = sum(
+                metrics[f"level_{index}_token_accuracy"]
+                for index in range(1, model.config.num_levels + 1)
+            ) / model.config.num_levels
             write_jsonl(
                 metrics_path,
                 {
@@ -668,6 +678,15 @@ def train_stage2(
                     "global_step": step,
                     **metrics,
                 },
+            )
+            print(
+                f"[stage 2/2] validation step {step}/{args.stage2_steps} "
+                f"final_ce={metrics['val_final_ce']:.5f} "
+                f"final_token_acc={metrics['val_final_token_accuracy']:.2%} "
+                f"mean_prefix_token_acc="
+                f"{metrics['val_mean_prefix_token_accuracy']:.2%} "
+                f"final_sequence_acc="
+                f"{metrics['val_final_sequence_accuracy']:.2%}"
             )
             validation_ce = metrics["val_final_ce"]
             if validation_ce < best_validation_ce:
@@ -847,7 +866,9 @@ def main(argv: list[str] | None = None) -> int:
     print(
         "Two-stage training complete. "
         f"Best Stage-2 val_final_ce={best_metrics['val_final_ce']:.6f}; "
-        f"token_accuracy={best_metrics['val_final_token_accuracy']:.4%}."
+        f"final_token_accuracy={best_metrics['val_final_token_accuracy']:.4%}; "
+        f"mean_prefix_token_accuracy="
+        f"{best_metrics['val_mean_prefix_token_accuracy']:.4%}."
     )
     return 0
 
