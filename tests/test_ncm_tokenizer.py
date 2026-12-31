@@ -679,3 +679,57 @@ def test_train_cli_exposes_adam_betas_and_final_prefix_loss(monkeypatch) -> None
     assert args.adam_beta1 == pytest.approx(0.9)
     assert args.adam_beta2 == pytest.approx(0.95)
     assert args.final_prefix_ce_weight == pytest.approx(1.0)
+
+
+def test_qk_norm_decoder_attention_is_finite_and_trainable() -> None:
+    config = tiny_config(use_qk_norm=True)
+    model = NCMTokenizer(config).train()
+    ids = torch.tensor(
+        [[2, 3, 4, 5, 6, 7, 8, 9], [4, 5, 6, 7, 8, 9, 0, 0]],
+        dtype=torch.long,
+    )
+    mask = ids.ne(config.pad_token_id)
+
+    output = model(ids, mask, selected_levels=config.num_levels)
+    loss = F.cross_entropy(
+        output.logits.float().reshape(-1, config.vocab_size),
+        ids.reshape(-1),
+        ignore_index=config.pad_token_id,
+    ) + output.commitment_loss
+    loss.backward()
+
+    attention = model.decoder.blocks[0].attention
+    assert torch.isfinite(output.logits).all()
+    assert attention.query_norm.weight.grad is not None
+    assert attention.key_norm.weight.grad is not None
+    assert attention.qkv_projection.weight.grad is not None
+    assert torch.isfinite(attention.query_norm.weight.grad).all()
+    assert torch.isfinite(attention.key_norm.weight.grad).all()
+
+
+def test_qk_norm_handles_all_padding_rows() -> None:
+    model = NCMTokenizer(tiny_config(use_qk_norm=True)).eval()
+    ids = torch.zeros((1, 8), dtype=torch.long)
+    with torch.inference_mode():
+        output = model(ids)
+    assert torch.isfinite(output.logits).all()
+
+
+def test_old_config_defaults_to_legacy_attention() -> None:
+    values = tiny_config().to_dict()
+    values.pop("use_qk_norm")
+    restored = NCMTokenizerConfig.from_dict(values)
+    assert restored.use_qk_norm is False
+
+
+def test_train_cli_exposes_qk_norm(monkeypatch) -> None:
+    import sys
+
+    from scripts.train_ncm_tokenizer import make_config, parse_args
+
+    monkeypatch.setattr(
+        sys, "argv", ["train_ncm_tokenizer.py", "--use-qk-norm"]
+    )
+    args = parse_args()
+    config = make_config(args, vocab_size=97, pad_id=0)
+    assert config.use_qk_norm is True
