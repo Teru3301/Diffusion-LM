@@ -11,6 +11,7 @@ on:
       - dev/ncm-tokenizer-128
       - dev/ncm-d384-two-stage-training
       - dev/ncm-stage2-gaussian-output
+      - dev/ncm-stage1-gaussian-ablation
   pull_request:
     branches:
       - dev/ncm-russian-tokenizer
@@ -22,6 +23,7 @@ on:
       - dev/ncm-tokenizer-128
       - dev/ncm-d384-two-stage-training
       - dev/ncm-stage2-gaussian-output
+      - dev/ncm-stage1-gaussian-ablation
 
 jobs:
   cpu-tests:
