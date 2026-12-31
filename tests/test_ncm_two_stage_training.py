@@ -127,11 +127,11 @@ def test_d384_defaults_retain_the_ncm128_experiment_shape() -> None:
     assert args.gaussian_residual_weight == 0.0
     assert args.gaussian_ramp_steps == 2_000
     assert args.stage1_checkpoint is None
-    assert args.stage1_gaussian_mean_weight == 0.0
-    assert args.stage1_gaussian_variance_weight == 0.0
-    assert args.stage1_gaussian_correlation_weight == 0.0
-    assert args.stage1_gaussian_ramp_steps == 2_000
+    assert not args.stage1_only
     assert not args.stage1_gaussian_diagnostics
+
+    stage1_only = parse_args(["--stage1-only"])
+    assert stage1_only.stage1_only
 
     reused = parse_args(["--stage1-checkpoint", "runs/existing/stage1/checkpoints/best.pt"])
     assert str(reused.stage1_checkpoint) == (
