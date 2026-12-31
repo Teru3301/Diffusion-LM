@@ -2335,3 +2335,112 @@ Primary early comparison: L12 CE, L12 token accuracy, exact sequence accuracy и
 
 
 **Implementation/CI state for the 15k pilots (2026-12-31):** PR #4 is open, mergeable, and based on `dev/ncm-learned-l1-sampling`; current head is `b75d893deb50693ee2f96f9d5de827618f2237ce`. The independent scheduler horizon implementation (`--schedule-steps`) is present. GitHub Actions push run 52966798872 and PR run 52966801762 both completed successfully; compileall and pytest steps passed. The two GPU runs have not been started by the assistant.
+
+## 13.20. A/B scratch runs at 15k: full validation results (2026-12-31)
+
+Оба scratch-запуска A и B завершены на global_step=15 000. Пользователь запустил полную reconstruction evaluation локально на CUDA с BF16. Приведённые ниже результаты получены с пользовательской машины; ассистент не запускал обучение или evaluation на GPU.
+
+### Run metadata и matched conditions
+
+| Параметр | A: no Learned L1 | B: Learned L1 + aux CE |
+|---|---:|---:|
+| Run directory | `runs/ncm-russian-tokenizer-no-learned-l1-batch16-15k/` | `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-15k/` |
+| Global step | 15 000 | 15 000 |
+| Physical batch / grad accumulation | 16 / 2 | 16 / 2 |
+| Nominal effective batch | 32 | 32 |
+| `examples_seen` | 479 904 | 479 904 |
+| `valid_tokens_seen` | 105 650 802 | 105 648 245 |
+| LR на step 15k | 2.8689508e-4 | 2.8689508e-4 |
+| EMA decay | 0.9801 | 0.9801 |
+| Codebook size на каждом уровне | 4096 | 4096 |
+| AdamW betas | 0.9 / 0.999 | 0.9 / 0.999 |
+| Seed | 42 | 42 |
+| Prefix policy | legacy_nested_dropout | legacy_nested_dropout |
+| Learned L1 sampling | false | true |
+| Learned L1 cascade (base 4) | false | true |
+| `final_prefix_ce_weight` | 0 | 1 |
+
+Остальные параметры конфигурации совпадают: vocab 16 000, context 256, embed 256, 8 heads, encoder layers 0, decoder layers 1, QK-Norm off, dropout 0.1, уровни 1/16/32/48/64/80/104/128/152/184/216/256, commitment cost 0.25, EMA epsilon 1e-5, restart threshold 0, quant residual ratio 0.5, pre-quant GroupNorm 8, fine-drop probability 0.5 и minimum keep 1. Scheduler horizon для обоих запусков — 100 000 steps, run cap — 15 000.
+
+Число обработанных примеров совпадает. Разница в valid_tokens_seen — 2 557 токенов, около 0.0024%, то есть training exposure практически одинаков.
+
+### Full validation — основные метрики
+
+Оба checkpoint оценены на одном полном split: 229 batches, 3 654 sequences, 802 310 valid tokens.
+
+| Метрика | A | B | Лучше |
+|---|---:|---:|---|
+| L12 CE ↓ | 0.12358168 | **0.07191500** | B |
+| L12 token accuracy ↑ | 97.4982% | **98.4295%** | B |
+| L12 exact sequence accuracy ↑ | 4.5430% | **8.8396%** | B |
+| Mean prefix CE ↓ | **3.65705780** | 3.79767414 | A |
+
+B относительно A:
+- L12 CE ниже на 41.81%.
+- L12 token accuracy выше на 0.9313 процентного пункта.
+- L12 exact sequence accuracy выше на 4.2967 п.п.; точная реконструкция 323 / 3 654 sequence у B против 166 / 3 654 у A (1.946×).
+- Mean prefix CE выше на 3.85% — компромисс в пользу финального уровня.
+
+### Метрики по уровням
+
+CE и token accuracy на каждом уровне по результатам полного validation:
+
+| Level | A CE ↓ | B CE ↓ | A token acc ↑ | B token acc ↑ |
+|---:|---:|---:|---:|---:|
+| L1 | 7.56636 | 7.94677 | 4.9030% | 4.3008% |
+| L2 | 7.10729 | 7.24878 | 8.1311% | 7.5976% |
+| L3 | 6.49669 | 6.64697 | 13.1894% | 13.0946% |
+| L4 | 5.68818 | 5.82071 | 18.3275% | 18.7142% |
+| L5 | 4.65890 | 4.81365 | 25.1904% | 25.8479% |
+| L6 | 3.73941 | 3.94281 | 30.1291% | 30.9360% |
+| L7 | 2.96752 | 3.14797 | 38.2625% | 38.7047% |
+| L8 | 2.13794 | 2.28789 | 54.5096% | 53.7366% |
+| L9 | 1.56750 | 1.68143 | 62.4503% | 61.6122% |
+| L10 | 1.08981 | 1.17630 | 71.7371% | 70.4385% |
+| L11 | 0.74150 | 0.78689 | 79.7358% | 78.7567% |
+| L12 | 0.12358 | **0.07191** | 97.4982% | **98.4295%** |
+
+Наблюдение: B имеет более высокий CE на каждом из L1–L11, хотя token accuracy у B выше на L4–L7. Значимое общее ухудшение качества промежуточных префиксов также отражено в mean prefix CE. Поэтому результат формулировать как улучшение финальной L12-реконструкции с компромиссом по промежуточным префиксам, а не как безусловное улучшение всех уровней.
+
+### Codebook diagnostics
+
+| Метрика | A | B |
+|---|---:|---:|
+| L1 codebook entries used | 299 / 4096 | 780 / 4096 |
+| L1 perplexity | 63.45 | 292.38 |
+| L12 entries used | 4064 / 4096 | 4078 / 4096 |
+| L12 utilization | 99.22% | 99.56% |
+| L12 perplexity | 1195.16 | 1242.06 |
+
+B использует больше элементов L1 codebook; на L12 оба варианта используют почти всю ёмкость. Это диагностическое наблюдение, не доказательство причинности.
+
+### Matched quick validation и историческая anchor-точка
+
+Для сопоставимости с прежними логами сохранены quick-validation результаты на тех же первых 512 sequences / 108 967 valid tokens:
+
+| Run / anchor | Step | L12 CE ↓ | L12 token acc ↑ | Exact sequence acc ↑ | Mean prefix CE ↓ |
+|---|---:|---:|---:|---:|---:|
+| A | 15 000 | 0.11373754 | 97.6608% | 5.4688% | 3.576469 |
+| B | 15 000 | **0.06352721** | **98.5876%** | **8.9844%** | 3.722118 |
+| Historical Learned-L1, no aux CE | 15 043 | 0.093263 | 97.9865% | 5.8594% | 3.724171 |
+
+На одинаковом quick subset B превосходит historical Learned-L1/no-aux anchor по L12 CE на 31.9%, token accuracy на 0.601 п.п. и exact sequence accuracy на 3.125 п.п. Историческая точка — validation log, а не подтверждённый checkpoint на step 15 043; historical full-split evaluation для этого шага отсутствует. Не сравнивать quick-subset и full-split абсолютные значения между собой.
+
+### Интерпретация и следующий matched ablation
+
+A vs B одновременно меняет два фактора: Learned L1 sampling/cascade и auxiliary final-L12 CE. Поэтому эта пара сама по себе не изолирует причинный вклад каждого фактора.
+
+Следующий запуск **C** должен сохранить recipe B, но выключить только auxiliary loss:
+- `--learned-l1-sampling` включён;
+- `--learned-l1-cascade` включён, base 4;
+- `--final-prefix-ce-weight 0`;
+- свежая инициализация, без resume, отдельный run directory;
+- те же seed 42, batch 16 / accumulation 2, EMA 0.9801, K-means init, legacy nested dropout, LR 3e-4, warmup 1k, cosine horizon 100k, stop step 15k.
+
+План интерпретации:
+1. **C vs B** изолирует наличие auxiliary CE в recipe с Learned L1 (при одинаковых остальных заданных настройках).
+2. **C vs A** оценивает добавление Learned L1 sampling/cascade без auxiliary CE.
+3. Оценивать и quick validation, и полный validation; отдельно сохранять L12 quality и mean prefix CE. Для вывода о статистической устойчивости одного seed недостаточно; при небольших различиях повторить с другим seed.
+
+**Статус:** A и B завершены; full validation по 3 654 sequences выполнен пользователем. Следующий запланированный run — C. Не заявлять, что GPU training/evaluation выполнялись ассистентом.
+
