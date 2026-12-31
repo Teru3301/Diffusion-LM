@@ -80,7 +80,7 @@ class RMSNorm(nn.Module):
             values.square().mean(dim=-1, keepdim=True) + self.epsilon
         )
         normalized = values * inverse_rms
-        return normalized.to(original_dtype) * self.weight
+        return normalized.to(original_dtype) * self.weight.to(original_dtype)
 
 
 class QKNormSelfAttention(nn.Module):
