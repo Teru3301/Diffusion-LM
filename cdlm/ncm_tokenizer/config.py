@@ -41,6 +41,7 @@ class NCMTokenizerConfig:
     n_heads: int = 8
     encoder_layers: int = 0
     decoder_layers: int = 1
+    use_qk_norm: bool = False
     mlp_ratio: float = 4.0
     dropout: float = 0.1
     codebook_sizes: tuple[int, ...] = (4096,) * 12

@@ -7,12 +7,15 @@ on:
       - dev/ncm-tokenizer-eval-hardening
       - dev/ncm-codebook-capacity-4096
       - dev/ncm-learned-l1-sampling
+      - dev/ncm-reconstruction-99-9-study
   pull_request:
     branches:
       - dev/ncm-russian-tokenizer
       - dev/ncm-tokenizer-eval-hardening
       - dev/ncm-codebook-capacity-4096
       - dev/ncm-residual-diagnostics
+      - dev/ncm-learned-l1-sampling
+      - dev/ncm-reconstruction-99-9-study
 
 jobs:
   cpu-tests:

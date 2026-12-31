@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import Tensor, nn
+from torch.nn import functional as F
 
 from .config import NCMTokenizerConfig
 from .quantizer import MultiscaleResidualVectorQuantizer, ResidualQuantizerOutput
@@ -64,18 +65,97 @@ class Encoder(nn.Module):
         return x.masked_fill(padding_mask.unsqueeze(-1), 0.0)
 
 
+class RMSNorm(nn.Module):
+    """RMS normalization used on per-head query/key vectors."""
+
+    def __init__(self, dimension: int, epsilon: float = 1e-6) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(dimension))
+        self.epsilon = float(epsilon)
+
+    def forward(self, x: Tensor) -> Tensor:
+        original_dtype = x.dtype
+        values = x.float()
+        inverse_rms = torch.rsqrt(
+            values.square().mean(dim=-1, keepdim=True) + self.epsilon
+        )
+        normalized = values * inverse_rms
+        return normalized.to(original_dtype) * self.weight.to(original_dtype)
+
+
+class QKNormSelfAttention(nn.Module):
+    """Bidirectional self-attention with RMSNorm on query and key heads."""
+
+    def __init__(
+        self,
+        embed_dim: int,
+        num_heads: int,
+        dropout: float,
+    ) -> None:
+        super().__init__()
+        if embed_dim % num_heads:
+            raise ValueError("embed_dim must be divisible by num_heads")
+        self.embed_dim = int(embed_dim)
+        self.num_heads = int(num_heads)
+        self.head_dim = self.embed_dim // self.num_heads
+        self.qkv_projection = nn.Linear(self.embed_dim, 3 * self.embed_dim)
+        self.output_projection = nn.Linear(self.embed_dim, self.embed_dim)
+        self.query_norm = RMSNorm(self.head_dim)
+        self.key_norm = RMSNorm(self.head_dim)
+        self.attention_dropout = float(dropout)
+        self.residual_dropout = nn.Dropout(dropout)
+
+    def forward(self, x: Tensor, padding_mask: Tensor) -> Tensor:
+        batch, sequence_length, _ = x.shape
+        q, k, v = self.qkv_projection(x).chunk(3, dim=-1)
+
+        def split_heads(values: Tensor) -> Tensor:
+            return values.view(
+                batch, sequence_length, self.num_heads, self.head_dim
+            ).transpose(1, 2)
+
+        q = self.query_norm(split_heads(q))
+        k = self.key_norm(split_heads(k))
+        v = split_heads(v)
+
+        # SDPA uses True to mean that a key is allowed to participate.
+        # Unmask one key for all-padding rows to avoid undefined softmax output.
+        safe_padding_mask = padding_mask.to(dtype=torch.bool).clone()
+        if sequence_length:
+            safe_padding_mask[:, 0] &= ~safe_padding_mask.any(dim=1)
+        allowed_keys = ~safe_padding_mask[:, None, None, :]
+        attended = F.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            attn_mask=allowed_keys,
+            dropout_p=self.attention_dropout if self.training else 0.0,
+        )
+        attended = attended.transpose(1, 2).contiguous().view(
+            batch, sequence_length, self.embed_dim
+        )
+        return self.residual_dropout(self.output_projection(attended))
+
+
 class DecoderBlock(nn.Module):
     """Bidirectional Transformer block; text reconstruction is not autoregressive."""
 
     def __init__(self, config: NCMTokenizerConfig) -> None:
         super().__init__()
         self.norm_attention = nn.LayerNorm(config.embed_dim)
-        self.attention = nn.MultiheadAttention(
-            config.embed_dim,
-            config.n_heads,
-            dropout=config.dropout,
-            batch_first=True,
-        )
+        self.use_qk_norm = bool(config.use_qk_norm)
+        if self.use_qk_norm:
+            self.attention = QKNormSelfAttention(
+                config.embed_dim, config.n_heads, config.dropout
+            )
+        else:
+            # Keep the original module and state-dict keys for old checkpoints.
+            self.attention = nn.MultiheadAttention(
+                config.embed_dim,
+                config.n_heads,
+                dropout=config.dropout,
+                batch_first=True,
+            )
         self.norm_mlp = nn.LayerNorm(config.embed_dim)
         hidden = int(config.embed_dim * config.mlp_ratio)
         self.mlp = nn.Sequential(
@@ -88,13 +168,16 @@ class DecoderBlock(nn.Module):
 
     def forward(self, x: Tensor, padding_mask: Tensor) -> Tensor:
         h = self.norm_attention(x)
-        attended, _ = self.attention(
-            h,
-            h,
-            h,
-            key_padding_mask=padding_mask,
-            need_weights=False,
-        )
+        if self.use_qk_norm:
+            attended = self.attention(h, padding_mask)
+        else:
+            attended, _ = self.attention(
+                h,
+                h,
+                h,
+                key_padding_mask=padding_mask,
+                need_weights=False,
+            )
         x = x + attended
         x = x + self.mlp(self.norm_mlp(x))
         return x
