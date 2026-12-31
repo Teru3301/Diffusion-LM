@@ -25,7 +25,7 @@ from scripts.train_ncm_tokenizer import choose_device
 def normalize(text: str) -> str:
     """Apply the same whitespace and Unicode normalization to reference and hypothesis."""
     text = unicodedata.normalize("NFC", text)
-    return re.sub(r"\\s+", " ", text).strip()
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def levenshtein(a, b) -> int:
