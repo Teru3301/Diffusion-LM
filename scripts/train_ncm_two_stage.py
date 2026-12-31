@@ -84,6 +84,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Reuse an existing continuous Stage-1 checkpoint and run Stage 2 only.",
     )
     parser.add_argument(
+        "--stage1-only",
+        action="store_true",
+        help="Train/evaluate Stage 1, save its checkpoints, and exit before Stage 2.",
+    )
+    parser.add_argument(
         "--stage1-gaussian-mean-weight",
         type=float,
         default=0.0,
@@ -274,6 +279,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--gaussian-residual-weight must be finite and non-negative")
     if args.gaussian_ramp_steps < 0:
         parser.error("--gaussian-ramp-steps must be non-negative")
+    if args.stage1_only and args.stage1_checkpoint is not None:
+        parser.error("--stage1-only cannot be combined with --stage1-checkpoint")
     stage1_gaussian_weights = (
         args.stage1_gaussian_mean_weight,
         args.stage1_gaussian_variance_weight,
@@ -1222,6 +1229,9 @@ def main(argv: list[str] | None = None) -> int:
         del continuous_model
         if device.type == "cuda":
             torch.cuda.empty_cache()
+        if args.stage1_only:
+            print(f"Stage 1 complete; checkpoint saved at {stage1_checkpoint}")
+            return 0
     else:
         stage1_checkpoint = args.stage1_checkpoint.expanduser()
         if not stage1_checkpoint.is_file():
