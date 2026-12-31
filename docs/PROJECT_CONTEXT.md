@@ -3076,6 +3076,8 @@ input -> pretrained Encoder -> continuous features
 - После calibration совместно оптимизируются все обучаемые параметры Encoder, Decoder и quantizer (в том числе residual transforms / learned L1 sampler, если включены). EMA codebooks обновляются существующим механизмом quantizer.
 - Основной objective: reconstruction CE + существующий commitment / quantization loss; сохраняется prefix sampling, а дополнительная CE финального префикса включается параметром \`final_prefix_ce_weight\`.
 - Evaluation использует существующий многоуровневый evaluator, чтобы видеть качество каждого prefix, финальную CE/accuracy и codebook diagnostics.
+- Консоль во время Stage 1 печатает validation token accuracy и sequence accuracy. Во время Stage 2 печатаются token accuracy финального (полного) уровня, sequence accuracy финального уровня и `mean_prefix_token_accuracy`.
+- `val_final_token_accuracy` агрегируется по всем непаддинговым токенам финального уровня. `val_mean_prefix_token_accuracy` — невзвешенное арифметическое среднее token accuracy отдельных уровней иерархии (каждый уровень имеет одинаковый вес); метрика нужна для общей оценки качества префиксов, но не заменяет точность финального уровня.
 
 ### D384 initial configuration
 
