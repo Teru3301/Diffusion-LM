@@ -3152,3 +3152,104 @@ Open empirical questions:
 5. Does joint Stage-2 optimization preserve useful continuous latent structure, and which of \`best.pt\` / \`latest.pt\` is best on the full chunk-level and article-level validation streams?
 
 Until these evaluations are supplied, this two-stage method remains a documented and implemented experimental strategy, not an established improvement.
+
+
+## 13.28. Stage-1 latent geometry: distribution shaping for residual VQ (2027-01-01)
+
+### Статус и мотивация
+
+**Открытая исследовательская задача; архитектурное решение не принято, реализация не начиналась.**
+
+Проверить, можно ли обучать Stage-1 Encoder так, чтобы его непрерывные латенты были не только пригодны для реконструкции текста, но и лучше подходили для последующей многоуровневой residual vector quantization в Stage 2.
+
+Наблюдения, мотивирующие задачу:
+
+- В двухэтапном D384 run Stage 1 достиг почти идеальной реконструкции на использованной validation-подвыборке: на step 15 000 "val CE = 1.321e-6", token accuracy и exact-sequence accuracy — 100% (512 sequences / 60 154 непаддинговых токена). Это показывает способность непрерывного autoencoder восстанавливать эту подвыборку, но само по себе не доказывает обобщение или подходящую для VQ геометрию латентов.
+- Предварительное сравнение Stage 2 с one-stage D384 на той же подвыборке даёт смешанный результат: val_final_ce у two-stage ниже (0.065086 против 0.068751), но exact-sequence accuracy ниже (22.07% против 24.61%), а mean prefix CE выше (3.79129 против 3.75714). Следовательно, преимущество двухэтапного обучения по этим данным не является однозначным.
+- Текущий Encoder использует GroupNorm, но это не эквивалентно глобальному whitening: нормализация внутри групп и отдельных последовательностей не гарантирует нулевое среднее по всему набору данных, единичную дисперсию каждого канала или слабую межканальную корреляцию.
+- Stage 2 использует Euclidean nearest-neighbor quantization и последовательную residual-декомпозицию. Входом каждого следующего codebook является не просто исходный Z: это downsampled residual после вычитания вкладов предыдущих уровней и применения существующей логики quantizer. Поэтому распределение исходного Z не полностью описывает распределения, с которыми фактически работают все уровни.
+
+Смешанные результаты не доказывают, что причина именно в геометрии латентов. Это гипотеза для отдельной контролируемой проверки.
+
+### Цель и границы
+
+Цель — проверить, улучшает ли управляемая геометрия Stage-1 латентов обучение и использование residual codebooks и итоговую реконструкцию после Stage 2, не разрушая информацию, необходимую Decoder.
+
+Не считать целевым требованием ни полное совпадение латентов с Gaussian N(0,I), ни равномерное использование всех codebook entries. Gaussian не является uniform distribution; равномерность назначений кодов также не гарантирует лучшую реконструкцию. Оптимизировать следует измеримые свойства, полезные для текущего Euclidean residual quantizer.
+
+Задача относится к NCM-128-D384 two-stage tokenizer experiment path. Она не реализует и не утверждает архитектуру CDLM Diffusion Decoder, semantic merge или cyclic refinement. Изменения кода и training recipe выполняются только после отдельного согласования.
+
+### Этап 0 — измерить исходную геометрию
+
+До добавления регуляризации сохранить диагностический baseline для существующего Stage-1 checkpoint:
+
+1. Для валидных, непаддинговых позиций исходного непрерывного Z измерить среднее по каналам, дисперсии, нормы векторов и covariance/correlation matrix.
+2. Для каждого уровня quantizer измерить те же характеристики на фактическом входе этого residual-level: после downsampling и после вычитания вкладов уже обработанных уровней. Не заменять эту проверку статистикой только исходного Z.
+3. Зафиксировать начальную k-means distortion при существующей sequential calibration и связать её с последующими per-level codebook diagnostics.
+4. Проверить, какие свойства уже обеспечиваются GroupNorm в текущем Encoder, чтобы не добавлять регуляризатор, дублирующий существующую нормализацию.
+
+Диагностики должны быть рассчитаны на достаточно большой и одинаковой выборке; показатели codebook usage на 512 validation sequences нельзя трактовать как полную статистику назначений на training corpus.
+
+### Этап 1 — controlled ablation moment regularization
+
+Первая проверка — мягкая регуляризация первых двух моментов и межканальной корреляции при сохранении обычного continuous autoencoder objective.
+
+Для матрицы валидных латентов Z размера [N, D] определить среднее mu и covariance C. Кандидатные слагаемые:
+
+- L_mean = ||mu||² / D — центрирование;
+- L_var = mean_j(log(C[j,j] + eps)²) — приближение дисперсии каналов к единице;
+- L_corr = mean_{i != j}(R[i,j]²), где R — correlation matrix, полученная нормализацией C, — уменьшение линейной межканальной корреляции.
+
+Кандидатный objective:
+
+L = L_CE + lambda_mean * L_mean + lambda_var * L_var + lambda_corr * L_corr.
+
+Это ограничение первых/вторых моментов, а не доказательство или принудительное построение полного Gaussian distribution.
+
+Сопоставить варианты с неизменными данными и остальным recipe:
+
+1. Baseline: исходный Stage 1 без новых регуляризаторов.
+2. Centering + variance: L_mean + L_var.
+3. Decorrelation: L_corr.
+4. Combined: все три слагаемых.
+
+Сначала измерить масштабы loss и соответствующих gradient contributions. Коэффициенты lambda выбрать слабыми и вводить постепенно (ramp-up), а не назначать произвольно до измерений. Отдельно проверить, не ухудшается ли reconstruction CE из-за чрезмерного ограничения латентного пространства. Не предполагать, что один и тот же набор коэффициентов одинаково подходит исходному Z и всем residual levels.
+
+### Этап 2 — quantization-aware Stage 1 как отдельный следующий эксперимент
+
+Если moment regularization не даёт устойчивого улучшения либо статистики Z улучшаются, но residual quantization остаётся проблемой, отдельно рассмотреть quantization-aware продолжение Stage 1:
+
+- добавить временный differentiable/soft multiscale residual quantizer;
+- обучать реконструкцию через quantized representation, а не только через исходный непрерывный Z;
+- включить контролируемый commitment/quantization objective;
+- при необходимости постепенно переходить от soft assignments к hard nearest-neighbor assignments;
+- assignment-entropy regularization рассматривать только как отдельную слабую абляцию, а не как требование равномерно распределить коды.
+
+Этот вариант не объединять с первым тестом: он меняет training objective и должен иметь отдельный экспериментальный результат.
+
+### Протокол сравнения и метрики
+
+Для каждой выбранной Stage-1 инициализации использовать одинаковый Stage-2 training/evaluation protocol: dataset revision и split, tokenizer, hierarchy, codebook sizes, optimizer/schedule, calibration budget, prefix policy и общий бюджет обучения. Сравнение должно явно показывать token exposure и compute для обеих стадий. Начальный screening можно провести на seed 42; любые выводы об устойчивом улучшении подтвердить несколькими seeds.
+
+Обязательные группы метрик:
+
+- **Stage 1:** validation reconstruction CE, token accuracy, exact-sequence accuracy и диагностированные статистики Z.
+- **Перед/во время Stage 2:** per-level residual norms/statistics, initial k-means distortion, per-level assignments, used entries, perplexity и effective utilization.
+- **После Stage 2:** CE и token accuracy каждого prefix, final L12 CE/token accuracy/exact-sequence accuracy, mean prefix CE/token accuracy и codebook diagnostics.
+- **Итоговая реконструкция:** одинаковая full chunk-level validation и article-level evaluation для baseline и вариантов; quick validation subset использовать только для screening, не для окончательного вывода.
+
+Codebook utilization и perplexity — диагностические показатели, а не самостоятельная целевая функция. Более равномерные назначения не считать успехом, если ухудшается реконструкция.
+
+### Критерий результата и открытые вопросы
+
+Эксперимент считается полезным, если при сопоставимом token exposure/compute он даёт воспроизводимое улучшение quantized reconstruction на полном validation stream (финальная и/или промежуточные реконструкции) без неприемлемой потери Stage-1 reconstruction quality. Отдельно указывать trade-off между final L12 и prefix quality; не выбирать вариант по одной CE или одному codebook metric.
+
+Открытые вопросы:
+
+1. Насколько далеко исходные Stage-1 latents и per-level residual inputs находятся от центрированного, нормированного и слабо коррелированного состояния?
+2. Улучшает ли статистическая регуляризация k-means initialization и устойчивость/полезность residual codebooks?
+3. Какие уровни выигрывают или проигрывают от изменения геометрии residual distribution?
+4. Можно ли получить преимущество без ухудшения способности Stage-1 autoencoder сохранять токенную информацию?
+5. Даёт ли quantization-aware Stage-1 дополнительный выигрыш сверх простых moment/correlation penalties?
+
+**Текущий статус:** задача записана для последующего проектирования и согласования эксперимента. Код, конфигурации обучения и существующие checkpoints не изменялись; новые training runs не запускались.
