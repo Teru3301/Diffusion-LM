@@ -794,6 +794,13 @@ def main() -> int:
         saved_config = NCMTokenizerConfig.from_dict(checkpoint["config"])
         if saved_config != config:
             raise SystemExit("Checkpoint configuration differs from current arguments.")
+        saved_betas = checkpoint.get("adam_betas", [0.9, 0.999])
+        requested_betas = [args.adam_beta1, args.adam_beta2]
+        if [float(value) for value in saved_betas] != requested_betas:
+            raise SystemExit(
+                "Optimizer betas differ from the checkpoint. Resume with the "
+                "saved --adam-beta1/--adam-beta2 values or start a fresh run."
+            )
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
         scheduler.load_state_dict(checkpoint["scheduler"])
@@ -1060,8 +1067,8 @@ def main() -> int:
                     best_validation_loss=best_validation_loss,
                     args=args,
                     data_metadata=metadata,
-                        examples_seen=examples_seen,
-                        valid_tokens_seen=valid_tokens_seen,
+                    examples_seen=examples_seen,
+                    valid_tokens_seen=valid_tokens_seen,
                 )
 
             if global_step >= total_steps:
@@ -1093,8 +1100,8 @@ def main() -> int:
                     best_validation_loss=best_validation_loss,
                     args=args,
                     data_metadata=metadata,
-                        examples_seen=examples_seen,
-                        valid_tokens_seen=valid_tokens_seen,
+                    examples_seen=examples_seen,
+                    valid_tokens_seen=valid_tokens_seen,
                 )
             write_jsonl(
                 log_path,
@@ -1118,8 +1125,8 @@ def main() -> int:
                 best_validation_loss=best_validation_loss,
                 args=args,
                 data_metadata=metadata,
-                        examples_seen=examples_seen,
-                        valid_tokens_seen=valid_tokens_seen,
+                examples_seen=examples_seen,
+                valid_tokens_seen=valid_tokens_seen,
             )
 
     # Always validate and write a checkpoint for the exact final model state,
@@ -1147,8 +1154,8 @@ def main() -> int:
             best_validation_loss=best_validation_loss,
             args=args,
             data_metadata=metadata,
-                        examples_seen=examples_seen,
-                        valid_tokens_seen=valid_tokens_seen,
+            examples_seen=examples_seen,
+            valid_tokens_seen=valid_tokens_seen,
         )
     write_jsonl(
         log_path,
@@ -1171,8 +1178,8 @@ def main() -> int:
         best_validation_loss=best_validation_loss,
         args=args,
         data_metadata=metadata,
-                        examples_seen=examples_seen,
-                        valid_tokens_seen=valid_tokens_seen,
+        examples_seen=examples_seen,
+        valid_tokens_seen=valid_tokens_seen,
     )
 
     if not (checkpoint_dir / "latest.pt").is_file():
@@ -1188,8 +1195,8 @@ def main() -> int:
             best_validation_loss=best_validation_loss,
             args=args,
             data_metadata=metadata,
-                        examples_seen=examples_seen,
-                        valid_tokens_seen=valid_tokens_seen,
+            examples_seen=examples_seen,
+            valid_tokens_seen=valid_tokens_seen,
         )
     if not (checkpoint_dir / "best.pt").is_file():
         save_checkpoint(
@@ -1204,8 +1211,8 @@ def main() -> int:
             best_validation_loss=best_validation_loss,
             args=args,
             data_metadata=metadata,
-                        examples_seen=examples_seen,
-                        valid_tokens_seen=valid_tokens_seen,
+            examples_seen=examples_seen,
+            valid_tokens_seen=valid_tokens_seen,
         )
 
     print(f"Training finished at step {global_step}.")
