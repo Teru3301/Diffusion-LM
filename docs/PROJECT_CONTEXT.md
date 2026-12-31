@@ -2854,6 +2854,7 @@ python scripts/train_ncm_tokenizer.py \
   --data-dir data/ncm-wikipedia-ru-128 \
   --run-dir runs/ncm-russian-tokenizer-128-learned-l1-prefixce1-batch16-30k \
   --device auto --amp bf16 \
+  --context-length 128 \
   --batch-size 16 --grad-accum-steps 2 \
   --epochs 10 --max-steps 30000 --schedule-steps 200000 \
   --learning-rate 3e-4 --weight-decay 0.01 \
