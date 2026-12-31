@@ -1966,3 +1966,89 @@ Checkpoints, tokenizer/data artifacts и оба JSON остаются локал
 - Checkpoints, config, metrics и evaluation JSON остаются локальными; в Git фиксируется только этот текстовый промежуточный отчёт.
 
 Эти GPU training и validation результаты предоставлены пользователем. Ассистент не запускал обучение или evaluation на GPU пользователя и не утверждает, что полный validation уже выполнен.
+
+#### 13.17.5. Завершение learned L1 batch16 run: quick-validation итог (2026-12-31)
+
+Пользователь завершил scratch run `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/` на global step 100 000 и предоставил полный `metrics(2).jsonl`. JSONL содержит 1 147 валидных записей без ошибок парсинга: 1 000 train windows, 146 validation events и один final_validation. Последняя train запись: step 100 000, epoch 47, train loss 2.36291, LR 3e-5, commitment loss 1.04176. Последнее событие final_validation относится к step 100 000.
+
+**Критически важное ограничение:** все validation events в этом JSONL, включая final_validation, рассчитаны на 512 последовательностях и 108 967 valid tokens. Это quick validation, а не полный split 3 654 sequences / 802 310 tokens. Поэтому приведённые ниже результаты пока нельзя напрямую сравнивать с опубликованными ранее full-validation цифрами 4096 baseline.
+
+##### Лучший checkpoint и финальный checkpoint
+
+Лучший validation checkpoint по минимальному `val_final_ce` и максимальной token accuracy среди validation events — step 75 000. На step 100 000 поле `best_val_final_ce` по-прежнему равно 0.0389262, что подтверждает сохранение лучшего результата с step 75 000.
+
+| Метрика | Step 75 000 (best quick val) | Step 100 000 (final quick val) |
+|---|---:|---:|
+| L12 CE | **0.038926** | 0.045661 |
+| L12 token accuracy | **98.9612%** | 98.7813% |
+| Exact sequence accuracy | 17.7734% | 13.4766% |
+| Mean prefix CE | **3.387721** | 3.394904 |
+| Validation sequences | 512 | 512 |
+| Valid tokens | 108 967 | 108 967 |
+
+Step 75 215 имел максимальную exact sequence accuracy во всём логе — 17.9688% (при L12 CE 0.040809 и token accuracy 98.9208%). Следовательно, лучший checkpoint по CE/token accuracy и максимум exact-sequence accuracy приходятся на разные точки. Основным кандидатом по основному validation CE остаётся `checkpoints/best.pt` (ожидаемый global step 75 000); `latest.pt` соответствует step 100 000. Оба checkpoint следует сохранить и оценить отдельно.
+
+##### Динамика после промежуточного отчёта 15k
+
+Все точки ниже рассчитаны на той же quick-validation выборке из 512 sequences / 108 967 tokens:
+
+| Step | L12 CE | L12 token accuracy | Exact sequence accuracy | Mean prefix CE |
+|---:|---:|---:|---:|---:|
+| 15 043 | 0.093263 | 97.9865% | 5.8594% | 3.724171 |
+| 30 000 | 0.064808 | 98.3610% | 9.5703% | 3.541374 |
+| 50 000 | 0.046049 | 98.8373% | 14.4531% | 3.437867 |
+| 75 000 | **0.038926** | **98.9612%** | 17.7734% | **3.387721** |
+| 100 000 | 0.045661 | 98.7813% | 13.4766% | 3.394904 |
+
+Между step 15 043 и лучшей точкой step 75 000:
+- L12 CE снизился примерно на 58.3%;
+- L12 token accuracy выросла на 0.975 процентного пункта;
+- exact sequence accuracy выросла с 5.86% до 17.77%;
+- mean prefix CE снизился примерно на 9.0%.
+
+После step 75 000 устойчивого улучшения не наблюдается: final checkpoint step 100 000 уступает по CE, token accuracy, exact sequence accuracy и mean prefix CE. Это ограниченное свидетельство плато/небольшого отката на quick-validation subset, а не доказательство общей переобученности на полном split.
+
+##### Per-level результаты на лучшей quick-validation точке (step 75 000)
+
+| Level | CE | Token accuracy | Codebook used / 4096 | Perplexity |
+|---:|---:|---:|---:|---:|
+| L1 | 7.9122 | 4.226% | 191 | 95.01 |
+| L2 | 6.8623 | 7.559% | 455 | 156.24 |
+| L3 | 6.1589 | 12.942% | 842 | 372.10 |
+| L4 | 5.2371 | 18.715% | 1 427 | 782.88 |
+| L5 | 4.2296 | 26.455% | 2 432 | 1 307.7 |
+| L6 | 3.3610 | 32.333% | 2 633 | 1 079.6 |
+| L7 | 2.5743 | 40.893% | 2 806 | 980.7 |
+| L8 | 1.7036 | 58.567% | 3 053 | 1 068.0 |
+| L9 | 1.2162 | 67.419% | 2 423 | 623.3 |
+| L10 | 0.8142 | 76.541% | 2 522 | 669.0 |
+| L11 | 0.5444 | 83.805% | 2 456 | 765.9 |
+| L12 | 0.0389 | 98.961% | 3 398 | 1 125.1 |
+
+Относительно промежуточной точки step 15 043 на той же quick-validation выборке:
+- L8 token accuracy выросла с 54.48% до 58.57% (+4.08 п.п.);
+- L11 выросла с 79.54% до 83.81% (+4.26 п.п.);
+- L12 выросла с 97.99% до 98.96% (+0.97 п.п.).
+Разрыв L11→L12 сократился приблизительно с 18.44 п.п. до 15.16 п.п., но остаётся большим. Таким образом, промежуточные уровни продолжали улучшаться после 15k, хотя после примерно 50–75k их прирост замедлился.
+
+##### L1: итоговая интерпретация
+
+| Step | L1 used codes (из 512 assignments) | L1 perplexity | L1 token accuracy |
+|---:|---:|---:|---:|
+| 1 000 | 6 | 3.51 | 3.60% |
+| 15 043 | 282 | 197.25 | 4.24% |
+| 50 000 | 192 | 105.21 | 4.26% |
+| 75 000 | 191 | 95.01 | 4.23% |
+| 100 000 | 165 | 78.29 | 4.25% |
+
+Learned L1 дал заметный выход из начального состояния, в котором на validation использовалось лишь несколько кодов. При этом пик разнообразия на этой фиксированной подвыборке пришёлся примерно на 15k; далее distinct usage и perplexity снизились и стабилизировались на более низком уровне. На final step 100k L1 использовал 165 различных кодов из 512 возможных назначений, perplexity 78.29, тогда как L1 token accuracy осталась около 4.25%.
+
+Следовательно, корректный вывод: learned L1 предотвратил возврат к начальным 6 кодам и удержал более разнообразное распределение, но не обеспечил дальнейший монотонный рост L1 diversity или заметное улучшение прямой текстовой reconstruction accuracy. Нельзя называть проблему L1 полностью решённой. Числа L1 основаны только на 512 assignments и не являются полным codebook utilization на validation split.
+
+##### Конфигурация и решение по результату
+
+Run обучался с physical batch 16, grad accumulation 2 (effective batch 32), EMA decay 0.9801, k-means initialization из 512 batches / 8192 vectors на уровень, codebook 4096 на каждом из 12 уровней, `legacy_nested_dropout`, `learned_l1_sampling=true`, `learned_l1_cascade=true`, cascade base 4, seed 42, BF16/CUDA. Run directory: `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/`.
+
+Зафиксировать как завершённый эксперимент с сильными quick-validation показателями и лучшим quick checkpoint на step 75 000, но **не объявлять улучшение относительно предыдущего 4096 full-validation baseline доказанным**. Не сравнивать 98.96% на 512 примерах напрямую с 95.3048% на полном split. Следующий обязательный шаг — full validation на 3 654 sequences / 802 310 tokens отдельно для `best.pt` и `latest.pt`, затем контролируемое сопоставление обеих оценок с прежним 4096 baseline. Checkpoints, config, metrics и evaluation JSON остаются локальными; в Git фиксируется только текстовый отчёт.
+
+Все training и validation результаты этого раздела предоставлены пользователем; ассистент не запускал GPU training или evaluation на машине пользователя.
