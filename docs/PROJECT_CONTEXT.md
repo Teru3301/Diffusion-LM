@@ -2052,3 +2052,107 @@ Run обучался с physical batch 16, grad accumulation 2 (effective batch 
 Зафиксировать как завершённый эксперимент с сильными quick-validation показателями и лучшим quick checkpoint на step 75 000, но **не объявлять улучшение относительно предыдущего 4096 full-validation baseline доказанным**. Не сравнивать 98.96% на 512 примерах напрямую с 95.3048% на полном split. Следующий обязательный шаг — full validation на 3 654 sequences / 802 310 tokens отдельно для `best.pt` и `latest.pt`, затем контролируемое сопоставление обеих оценок с прежним 4096 baseline. Checkpoints, config, metrics и evaluation JSON остаются локальными; в Git фиксируется только текстовый отчёт.
 
 Все training и validation результаты этого раздела предоставлены пользователем; ассистент не запускал GPU training или evaluation на машине пользователя.
+
+#### 13.17.6. Полная validation learned L1 batch16: сравнение с 4096 baseline (2026-12-31)
+
+Пользователь выполнил полную evaluation обоих checkpoint завершённого run `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/` с помощью `scripts/evaluate_ncm_reconstruction.py`, `--max-batches 0`, CUDA/BF16, batch size 2. Обе оценки обработали все 1 827 batches, 3 654 validation sequences и 802 310 valid tokens. Таким образом, в отличие от раздела 13.17.5, следующие результаты являются full-split validation и сопоставимы с предыдущим 4096-codebook baseline на том же split.
+
+##### Основные результаты
+
+| Checkpoint | Global step | L12 CE | L12 token accuracy | Exact sequence accuracy | Exact sequences | Mean prefix CE |
+|---|---:|---:|---:|---:|---:|---:|
+| Learned L1 best | 75 000 | **0.042394** | **98.8868%** | **13.5742%** | **496/3 654** | **3.453654** |
+| Learned L1 latest | 100 000 | 0.045175 | 98.7866% | 11.5216% | 421/3 654 | 3.459217 |
+| Previous 4096 baseline best | 98 000 | 0.229907 | 95.3048% | 1.9978% | 73/3 654 | 4.107487 |
+
+Оба новых checkpoint заметно превосходят предыдущий 4096 baseline на полном split. Для learned L1 best относительно baseline:
+- L12 CE снизился на 0.187513, или примерно 81.56%;
+- L12 token accuracy выросла на 3.5820 процентного пункта;
+- exact sequence accuracy выросла на 11.5764 п.п., примерно в 6.79 раза (496 корректных sequences против 73);
+- mean prefix CE снизился на 0.653833.
+
+Latest step 100 000 также лучше baseline по всем четырём указанным метрикам, однако уступает best step 75 000: CE 0.045175 против 0.042394, token accuracy 98.7866% против 98.8868%, exact sequence accuracy 11.5216% против 13.5742%, mean prefix CE 3.459217 против 3.453654. Для основного reference использовать `checkpoints/best.pt` (global step 75 000); сохранить `latest.pt` как отдельную точку сравнения.
+
+##### Per-level comparison: previous 4096 best vs learned L1 best
+
+Оба набора ниже получены на одном полном validation split. Token accuracy:
+
+| Level | Previous 4096 baseline | Learned L1 best | Δ |
+|---:|---:|---:|---:|
+| L1 | 4.8423% | 3.9361% | −0.9062 п.п. |
+| L2 | 6.9062% | 7.0420% | +0.1358 п.п. |
+| L3 | 10.7520% | 12.2884% | +1.5364 п.п. |
+| L4 | 15.0929% | 18.2716% | +3.1787 п.п. |
+| L5 | 21.7000% | 25.9350% | +4.2350 п.п. |
+| L6 | 26.0707% | 31.8561% | +5.7854 п.п. |
+| L7 | 33.1573% | 40.3075% | +7.1502 п.п. |
+| L8 | 50.7694% | 58.2312% | +7.4613 п.п. |
+| L9 | 57.6478% | 67.1081% | +9.4603 п.п. |
+| L10 | 65.7850% | 76.1360% | +10.3510 п.п. |
+| L11 | 73.3546% | 83.3559% | +10.0013 п.п. |
+| L12 | 95.3048% | 98.8868% | +3.5820 п.п. |
+
+CE also improved on every level from L2 through L12, while L1 CE worsened:
+- L1: 7.643469 → 7.938101;
+- L2: 7.253331 → 7.002754;
+- L8: 2.789950 → 1.742876;
+- L11: 1.131772 → 0.563841;
+- L12: 0.229907 → 0.042394.
+
+The L11→L12 token-accuracy gap narrowed from approximately 21.95 p.p. in the previous baseline (95.3048% − 73.3546%) to 15.53 p.p. in learned L1 best (98.8868% − 83.3559%). It remains substantial, but the improvement is not restricted to the final level: all levels L2–L12 improved, with especially large gains across L7–L11. L1 itself did not improve in direct token reconstruction accuracy or CE.
+
+##### Full-split codebook diagnostics
+
+| Level | Previous used / 4096 | Learned L1 used / 4096 | Previous PPL | Learned L1 PPL |
+|---:|---:|---:|---:|---:|
+| L1 | 314 | 422 | 81.44 | 121.09 |
+| L2 | 1 301 | 1 168 | 77.72 | 164.38 |
+| L3 | 1 983 | 1 909 | 117.92 | 389.68 |
+| L4 | 2 565 | 2 592 | 189.05 | 831.52 |
+| L5 | 3 231 | 3 355 | 329.47 | 1 423.26 |
+| L6 | 3 332 | 3 570 | 299.26 | 1 192.78 |
+| L7 | 3 601 | 3 741 | 422.57 | 1 063.81 |
+| L8 | 3 950 | 3 907 | 657.15 | 1 132.32 |
+| L9 | 3 790 | 3 610 | 294.98 | 670.91 |
+| L10 | 3 778 | 3 641 | 250.29 | 702.05 |
+| L11 | 3 714 | 3 557 | 247.67 | 794.50 |
+| L12 | 4 027 | 4 034 | 533.18 | 1 153.83 |
+
+Для learned L1 best:
+- L1 assignments = 3 654, used codes = 422/4 096 (10.30%), perplexity = 121.09, effective utilization = 2.96%;
+- L12 assignments = 802 310, used codes = 4 034/4 096 (98.49%), perplexity = 1 153.83, effective utilization = 28.17%.
+
+Относительно прошлого baseline L1 стал использовать больше различных кодов (422 против 314), и L1 perplexity выросла с 81.44 до 121.09, но direct L1 token accuracy и CE ухудшились. На L12 distinct used count почти не изменился (4 034 против 4 027), однако perplexity более чем удвоилась (1 153.83 против 533.18), что указывает на менее концентрированное assignment distribution. На большинстве уровней PPL также существенно выше; unique used counts при этом не обязаны возрастать на каждом уровне. Не интерпретировать одну лишь perplexity как доказательство лучшего семантического представления.
+
+##### Причинная интерпретация и ограничения
+
+Полная validation подтверждает, что **новая тренировочная конфигурация как целое** существенно превосходит прежний 4096 baseline на том же split. Улучшение L2–L12, exact sequence accuracy и mean prefix CE — сильное свидетельство более эффективной многоуровневой реконструкции.
+
+При этом данный эксперимент не изолирует причинный вклад learned L1:
+- предыдущий 4096 baseline использовал physical batch 2 × grad accumulation 2 (effective batch 4) и EMA decay 0.99;
+- новый learned L1 run использовал physical batch 16 × grad accumulation 2 (effective batch 32) и EMA decay 0.9801;
+- новый run включил learned L1 sampling/cascade base 4;
+- оба использовали 4096 codebook на каждом из 12 уровней и data-dependent k-means initialization, но calibration batch count был скорректирован под physical batch (4096 × 2 для прежнего run против 512 × 16 для нового; по 8192 calibration sequences).
+
+Поэтому нельзя приписывать весь прирост одному learned L1 механизму. Изменились как минимум physical/effective batch и EMA update regime, а также включён learned L1. Для причинного разделения нужен отдельный matched ablation при сопоставимых batch/EMA settings (без learned L1 или с отключённым cascade), без смешения факторов.
+
+Другие ограничения:
+- full validation проверяет token reconstruction, но сама по себе не доказывает читаемость, семантическую сохранность или пригодность представления для будущего NCM Decoder → H → Diffusion Decoder;
+- L1 остаётся слабым по прямой текстовой reconstruction accuracy;
+- full-split aggregate evaluation не заменяет qualitative reconstruction и дополнительные текстовые CER/WER metrics.
+
+##### Зафиксированное решение
+
+1. Считать learned L1 batch16 run успешным full-validation результатом относительно предыдущего 4096 baseline.
+2. Использовать learned L1 `best.pt` step 75 000 как основной Stage 1 tokenizer checkpoint для следующих диагностик; `latest.pt` step 100 000 сохранить для анализа расхождения best/latest.
+3. Сохранить оговорку: доказано превосходство пакета настроек на полном split, но не изолированный причинный эффект learned L1.
+4. Следом провести qualitative reconstructions и text metrics на полном validation для best checkpoint; после этого отдельно спроектировать matched ablation, изменяющую только один фактор.
+5. Не изменять текущие checkpoints/config/data и не начинать новый training run без отдельного согласования.
+
+Пути локальных артефактов пользователя:
+- `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/checkpoints/best.pt`;
+- `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/checkpoints/latest.pt`;
+- `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/full-validation-best.json`;
+- `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/full-validation-latest.json`.
+
+GPU training и full validation были выполнены пользователем локально; ассистент анализирует предоставленные результаты и не заявляет о самостоятельном запуске GPU evaluation.
