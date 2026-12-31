@@ -733,3 +733,25 @@ def test_train_cli_exposes_qk_norm(monkeypatch) -> None:
     args = parse_args()
     config = make_config(args, vocab_size=97, pad_id=0)
     assert config.use_qk_norm is True
+
+
+def test_qk_norm_attention_preserves_bf16_dtype_under_autocast() -> None:
+    from cdlm.ncm_tokenizer.model import QKNormSelfAttention, RMSNorm
+
+    norm = RMSNorm(8)
+    bf16_values = torch.randn(2, 4, 8, dtype=torch.bfloat16)
+    assert norm(bf16_values).dtype == torch.bfloat16
+
+    attention = QKNormSelfAttention(
+        embed_dim=32, num_heads=4, dropout=0.0
+    ).eval()
+    values = torch.randn(2, 8, 32)
+    padding_mask = torch.tensor(
+        [[False, False, False, False, False, False, False, False],
+         [False, False, False, False, True, True, True, True]],
+        dtype=torch.bool,
+    )
+    with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+        result = attention(values, padding_mask)
+    assert result.dtype == torch.bfloat16
+    assert torch.isfinite(result).all()
