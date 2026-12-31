@@ -83,6 +83,35 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Reuse an existing continuous Stage-1 checkpoint and run Stage 2 only.",
     )
+    parser.add_argument(
+        "--stage1-gaussian-mean-weight",
+        type=float,
+        default=0.0,
+        help="Stage-1 zero-mean penalty on continuous encoder latents.",
+    )
+    parser.add_argument(
+        "--stage1-gaussian-variance-weight",
+        type=float,
+        default=0.0,
+        help="Stage-1 unit per-channel variance penalty on continuous encoder latents.",
+    )
+    parser.add_argument(
+        "--stage1-gaussian-correlation-weight",
+        type=float,
+        default=0.0,
+        help="Stage-1 off-diagonal channel-correlation penalty on continuous encoder latents.",
+    )
+    parser.add_argument(
+        "--stage1-gaussian-ramp-steps",
+        type=int,
+        default=2_000,
+        help="Linear Stage-1 Gaussian-loss warm-in; zero enables the configured weights immediately.",
+    )
+    parser.add_argument(
+        "--stage1-gaussian-diagnostics",
+        action="store_true",
+        help="Collect global latent moment diagnostics on Stage-1 validation, even when losses are disabled.",
+    )
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--amp", choices=("none", "bf16"), default="bf16")
     parser.add_argument("--batch-size", type=int, default=16)
@@ -245,6 +274,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--gaussian-residual-weight must be finite and non-negative")
     if args.gaussian_ramp_steps < 0:
         parser.error("--gaussian-ramp-steps must be non-negative")
+    stage1_gaussian_weights = (
+        args.stage1_gaussian_mean_weight,
+        args.stage1_gaussian_variance_weight,
+        args.stage1_gaussian_correlation_weight,
+    )
+    if any(
+        not math.isfinite(weight) or weight < 0
+        for weight in stage1_gaussian_weights
+    ):
+        parser.error("Stage-1 Gaussian weights must be finite and non-negative")
+    if args.stage1_gaussian_ramp_steps < 0:
+        parser.error("--stage1-gaussian-ramp-steps must be non-negative")
     if args.kmeans_init_batches <= 0 or args.kmeans_iters <= 0:
         parser.error("k-means batches and iterations must be positive")
     if args.kmeans_max_vectors < args.codebook_size:
@@ -332,8 +373,14 @@ def evaluate_continuous(
     pad_token_id: int,
     amp_enabled: bool,
     max_batches: int,
+    include_gaussian_stats: bool = False,
 ) -> dict[str, float]:
     model.eval()
+    gaussian_accumulator = (
+        GaussianMomentAccumulator(model.config.embed_dim)
+        if include_gaussian_stats
+        else None
+    )
     weighted_loss = 0.0
     correct_tokens = 0
     valid_tokens = 0
@@ -348,7 +395,9 @@ def evaluate_continuous(
         if count == 0:
             continue
         with autocast_context(device, amp_enabled):
-            logits, _ = model(input_ids, attention_mask)
+            logits, latents = model(input_ids, attention_mask)
+        if gaussian_accumulator is not None:
+            gaussian_accumulator.update(latents, attention_mask)
         loss = reconstruction_loss(logits, input_ids, pad_token_id)
         predictions = logits.argmax(dim=-1)
         correct_tokens += int((predictions.eq(input_ids) & attention_mask).sum().item())
@@ -360,13 +409,22 @@ def evaluate_continuous(
         valid_sequences += int(nonempty.sum().item())
     if valid_tokens == 0 or valid_sequences == 0:
         raise RuntimeError("Validation loader yielded no non-padding tokens")
-    return {
+    metrics = {
         "val_ce": weighted_loss / valid_tokens,
         "val_token_accuracy": correct_tokens / valid_tokens,
         "val_sequence_accuracy": exact_sequences / valid_sequences,
         "validation_tokens": float(valid_tokens),
         "evaluation_sequences": float(valid_sequences),
     }
+    if gaussian_accumulator is not None:
+        gaussian_stats = gaussian_accumulator.compute(preserve_scale=False)
+        metrics.update(
+            {
+                f"val_gaussian_latents_{name}": value
+                for name, value in gaussian_stats.items()
+            }
+        )
+    return metrics
 
 
 def save_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -388,6 +446,7 @@ def save_stage1_checkpoint(
     data_metadata: dict[str, Any],
     examples_seen: int,
     valid_tokens_seen: int,
+    args: argparse.Namespace,
 ) -> None:
     save_atomic(
         path,
@@ -403,6 +462,13 @@ def save_stage1_checkpoint(
             "examples_seen": int(examples_seen),
             "valid_tokens_seen": int(valid_tokens_seen),
             "data_metadata": data_metadata,
+            "gaussian_regularization": {
+                "mean_weight": getattr(args, "stage1_gaussian_mean_weight", 0.0),
+                "variance_weight": getattr(args, "stage1_gaussian_variance_weight", 0.0),
+                "correlation_weight": getattr(args, "stage1_gaussian_correlation_weight", 0.0),
+                "ramp_steps": getattr(args, "stage1_gaussian_ramp_steps", 2_000),
+                "target": "N(0, I) moment matching on continuous encoder latents",
+            },
         },
     )
 
@@ -554,10 +620,42 @@ def train_stage1(
     examples_seen = 0
     valid_tokens_seen = 0
     model.train()
+    stage1_mean_weight = float(
+        getattr(args, "stage1_gaussian_mean_weight", 0.0)
+    )
+    stage1_variance_weight = float(
+        getattr(args, "stage1_gaussian_variance_weight", 0.0)
+    )
+    stage1_correlation_weight = float(
+        getattr(args, "stage1_gaussian_correlation_weight", 0.0)
+    )
+    stage1_ramp_steps = int(getattr(args, "stage1_gaussian_ramp_steps", 2_000))
+    stage1_gaussian_enabled = any(
+        weight > 0.0
+        for weight in (
+            stage1_mean_weight,
+            stage1_variance_weight,
+            stage1_correlation_weight,
+        )
+    )
+    collect_stage1_diagnostics = (
+        stage1_gaussian_enabled
+        or bool(getattr(args, "stage1_gaussian_diagnostics", False))
+    )
 
     for step in range(1, args.stage1_steps + 1):
         optimizer.zero_grad(set_to_none=True)
         micro_losses: list[float] = []
+        reconstruction_losses: list[float] = []
+        gaussian_losses: list[float] = []
+        gaussian_mean_losses: list[float] = []
+        gaussian_variance_losses: list[float] = []
+        gaussian_correlation_losses: list[float] = []
+        gaussian_ramp = (
+            min(1.0, step / stage1_ramp_steps)
+            if stage1_ramp_steps > 0
+            else 1.0
+        )
         micro_tokens = 0
         micro_examples = 0
         for _ in range(args.grad_accum_steps):
@@ -565,10 +663,38 @@ def train_stage1(
             input_ids = input_ids.to(device, non_blocking=True)
             attention_mask = input_ids.ne(config.pad_token_id)
             with autocast_context(device, amp_enabled):
-                logits, _ = model(input_ids, attention_mask)
-                loss = reconstruction_loss(logits, input_ids, config.pad_token_id)
+                logits, latents = model(input_ids, attention_mask)
+                reconstruction_objective = reconstruction_loss(
+                    logits, input_ids, config.pad_token_id
+                )
+                gaussian_loss = reconstruction_objective.new_zeros(())
+                gaussian_stats: dict[str, Tensor] = {}
+                if stage1_gaussian_enabled:
+                    gaussian_loss, gaussian_stats = gaussian_moment_regularizer(
+                        latents,
+                        attention_mask,
+                        preserve_scale=False,
+                        mean_weight=stage1_mean_weight,
+                        variance_weight=stage1_variance_weight,
+                        correlation_weight=stage1_correlation_weight,
+                    )
+                loss = reconstruction_objective + gaussian_ramp * gaussian_loss
             (loss / args.grad_accum_steps).backward()
             micro_losses.append(float(loss.detach().item()))
+            reconstruction_losses.append(
+                float(reconstruction_objective.detach().item())
+            )
+            gaussian_losses.append(float(gaussian_loss.detach().item()))
+            if gaussian_stats:
+                gaussian_mean_losses.append(
+                    float(gaussian_stats["mean_loss"].detach().item())
+                )
+                gaussian_variance_losses.append(
+                    float(gaussian_stats["variance_loss"].detach().item())
+                )
+                gaussian_correlation_losses.append(
+                    float(gaussian_stats["correlation_loss"].detach().item())
+                )
             micro_examples += int(input_ids.shape[0])
             micro_tokens += int(attention_mask.sum().item())
 
@@ -587,6 +713,25 @@ def train_stage1(
                     "event": "train",
                     "global_step": step,
                     "train_loss": train_loss,
+                    "train_reconstruction_loss": (
+                        sum(reconstruction_losses) / len(reconstruction_losses)
+                    ),
+                    "train_gaussian_loss": (
+                        sum(gaussian_losses) / len(gaussian_losses)
+                    ),
+                    "train_gaussian_mean_loss": (
+                        sum(gaussian_mean_losses) / len(gaussian_mean_losses)
+                        if gaussian_mean_losses else 0.0
+                    ),
+                    "train_gaussian_variance_loss": (
+                        sum(gaussian_variance_losses) / len(gaussian_variance_losses)
+                        if gaussian_variance_losses else 0.0
+                    ),
+                    "train_gaussian_correlation_loss": (
+                        sum(gaussian_correlation_losses) / len(gaussian_correlation_losses)
+                        if gaussian_correlation_losses else 0.0
+                    ),
+                    "gaussian_ramp_factor": gaussian_ramp,
                     "learning_rate": optimizer.param_groups[0]["lr"],
                     "examples_seen": examples_seen,
                     "valid_tokens_seen": valid_tokens_seen,
@@ -602,6 +747,7 @@ def train_stage1(
                 config.pad_token_id,
                 amp_enabled,
                 args.eval_batches,
+                include_gaussian_stats=collect_stage1_diagnostics,
             )
             record = {
                 "phase": "continuous",
@@ -629,6 +775,7 @@ def train_stage1(
                     data_metadata=data_metadata,
                     examples_seen=examples_seen,
                     valid_tokens_seen=valid_tokens_seen,
+                    args=args,
                 )
             model.train()
 
@@ -644,11 +791,15 @@ def train_stage1(
                 data_metadata=data_metadata,
                 examples_seen=examples_seen,
                 valid_tokens_seen=valid_tokens_seen,
+                args=args,
             )
         if step % args.log_steps == 0 or step == 1 or step == args.stage1_steps:
             print(
                 f"[stage 1/2] step {step}/{args.stage1_steps} "
-                f"loss={train_loss:.5f} lr={optimizer.param_groups[0]['lr']:.3g}"
+                f"loss={train_loss:.5f} "
+                f"recon={sum(reconstruction_losses) / len(reconstruction_losses):.5f} "
+                f"gaussian={sum(gaussian_losses) / len(gaussian_losses):.5f} "
+                f"lr={optimizer.param_groups[0]['lr']:.3g}"
             )
 
     best_path = checkpoint_dir / "best.pt"
@@ -1008,7 +1159,17 @@ def main(argv: list[str] | None = None) -> int:
                 "model": config.to_dict(),
                 "training": vars(args),
                 "method": {
-                    "stage1": "continuous Encoder -> Decoder; reconstruction CE only",
+                    "stage1": (
+                        "continuous Encoder -> Decoder; reconstruction CE plus "
+                        "optional moment regularization on continuous encoder latents"
+                    ),
+                    "stage1_gaussian_regularization": {
+                        "mean_weight": args.stage1_gaussian_mean_weight,
+                        "variance_weight": args.stage1_gaussian_variance_weight,
+                        "correlation_weight": args.stage1_gaussian_correlation_weight,
+                        "ramp_steps": args.stage1_gaussian_ramp_steps,
+                        "target": "N(0, I) moment matching before quantization",
+                    },
                     "stage2": (
                         "initialize residual codebooks with sequential k-means from "
                         "Stage-1 encoder residuals; joint fine-tuning with "
