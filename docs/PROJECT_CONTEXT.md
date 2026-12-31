@@ -2156,3 +2156,76 @@ The L11→L12 token-accuracy gap narrowed from approximately 21.95 p.p. in the p
 - `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/full-validation-latest.json`.
 
 GPU training и full validation были выполнены пользователем локально; ассистент анализирует предоставленные результаты и не заявляет о самостоятельном запуске GPU evaluation.
+
+
+## 13.18. Ревизия причин прироста реконструкции и план экспериментов к 99.9% (2026-12-31)
+
+### Целевая метрика и исходная точка
+
+Цель исследования на этом этапе — **L12 token accuracy не ниже 99.9% на полном validation split** существующей revision `data/ncm-wikipedia-ru`. Exact-sequence accuracy, CER/WER и качество текста публикуются отдельно; их нельзя заменять одной token accuracy.
+
+Зафиксированный лучший checkpoint learned-L1 run:
+- run: `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/`;
+- checkpoint: `checkpoints/best.pt`, global step 75 000;
+- full validation: 3 654 sequences / 802 310 valid tokens;
+- L12 CE = 0.042394;
+- L12 token accuracy = 98.8868%;
+- exact sequence accuracy = 13.5742% (496/3 654);
+- mean prefix CE = 3.453654.
+
+При 802 310 валидных токенах 99.9% соответствует примерно 802 ошибкам; результат 98.8868% — примерно 8 931 ошибке. Для достижения цели требуется уменьшить число ошибок приблизительно на 91%. Это сложная цель, а не небольшая настройка LR.
+
+### Что уже подтверждено и что остаётся смешанным
+
+1. **Рост codebook 512 → 4096 дал измеримый, но ограниченный прирост.** На одинаковом полном validation split L12 accuracy выросла с 94.4986% до 95.3048% (+0.8062 п.п.), CE снизился с 0.246382 до 0.229907. Это подтверждает полезность большей ёмкости в данном режиме, но не объясняет дальнейший прирост до 98.8868%.
+
+2. **Learned L1 batch16 run значительно лучше предыдущего 4096 baseline, но его причинный эффект не изолирован.** L12 accuracy выросла с 95.3048% до 98.8868% (+3.5820 п.п.), а улучшение распространяется на уровни L2–L12. Однако одновременно изменились физический batch, EMA decay и Learned L1 sampling/cascade.
+
+3. **Количество примеров, обработанных до лучшего checkpoint, сильно различается.** Предыдущий baseline: physical batch 2 × grad accumulation 2, step 98 000 — приблизительно 392 000 sequence exposures. Learned-L1 run: physical batch 16 × grad accumulation 2, step 75 000 — приблизительно 2.4 млн sequence exposures, то есть примерно в 6.1 раза больше. Оценки приблизительные и предполагают полные microbatches; точное число следует брать из нового счётчика `examples_seen` на последующих запусках.
+
+4. **Изменился эффективный временной масштаб EMA.** Приближённый half-life EMA в количестве обработанных sequences на одну codebook update можно оценить как `physical_batch_size * ln(0.5) / ln(ema_decay)`. Для batch 2 / decay 0.99 это около 138 sequences; для batch 16 / decay 0.9801 — около 552. Следовательно, новый режим сглаживает codebook статистики примерно на вчетверо большем sample horizon. Это ещё один смешанный фактор, который не был отдельно проверен. Значение decay для сохранения прежнего sample horizon при batch16 было бы около `0.99 ** 8 = 0.922745`; это экспериментальный ориентир, а не утверждённая настройка.
+
+5. **Prefix sampling не дал улучшения конечного L12 результата.** На полном split uniform sampling и mixed legacy/uniform уступили legacy control по L12 accuracy. Для экспериментов, нацеленных на конечную L12 реконструкцию, оставить `legacy_nested_dropout`, если отдельный matched experiment не покажет обратное.
+
+6. **L1 остаётся слабым по прямой token reconstruction accuracy, но это не следует автоматически считать провалом coarse-level representation.** L1 — глобальный coarse уровень с одной code position на sequence; его прямую token accuracy нужно интерпретировать отдельно от роли в накопленном представлении.
+
+Итог: имеющиеся данные подтверждают успех **пакета настроек** learned-L1 batch16, но не позволяют утверждать, что основной причиной был сам Learned L1. Наиболее крупный выявленный конфаундер — примерно 6.1× больший объём training examples до лучшего checkpoint; второй — изменение EMA sample horizon примерно в 4 раза.
+
+### Архитектурный кандидат
+
+Текущий tokenizer использует embed_dim=256, 8 heads, 1 decoder block и обычный MultiheadAttention без QK-Norm. В официальной конфигурации NCM для LM1B используется tokenizer с embed_dim=384, 6 heads, 4 decoder blocks и QK-Norm; размер codebook там 8192. Это подходящий reference для отдельного архитектурного эксперимента, но не доказательство, что он автоматически даст такой же результат на русском Wikipedia.
+
+Официальные источники:
+- NCM repository: https://github.com/HazyResearch/ncm
+- LM1B tokenizer config: https://github.com/HazyResearch/ncm/blob/main/config/eval/lm1b-small.yaml
+- VQ-VAE implementation: https://github.com/HazyResearch/ncm/blob/main/models/vqvae.py
+
+Для первого архитектурного эксперимента проверить `embed_dim=384`, `n_heads=6`, `decoder_layers=4`, `use_qk_norm=true`, оставив `encoder_layers=0`, текущую 12-level hierarchy и codebook 4096. Начинать отдельный run с нуля: изменённая размерность и QK-Norm несовместимы с текущими checkpoint. Codebook 8192 проверять следующим отдельным фактором, а не менять одновременно с размерностью и глубиной.
+
+### Изменения кода в экспериментальной ветке
+
+Создана отдельная ветка `dev/ncm-reconstruction-99-9-study`, PR #4: https://github.com/Teru3301/Diffusion-LM/pull/4 (base: `dev/ncm-learned-l1-sampling`).
+
+В ней добавлены:
+- CLI `--adam-beta1`, `--adam-beta2`; defaults сохраняют прежние PyTorch betas;
+- необязательный `--final-prefix-ce-weight` (default 0): дополнительный текстовый CE для полного L12 prefix на microbatches, где legacy policy выбрал укороченный prefix; full-prefix batch не учитывается повторно;
+- counters `examples_seen` и `valid_tokens_seen`, physical/effective batch и optimizer betas в training logs/checkpoints;
+- проверка несовпадения Adam betas при resume;
+- необязательный `--use-qk-norm` для decoder attention. По умолчанию выключен; прежний MultiheadAttention и legacy state-dict keys сохраняются;
+- unit tests для дополнительного L12 CE, QK-Norm gradients, all-padding rows, BF16 autocast и совместимости старых config defaults.
+
+GitHub Actions на текущем HEAD `5ee51f3b370f590c86295d49f564f3d5f972df78` прошёл: compileall и pytest успешны (push run 52964279242; PR run 52964282925). GPU training и checkpoint evaluation в этой среде не запускались. PR открыт и не смержен; существующие checkpoint/data не изменялись.
+
+### Следующий экспериментальный порядок
+
+1. **Matched Learned-L1 ablation.** Запустить fresh control без `--learned-l1-sampling` и `--learned-l1-cascade`, но с теми же physical batch 16, grad accumulation 2, EMA 0.9801, codebook 4096, K-means calibration 512 batches × 16 = 8192 sequences, seed 42 и budget 75 000 optimizer steps. Сравнить full validation с существующим Learned-L1 best step 75 000. Это наиболее прямой тест вклада Learned L1 при сопоставимом количестве обработанных примеров.
+
+2. **L12 auxiliary CE ablation.** От одного и того же learned-L1 `best.pt` step 75 000 выполнить два resume run до общего global step 100 000: `--final-prefix-ce-weight 0` и `--final-prefix-ce-weight 1` (при необходимости отдельный weight 2). Сохранить одинаковые batch, EMA, Adam betas, legacy prefix sampling, seed, LR schedule и validation protocol. Первое сравнение должно менять только auxiliary CE weight. Сравнивать по `valid_tokens_seen` и полному validation, а не только по optimizer steps.
+
+3. **EMA ablation.** Если matched L1 control подтвердит вклад Learned L1, отдельно сравнить при batch16 EMA 0.9801 против примерно 0.922745, сохранив остальные настройки и число обработанных примеров. Так будет проверен вклад отличающегося EMA sample horizon.
+
+4. **Architecture ablation.** Отдельный scratch run с 384d / 6 heads / 4 decoder blocks / QK-Norm; сначала codebook 4096 и фиксированный остальной recipe. Если physical batch приходится снизить с 16 до 8, использовать grad accumulation 4 для effective batch 32 и EMA decay около 0.99 как sample-horizon match к batch16 / 0.9801. K-means calibration — 1024 batches × 8 = 8192 sequences. Числа являются стартовыми параметрами ablation, а не принятыми константами.
+
+5. Для выбранных checkpoint выполнить full-split reconstruction metrics, CER/WER, qualitative reconstruction и анализ ошибок по частоте токенов/позициям. Не принимать модель по одной token accuracy. Для строгого benchmark позже создать отдельную dataset revision с article split до обучения BPE и BPE, обученным только на train documents; существующие data/checkpoints не перезаписывать.
+
+**Не запускать новые GPU runs, не заменять контрольные checkpoint и не менять текущий dataset автоматически.** Все перечисленные эксперименты требуют отдельных run directories и пользовательского запуска на GPU. Результаты записывать после получения фактических логов и full-validation JSON.
