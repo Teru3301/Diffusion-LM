@@ -67,6 +67,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--grad-accum-steps", type=int, default=4)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--max-steps", type=int, default=2_000, help="0 means no step cap")
+    parser.add_argument(
+        "--schedule-steps",
+        type=int,
+        default=0,
+        help=(
+            "LR scheduler horizon independent of the run stop step; 0 uses "
+            "the resolved training-step budget. Set this above --max-steps "
+            "to preserve a longer-run LR schedule for a short pilot."
+        ),
+    )
     parser.add_argument("--learning-rate", type=float, default=3e-4)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--adam-beta1", type=float, default=0.9)
@@ -178,12 +188,13 @@ def parse_args() -> argparse.Namespace:
             parser.error(f"--{name} must be positive")
     if (
         args.max_steps < 0
+        or args.schedule_steps < 0
         or args.num_workers < 0
         or args.kmeans_init_batches < 0
         or args.eval_batches < 0
     ):
         parser.error(
-            "--max-steps, --num-workers, --kmeans-init-batches, and --eval-batches "
+            "--max-steps, --schedule-steps, --num-workers, --kmeans-init-batches, and --eval-batches "
             "must be non-negative"
         )
     if args.kmeans_iters <= 0 or args.kmeans_max_vectors <= 0:
@@ -589,6 +600,23 @@ def initialize_codebooks_from_data(
     model.train()
 
 
+def resolve_step_budgets(
+    planned_steps: int,
+    max_steps: int,
+    schedule_steps: int,
+) -> tuple[int, int]:
+    """Resolve the actual run stop step and the independent LR schedule horizon."""
+    if planned_steps <= 0 or max_steps < 0 or schedule_steps < 0:
+        raise ValueError("planned_steps must be positive and step limits non-negative")
+    training_steps = min(planned_steps, max_steps) if max_steps else planned_steps
+    lr_schedule_steps = schedule_steps or training_steps
+    if lr_schedule_steps < training_steps:
+        raise ValueError(
+            "schedule_steps must be zero or at least the resolved training-step budget"
+        )
+    return training_steps, lr_schedule_steps
+
+
 def build_learning_rate_scale(
     learning_rate: float,
     min_learning_rate: float,
@@ -685,6 +713,7 @@ def save_checkpoint(
             "kmeans" if args.kmeans_init_batches > 0 else "random"
         ),
         "kmeans_init_batches": args.kmeans_init_batches,
+        "scheduler_total_steps": int(args.schedule_steps),
         "final_prefix_ce_weight": args.final_prefix_ce_weight,
         "adam_betas": [args.adam_beta1, args.adam_beta2],
         "physical_batch_size": args.batch_size,
@@ -764,23 +793,29 @@ def main() -> int:
     )
     steps_per_epoch = math.ceil(len(train_loader) / args.grad_accum_steps)
     planned_steps = steps_per_epoch * args.epochs
-    total_steps = min(planned_steps, args.max_steps) if args.max_steps else planned_steps
-    if total_steps <= 0:
+    try:
+        training_steps, scheduler_total_steps = resolve_step_budgets(
+            planned_steps, args.max_steps, args.schedule_steps
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if training_steps <= 0:
         raise SystemExit("No optimizer steps are planned.")
 
     warmup_steps = (
         args.warmup_steps
         if args.warmup_steps is not None
-        else int(total_steps * args.warmup_ratio)
+        else int(scheduler_total_steps * args.warmup_ratio)
     )
-    if warmup_steps >= total_steps:
+    if warmup_steps >= scheduler_total_steps:
         raise SystemExit(
-            f"warmup_steps={warmup_steps} must be below total_steps={total_steps}"
+            "warmup_steps must be below scheduler_total_steps="
+            f"{scheduler_total_steps}"
         )
     learning_rate_scale = build_learning_rate_scale(
         learning_rate=args.learning_rate,
         min_learning_rate=args.min_learning_rate,
-        total_steps=total_steps,
+        total_steps=scheduler_total_steps,
         warmup_steps=warmup_steps,
     )
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, learning_rate_scale)
@@ -833,7 +868,7 @@ def main() -> int:
                 "Changing prefix sampling strategy from "
                 f"{saved_prefix_strategy!r} to {args.prefix_sampling_strategy!r}."
             )
-        if global_step < total_steps:
+        if global_step < training_steps:
             restore_scheduler_lr_for_step(optimizer, scheduler, global_step)
         print(
             f"Resumed {args.resume} at optimizer step {global_step}; "
@@ -865,7 +900,9 @@ def main() -> int:
     )
     print(
         f"effective batch: {args.batch_size * args.grad_accum_steps}; "
-        f"planned optimizer steps: {total_steps:,}"
+        f"planned optimizer steps: {planned_steps:,}; "
+        f"run stop step: {training_steps:,}; "
+        f"LR scheduler horizon: {scheduler_total_steps:,}"
     )
     print(f"prefix sampling strategy: {args.prefix_sampling_strategy}")
     print(
@@ -880,7 +917,7 @@ def main() -> int:
 
     checkpoint_dir = args.run_dir / "checkpoints"
     log_path = args.run_dir / "metrics.jsonl"
-    stop_training = global_step >= total_steps
+    stop_training = global_step >= training_steps
 
     for epoch in range(start_epoch, args.epochs):
         if stop_training:
@@ -1077,7 +1114,7 @@ def main() -> int:
                     valid_tokens_seen=valid_tokens_seen,
                 )
 
-            if global_step >= total_steps:
+            if global_step >= training_steps:
                 stop_training = True
                 break
 
