@@ -2697,3 +2697,64 @@ D имеет ниже CE на уровнях L2–L9; B — на L1 и L10–L12
 
 **Статус:** D завершён на 15k; полная CUDA/BF16 validation выполнена пользователем на 3654 sequences / 802310 tokens. Результаты записаны для последующего сравнения. Ассистент не запускал GPU training или evaluation.
 
+
+
+## 13.24. B continuation interrupted at ~52.4k: full validation of 47k and 52k checkpoints (2026-12-31)
+
+Пользователь преждевременно остановил продолжение recipe B (Learned L1 sampling + cascade base 4 + auxiliary final-prefix CE weight 1.0), которое шло от checkpoint 30k к запланированному лимиту 100k. Остановка выполнена вручную через `Ctrl+C`; это **прерванный run, а не штатно завершённое обучение**. GPU training и обе full-validation оценки выполнены пользователем локально, не ассистентом.
+
+### Run и состояние остановки
+
+- Run directory: `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-100k/`.
+- Плановый лимит: global_step 100 000; фактическое обучение остановлено в районе global_step 52 375.
+- Журнал, показанный пользователем, содержит train events от step 52 175 до step 52 375 и traceback `KeyboardInterrupt` внутри `optimizer.step()`. Это ручное прерывание во время optimizer step, не ошибка вычисления loss и не свидетельство NaN/Inf.
+- Последний видимый train event: step 52 375, epoch 25; `examples_seen=1 675 616`, `valid_tokens_seen=368 889 973`, LR = 0.00015697225742100182, physical batch 16, grad accumulation 2 (effective batch 32), `selected_levels=8.34`, `commitment_loss=1.0879841983318328`, `selected_prefix_ce=1.815498405219987`, `final_aux_ce=0.009310009993676996`.
+- Последняя строка train log не доказывает, что optimizer step 52 375 был завершён и сохранён. По full-evaluation output checkpoint `latest.pt` содержит `global_step=52000`; это подтверждённая точка восстановления после прерывания.
+- Checkpoint `best.pt` содержит `global_step=47000`. Он был выбран training script по quick-validation `val_final_ce`; однако последующая full validation на полном split показывает, что latest checkpoint 52k превосходит best checkpoint 47k по основным L12 метрикам. Поэтому метка `best.pt` здесь означает лучший checkpoint по встроенной quick validation, а не лучший по уже выполненной full validation.
+- В приложенном terminal excerpt нет штатного `final_validation` training event и нет подтверждения достижения 100k. Не считать run завершённым.
+- Параметры, видимые в train events, сохраняют recipe B: `legacy_nested_dropout`, `final_prefix_ce_weight=1.0`, Adam betas 0.9/0.999, physical batch 16, accumulation 2. Полная конфигурация run в этом приложенном excerpt не повторена; остальные параметры соответствуют предыдущему описанию B continuation, если не переопределены локально.
+
+### Full validation — одинаковый полный validation split
+
+Обе оценки выполнены пользователем через `scripts/evaluate_ncm_reconstruction.py`, CUDA, BF16, 229 batches, 3 654 sequences и 802 310 valid tokens.
+
+| Метрика | best.pt, step 47k | latest.pt, step 52k |
+|---|---:|---:|
+| L12 CE ↓ | 0.0307491885 | **0.0282595301** |
+| L12 token accuracy ↑ | 99.2150166% | **99.2602610%** |
+| L12 exact sequence accuracy ↑ | 23.6726875% (865 / 3654) | **24.4663383% (894 / 3654)** |
+| Mean prefix CE ↓ | 3.49078572 | **3.47845178** |
+
+52k относительно 47k:
+- L12 CE ниже примерно на 8.10%.
+- Token accuracy выше на 0.04524 процентного пункта.
+- Полностью реконструировано на 29 последовательностей больше; exact-sequence accuracy выше на 0.79365 п.п.
+- Mean prefix CE ниже примерно на 0.35%.
+
+### Сравнение с предыдущей полной оценкой B на 30k
+
+| Метрика | step 30k | step 52k | Изменение |
+|---|---:|---:|---:|
+| L12 CE ↓ | 0.0372570512 | **0.0282595301** | −24.15% |
+| L12 token accuracy ↑ | 99.0908751% | **99.2602610%** | +0.16939 п.п. |
+| L12 exact sequence accuracy ↑ | 21.1548987% (773 / 3654) | **24.4663383% (894 / 3654)** | +3.31144 п.п.; +121 sequences |
+| Mean prefix CE ↓ | 3.59771097 | **3.47845178** | −3.32% |
+
+Продолжение с 30k до 52k дало улучшение на всех четырёх основных full-validation метриках. Это поддерживает вывод, что на данном отрезке обучение продолжало улучшать reconstruction; однако один run/seed не доказывает дальнейшую монотонность и не позволяет экстраполировать результат до 100k.
+
+### Codebook diagnostics at step 52k
+
+На полном validation split:
+- L1: 420 / 4096 entries used (10.25%), perplexity 104.73, effective utilization 2.56%.
+- L12: 4046 / 4096 entries used (98.78%), perplexity 1226.02, effective utilization 29.93%.
+- Для сравнения, на step47k L1: 428 entries, perplexity 111.06; L12: 4060 entries, perplexity 1232.48.
+
+Нет признака коллапса финального L12 codebook по числу использованных entries; при этом распределение assignment остаётся неравномерным, что видно по существенно меньшей effective utilization/perplexity относительно 4096 entries. Низкая активность L1 сохраняется и требует отдельной интерпретации; сама по себе она не доказывает дефект всей иерархии.
+
+### Статус и дальнейшее использование
+
+- **Run status: INTERRUPTED**, фактический подтверждённый latest checkpoint — step 52 000; planned 100k target не достигнут.
+- Для возобновления использовать `checkpoints/latest.pt` из этого run directory, а не `best.pt`, поскольку latest сохраняет наиболее позднее подтверждённое состояние обучения. Продолжение должно сохранять исходный scheduler horizon 100 000 и оставшиеся параметры recipe; не запускать K-means init поверх resume.
+- `best.pt` оставить для сравнения/инференса; не перезаписывать существующие артефакты.
+- Результат full validation 52k — 99.2603% L12 token accuracy и 24.4663% exact-sequence accuracy на 3654 sequences / 802310 tokens. Цель 99.9% не достигнута.
+- GPU обучение и evaluation выполнял пользователь. Ассистент анализировал предоставленные логи и результаты; локальные checkpoint-файлы ассистентом не открывались и не запускались.
