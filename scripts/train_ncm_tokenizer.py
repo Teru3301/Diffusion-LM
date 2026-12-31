@@ -105,6 +105,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--n-heads", type=int, default=8)
     parser.add_argument("--encoder-layers", type=int, default=0)
     parser.add_argument("--decoder-layers", type=int, default=1)
+    parser.add_argument(
+        "--use-qk-norm",
+        action="store_true",
+        help="Apply per-head RMSNorm to decoder queries and keys.",
+    )
     parser.add_argument("--dropout", type=float, default=0.1)
     parser.add_argument("--codebook-size", type=int, default=4096)
     parser.add_argument(
@@ -279,6 +284,7 @@ def make_config(args: argparse.Namespace, vocab_size: int, pad_id: int) -> NCMTo
         n_heads=args.n_heads,
         encoder_layers=args.encoder_layers,
         decoder_layers=args.decoder_layers,
+        use_qk_norm=args.use_qk_norm,
         dropout=args.dropout,
         codebook_sizes=(args.codebook_size,) * len(levels),
         levels=levels,
