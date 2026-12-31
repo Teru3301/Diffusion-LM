@@ -77,6 +77,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=Path("data/ncm-wikipedia-ru-128"))
     parser.add_argument("--run-dir", type=Path, default=Path("runs/ncm-russian-tokenizer-128-d384-two-stage"))
+    parser.add_argument(
+        "--stage1-checkpoint",
+        type=Path,
+        default=None,
+        help="Reuse an existing continuous Stage-1 checkpoint and run Stage 2 only.",
+    )
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--amp", choices=("none", "bf16"), default="bf16")
     parser.add_argument("--batch-size", type=int, default=16)
@@ -1037,27 +1043,43 @@ def main(argv: list[str] | None = None) -> int:
         f"stage1 steps: {args.stage1_steps}; stage2 steps: {args.stage2_steps}"
     )
 
-    # Stage 1: strictly continuous AE, without constructing or optimizing VQ.
-    continuous_model = ContinuousAutoencoder(config).to(device)
-    stage1_checkpoint = train_stage1(
-        continuous_model,
-        train_loader,
-        validation_loader,
-        config=config,
-        args=args,
-        device=device,
-        amp_enabled=amp_enabled,
-        data_metadata=data_metadata,
-    )
-    del continuous_model
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
+    # Stage 1: train a continuous AE unless the caller supplied an existing
+    # checkpoint. Reusing a checkpoint makes Stage-2 ablations comparable and
+    # avoids rewriting the original Stage-1 run.
+    if args.stage1_checkpoint is None:
+        continuous_model = ContinuousAutoencoder(config).to(device)
+        stage1_checkpoint = train_stage1(
+            continuous_model,
+            train_loader,
+            validation_loader,
+            config=config,
+            args=args,
+            device=device,
+            amp_enabled=amp_enabled,
+            data_metadata=data_metadata,
+        )
+        del continuous_model
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+    else:
+        stage1_checkpoint = args.stage1_checkpoint.expanduser()
+        if not stage1_checkpoint.is_file():
+            raise SystemExit(
+                f"Stage-1 checkpoint not found: {stage1_checkpoint}"
+            )
+        print(f"Reusing Stage-1 checkpoint: {stage1_checkpoint}")
 
     # Stage 2: restore the continuous weights, fit residual codebooks, then
     # jointly optimize the encoder, decoder and trainable quantizer components.
     checkpoint = torch.load(
         stage1_checkpoint, map_location=device, weights_only=True
     )
+    saved_metadata = checkpoint.get("data_metadata")
+    if saved_metadata is not None and saved_metadata != data_metadata:
+        raise SystemExit(
+            "Stage-1 checkpoint dataset metadata differs from the selected "
+            "dataset; refusing to mix training splits/tokenizers."
+        )
     model = NCMTokenizer(config).to(device)
     transfer_continuous_weights(checkpoint, model)
     del checkpoint
