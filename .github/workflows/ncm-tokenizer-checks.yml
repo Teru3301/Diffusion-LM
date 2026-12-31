@@ -9,6 +9,7 @@ on:
       - dev/ncm-learned-l1-sampling
       - dev/ncm-reconstruction-99-9-study
       - dev/ncm-tokenizer-128
+      - dev/ncm-d384-two-stage-training
   pull_request:
     branches:
       - dev/ncm-russian-tokenizer
@@ -18,6 +19,7 @@ on:
       - dev/ncm-learned-l1-sampling
       - dev/ncm-reconstruction-99-9-study
       - dev/ncm-tokenizer-128
+      - dev/ncm-d384-two-stage-training
 
 jobs:
   cpu-tests:

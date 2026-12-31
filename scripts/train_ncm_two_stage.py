@@ -1,0 +1,856 @@
+#!/usr/bin/env python3
+"""Train the NCM tokenizer with a continuous-AE warm-up followed by residual VQ.
+
+Stage 1 trains only Encoder + Decoder on continuous latents.
+Stage 2 transfers those weights, initializes the residual codebooks from
+real encoder residuals with sequential k-means, then fine-tunes the complete
+NCMTokenizer using reconstruction CE + commitment loss.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from torch import Tensor, nn
+from torch.utils.data import DataLoader
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from cdlm.ncm_tokenizer import NCMTokenizer, NCMTokenizerConfig
+from cdlm.ncm_tokenizer.model import Decoder, Encoder
+from cdlm.ncm_tokenizer.config import default_levels
+from scripts.train_ncm_tokenizer import (
+    TokenChunkDataset,
+    autocast_context,
+    build_learning_rate_scale,
+    choose_device,
+    choose_training_prefix,
+    compute_reconstruction_objective,
+    evaluate as evaluate_quantized,
+    initialize_codebooks_from_data,
+    make_config,
+    reconstruction_loss,
+    write_jsonl,
+)
+
+
+class ContinuousAutoencoder(nn.Module):
+    """The Stage-1 encoder/decoder pair; deliberately contains no quantizer."""
+
+    def __init__(self, config: NCMTokenizerConfig) -> None:
+        super().__init__()
+        self.config = config
+        self.encoder = Encoder(config)
+        self.decoder = Decoder(config)
+
+    def forward(
+        self, input_ids: Tensor, attention_mask: Tensor
+    ) -> tuple[Tensor, Tensor]:
+        if input_ids.ndim != 2 or input_ids.shape[1] != self.config.context_length:
+            raise ValueError(
+                f"input_ids must have shape [batch, {self.config.context_length}]"
+            )
+        if attention_mask.shape != input_ids.shape:
+            raise ValueError("attention_mask must match input_ids shape")
+        padding_mask = ~attention_mask.to(
+            device=input_ids.device, dtype=torch.bool
+        )
+        latents = self.encoder(input_ids, padding_mask)
+        logits = self.decoder(latents, padding_mask)
+        return logits, latents
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", type=Path, default=Path("data/ncm-wikipedia-ru-128"))
+    parser.add_argument("--run-dir", type=Path, default=Path("runs/ncm-russian-tokenizer-128-d384-two-stage"))
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--amp", choices=("none", "bf16"), default="bf16")
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--grad-accum-steps", type=int, default=2)
+    parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=42)
+
+    # D384: keep the successful NCM-128 hierarchy and recipe fixed; only the
+    # training schedule changes to introduce the continuous warm-up.
+    parser.add_argument("--context-length", type=int, default=128)
+    parser.add_argument("--embed-dim", type=int, default=384)
+    parser.add_argument("--n-heads", type=int, default=8)
+    parser.add_argument("--encoder-layers", type=int, default=0)
+    parser.add_argument("--decoder-layers", type=int, default=1)
+    parser.add_argument("--use-qk-norm", action="store_true")
+    parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--codebook-size", type=int, default=4096)
+    parser.add_argument("--levels", type=str, default=None)
+    parser.add_argument("--commitment-cost", type=float, default=0.25)
+    parser.add_argument("--ema-decay", type=float, default=0.9801)
+    parser.add_argument("--restart-threshold", type=float, default=0.0)
+    parser.add_argument("--fine-drop-prob", type=float, default=0.5)
+    parser.add_argument("--fine-drop-min-keep", type=int, default=1)
+    parser.add_argument(
+        "--prefix-sampling-strategy",
+        choices=("legacy_nested_dropout", "uniform"),
+        default="legacy_nested_dropout",
+    )
+    parser.add_argument(
+        "--final-prefix-ce-weight",
+        type=float,
+        default=1.0,
+        help="Auxiliary full-prefix CE weight when a shorter prefix was sampled.",
+    )
+    parser.add_argument(
+        "--learned-l1-sampling",
+        dest="learned_l1_sampling",
+        action="store_true",
+        help="Enable the NCM learned down/up sampler (default for D384).",
+    )
+    parser.add_argument(
+        "--no-learned-l1-sampling",
+        dest="learned_l1_sampling",
+        action="store_false",
+    )
+    parser.set_defaults(learned_l1_sampling=True)
+    parser.add_argument(
+        "--learned-l1-cascade",
+        dest="learned_l1_cascade",
+        action="store_true",
+    )
+    parser.add_argument(
+        "--no-learned-l1-cascade",
+        dest="learned_l1_cascade",
+        action="store_false",
+    )
+    parser.set_defaults(learned_l1_cascade=True)
+    parser.add_argument("--learned-l1-cascade-base", type=int, default=4)
+
+    parser.add_argument("--stage1-steps", type=int, default=15_000)
+    parser.add_argument("--stage2-steps", type=int, default=30_000)
+    parser.add_argument("--stage1-learning-rate", type=float, default=3e-4)
+    parser.add_argument("--stage2-learning-rate", type=float, default=3e-4)
+    parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument("--adam-beta1", type=float, default=0.9)
+    parser.add_argument("--adam-beta2", type=float, default=0.999)
+    parser.add_argument("--stage1-warmup-steps", type=int, default=1_000)
+    parser.add_argument("--stage2-warmup-steps", type=int, default=2_000)
+    parser.add_argument(
+        "--stage2-schedule-steps",
+        type=int,
+        default=200_000,
+        help="Stage-2 cosine LR horizon; may exceed the requested run stop step.",
+    )
+    parser.add_argument("--min-learning-rate", type=float, default=3e-5)
+    parser.add_argument("--max-grad-norm", type=float, default=1.0)
+    parser.add_argument("--eval-steps", type=int, default=1_000)
+    parser.add_argument("--save-steps", type=int, default=1_000)
+    parser.add_argument("--log-steps", type=int, default=25)
+    parser.add_argument(
+        "--eval-batches",
+        type=int,
+        default=32,
+        help="Validation batches per evaluation; 0 evaluates the full split.",
+    )
+
+    parser.add_argument("--kmeans-init-batches", type=int, default=512)
+    parser.add_argument("--kmeans-iters", type=int, default=10)
+    parser.add_argument("--kmeans-max-vectors", type=int, default=8192)
+    return parser
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    positive = {
+        "batch-size": args.batch_size,
+        "grad-accum-steps": args.grad_accum_steps,
+        "context-length": args.context_length,
+        "embed-dim": args.embed_dim,
+        "n-heads": args.n_heads,
+        "decoder-layers": args.decoder_layers,
+        "codebook-size": args.codebook_size,
+        "stage1-steps": args.stage1_steps,
+        "stage2-steps": args.stage2_steps,
+        "eval-steps": args.eval_steps,
+        "save-steps": args.save_steps,
+        "log-steps": args.log_steps,
+    }
+    for name, value in positive.items():
+        if value <= 0:
+            parser.error(f"--{name} must be positive")
+    if args.encoder_layers < 0:
+        parser.error("--encoder-layers must be non-negative")
+    if args.num_workers < 0 or args.eval_batches < 0:
+        parser.error("--num-workers and --eval-batches must be non-negative")
+    if args.stage1_learning_rate <= 0 or args.stage2_learning_rate <= 0:
+        parser.error("stage learning rates must be positive")
+    if args.weight_decay < 0:
+        parser.error("--weight-decay must be non-negative")
+    if not 0 <= args.adam_beta1 < 1 or not 0 <= args.adam_beta2 < 1:
+        parser.error("Adam betas must be in [0, 1)")
+    if args.max_grad_norm <= 0:
+        parser.error("--max-grad-norm must be positive")
+    if args.final_prefix_ce_weight < 0:
+        parser.error("--final-prefix-ce-weight must be non-negative")
+    if args.kmeans_init_batches <= 0 or args.kmeans_iters <= 0:
+        parser.error("k-means batches and iterations must be positive")
+    if args.kmeans_max_vectors < args.codebook_size:
+        parser.error("--kmeans-max-vectors must be at least --codebook-size")
+    if args.batch_size * args.kmeans_init_batches < args.codebook_size:
+        parser.error(
+            "--batch-size * --kmeans-init-batches must provide at least "
+            "--codebook-size vectors for the coarsest level"
+        )
+    if args.learned_l1_cascade and not args.learned_l1_sampling:
+        parser.error("--learned-l1-cascade requires --learned-l1-sampling")
+    if args.learned_l1_cascade_base < 2:
+        parser.error("--learned-l1-cascade-base must be at least 2")
+    if not 0 <= args.fine_drop_prob <= 1:
+        parser.error("--fine-drop-prob must be in [0, 1]")
+    if not 0 <= args.fine_drop_min_keep:
+        parser.error("--fine-drop-min-keep must be non-negative")
+    if args.stage1_warmup_steps < 0 or args.stage2_warmup_steps < 0:
+        parser.error("warmup steps must be non-negative")
+    if args.stage1_warmup_steps >= args.stage1_steps:
+        parser.error("--stage1-warmup-steps must be below --stage1-steps")
+    if args.stage2_schedule_steps < args.stage2_steps:
+        parser.error("--stage2-schedule-steps must be >= --stage2-steps")
+    if args.stage2_warmup_steps >= args.stage2_schedule_steps:
+        parser.error("--stage2-warmup-steps must be below --stage2-schedule-steps")
+    if args.min_learning_rate < 0 or args.min_learning_rate >= min(
+        args.stage1_learning_rate, args.stage2_learning_rate
+    ):
+        parser.error("--min-learning-rate must be non-negative and below both stage LRs")
+
+    if args.levels is None:
+        args.levels = default_levels(args.context_length)
+    else:
+        try:
+            args.levels = tuple(
+                int(value.strip())
+                for value in args.levels.split(",")
+                if value.strip()
+            )
+        except ValueError as exc:
+            parser.error(f"invalid --levels: {exc}")
+        if not args.levels or args.levels[-1] != args.context_length:
+            parser.error("the final --levels value must equal --context-length")
+    return args
+
+
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def continuous_config_from_checkpoint(
+    checkpoint: dict[str, Any],
+) -> NCMTokenizerConfig:
+    if checkpoint.get("stage") != "continuous":
+        raise ValueError("Stage-1 checkpoint must have stage='continuous'")
+    if "config" not in checkpoint:
+        raise ValueError("Stage-1 checkpoint is missing its model config")
+    return NCMTokenizerConfig.from_dict(checkpoint["config"])
+
+
+def transfer_continuous_weights(
+    checkpoint: dict[str, Any], model: NCMTokenizer
+) -> None:
+    """Load Stage-1 Encoder/Decoder weights into the quantized Stage-2 model."""
+    saved_config = continuous_config_from_checkpoint(checkpoint)
+    if saved_config != model.config:
+        raise ValueError(
+            "Stage-1 checkpoint configuration differs from Stage-2 configuration"
+        )
+    if "encoder" not in checkpoint or "decoder" not in checkpoint:
+        raise ValueError("Stage-1 checkpoint must contain encoder and decoder weights")
+    model.encoder.load_state_dict(checkpoint["encoder"], strict=True)
+    model.decoder.load_state_dict(checkpoint["decoder"], strict=True)
+
+
+@torch.inference_mode()
+def evaluate_continuous(
+    model: ContinuousAutoencoder,
+    loader: DataLoader,
+    device: torch.device,
+    pad_token_id: int,
+    amp_enabled: bool,
+    max_batches: int,
+) -> dict[str, float]:
+    model.eval()
+    weighted_loss = 0.0
+    correct_tokens = 0
+    valid_tokens = 0
+    exact_sequences = 0
+    valid_sequences = 0
+    for batch_index, input_ids in enumerate(loader):
+        if max_batches and batch_index >= max_batches:
+            break
+        input_ids = input_ids.to(device, non_blocking=True)
+        attention_mask = input_ids.ne(pad_token_id)
+        count = int(attention_mask.sum().item())
+        if count == 0:
+            continue
+        with autocast_context(device, amp_enabled):
+            logits, _ = model(input_ids, attention_mask)
+        loss = reconstruction_loss(logits, input_ids, pad_token_id)
+        predictions = logits.argmax(dim=-1)
+        correct_tokens += int((predictions.eq(input_ids) & attention_mask).sum().item())
+        weighted_loss += float(loss.item()) * count
+        valid_tokens += count
+        nonempty = attention_mask.any(dim=1)
+        exact = ((predictions.eq(input_ids) | ~attention_mask).all(dim=1) & nonempty)
+        exact_sequences += int(exact.sum().item())
+        valid_sequences += int(nonempty.sum().item())
+    if valid_tokens == 0 or valid_sequences == 0:
+        raise RuntimeError("Validation loader yielded no non-padding tokens")
+    return {
+        "val_ce": weighted_loss / valid_tokens,
+        "val_token_accuracy": correct_tokens / valid_tokens,
+        "val_sequence_accuracy": exact_sequences / valid_sequences,
+        "validation_tokens": float(valid_tokens),
+        "evaluation_sequences": float(valid_sequences),
+    }
+
+
+def save_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    torch.save(payload, temporary)
+    temporary.replace(path)
+
+
+def save_stage1_checkpoint(
+    path: Path,
+    *,
+    model: ContinuousAutoencoder,
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    config: NCMTokenizerConfig,
+    global_step: int,
+    best_validation_ce: float,
+    data_metadata: dict[str, Any],
+    examples_seen: int,
+    valid_tokens_seen: int,
+) -> None:
+    save_atomic(
+        path,
+        {
+            "stage": "continuous",
+            "encoder": model.encoder.state_dict(),
+            "decoder": model.decoder.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(),
+            "config": config.to_dict(),
+            "global_step": int(global_step),
+            "best_validation_ce": float(best_validation_ce),
+            "examples_seen": int(examples_seen),
+            "valid_tokens_seen": int(valid_tokens_seen),
+            "data_metadata": data_metadata,
+        },
+    )
+
+
+def save_stage2_checkpoint(
+    path: Path,
+    *,
+    model: NCMTokenizer,
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    global_step: int,
+    best_validation_ce: float,
+    data_metadata: dict[str, Any],
+    stage1_checkpoint: Path,
+    args: argparse.Namespace,
+    examples_seen: int,
+    valid_tokens_seen: int,
+) -> None:
+    save_atomic(
+        path,
+        {
+            "stage": "quantized",
+            "model": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(),
+            "config": model.config.to_dict(),
+            "global_step": int(global_step),
+            "best_validation_loss": float(best_validation_ce),
+            "best_validation_ce": float(best_validation_ce),
+            "seed": args.seed,
+            "prefix_sampling_strategy": args.prefix_sampling_strategy,
+            "codebook_initialization": "kmeans_from_stage1_encoder_residuals",
+            "kmeans_init_batches": args.kmeans_init_batches,
+            "stage1_checkpoint": str(stage1_checkpoint),
+            "final_prefix_ce_weight": args.final_prefix_ce_weight,
+            "adam_betas": [args.adam_beta1, args.adam_beta2],
+            "physical_batch_size": args.batch_size,
+            "grad_accum_steps": args.grad_accum_steps,
+            "effective_batch_size": args.batch_size * args.grad_accum_steps,
+            "examples_seen": int(examples_seen),
+            "valid_tokens_seen": int(valid_tokens_seen),
+            "data_metadata": data_metadata,
+        },
+    )
+
+
+def next_batch(loader: DataLoader, iterator):
+    try:
+        batch = next(iterator)
+    except StopIteration:
+        iterator = iter(loader)
+        try:
+            batch = next(iterator)
+        except StopIteration as exc:
+            raise RuntimeError("Training loader is empty") from exc
+    return batch, iterator
+
+
+def train_stage1(
+    model: ContinuousAutoencoder,
+    train_loader: DataLoader,
+    validation_loader: DataLoader,
+    *,
+    config: NCMTokenizerConfig,
+    args: argparse.Namespace,
+    device: torch.device,
+    amp_enabled: bool,
+    data_metadata: dict[str, Any],
+) -> Path:
+    stage_dir = args.run_dir / "stage1"
+    checkpoint_dir = stage_dir / "checkpoints"
+    metrics_path = stage_dir / "metrics.jsonl"
+    optimizer = torch.optim.AdamW(
+        list(model.encoder.parameters()) + list(model.decoder.parameters()),
+        lr=args.stage1_learning_rate,
+        betas=(args.adam_beta1, args.adam_beta2),
+        weight_decay=args.weight_decay,
+    )
+    lr_scale = build_learning_rate_scale(
+        learning_rate=args.stage1_learning_rate,
+        min_learning_rate=args.min_learning_rate,
+        total_steps=args.stage1_steps,
+        warmup_steps=args.stage1_warmup_steps,
+    )
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_scale)
+    iterator = iter(train_loader)
+    best_validation_ce = math.inf
+    examples_seen = 0
+    valid_tokens_seen = 0
+    model.train()
+
+    for step in range(1, args.stage1_steps + 1):
+        optimizer.zero_grad(set_to_none=True)
+        micro_losses: list[float] = []
+        micro_tokens = 0
+        micro_examples = 0
+        for _ in range(args.grad_accum_steps):
+            input_ids, iterator = next_batch(train_loader, iterator)
+            input_ids = input_ids.to(device, non_blocking=True)
+            attention_mask = input_ids.ne(config.pad_token_id)
+            with autocast_context(device, amp_enabled):
+                logits, _ = model(input_ids, attention_mask)
+                loss = reconstruction_loss(logits, input_ids, config.pad_token_id)
+            (loss / args.grad_accum_steps).backward()
+            micro_losses.append(float(loss.detach().item()))
+            micro_examples += int(input_ids.shape[0])
+            micro_tokens += int(attention_mask.sum().item())
+
+        torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
+        optimizer.step()
+        scheduler.step()
+        examples_seen += micro_examples
+        valid_tokens_seen += micro_tokens
+        train_loss = sum(micro_losses) / len(micro_losses)
+
+        if step % args.log_steps == 0 or step == 1:
+            write_jsonl(
+                metrics_path,
+                {
+                    "phase": "continuous",
+                    "event": "train",
+                    "global_step": step,
+                    "train_loss": train_loss,
+                    "learning_rate": optimizer.param_groups[0]["lr"],
+                    "examples_seen": examples_seen,
+                    "valid_tokens_seen": valid_tokens_seen,
+                },
+            )
+
+        should_evaluate = step % args.eval_steps == 0 or step == args.stage1_steps
+        if should_evaluate:
+            metrics = evaluate_continuous(
+                model,
+                validation_loader,
+                device,
+                config.pad_token_id,
+                amp_enabled,
+                args.eval_batches,
+            )
+            record = {
+                "phase": "continuous",
+                "event": "validation",
+                "global_step": step,
+                **metrics,
+            }
+            write_jsonl(metrics_path, record)
+            if metrics["val_ce"] < best_validation_ce:
+                best_validation_ce = metrics["val_ce"]
+                save_stage1_checkpoint(
+                    checkpoint_dir / "best.pt",
+                    model=model,
+                    optimizer=optimizer,
+                    scheduler=scheduler,
+                    config=config,
+                    global_step=step,
+                    best_validation_ce=best_validation_ce,
+                    data_metadata=data_metadata,
+                    examples_seen=examples_seen,
+                    valid_tokens_seen=valid_tokens_seen,
+                )
+            model.train()
+
+        if step % args.save_steps == 0 or step == args.stage1_steps:
+            save_stage1_checkpoint(
+                checkpoint_dir / "latest.pt",
+                model=model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                config=config,
+                global_step=step,
+                best_validation_ce=best_validation_ce,
+                data_metadata=data_metadata,
+                examples_seen=examples_seen,
+                valid_tokens_seen=valid_tokens_seen,
+            )
+        if step % args.log_steps == 0 or step == 1 or step == args.stage1_steps:
+            print(
+                f"[stage 1/2] step {step}/{args.stage1_steps} "
+                f"loss={train_loss:.5f} lr={optimizer.param_groups[0]['lr']:.3g}"
+            )
+
+    best_path = checkpoint_dir / "best.pt"
+    if not best_path.is_file():
+        raise RuntimeError("Stage 1 did not produce a best checkpoint")
+    return best_path
+
+
+def train_stage2(
+    model: NCMTokenizer,
+    train_loader: DataLoader,
+    validation_loader: DataLoader,
+    *,
+    args: argparse.Namespace,
+    device: torch.device,
+    amp_enabled: bool,
+    data_metadata: dict[str, Any],
+    stage1_checkpoint: Path,
+) -> dict[str, float]:
+    stage_dir = args.run_dir / "stage2"
+    checkpoint_dir = stage_dir / "checkpoints"
+    metrics_path = stage_dir / "metrics.jsonl"
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=args.stage2_learning_rate,
+        betas=(args.adam_beta1, args.adam_beta2),
+        weight_decay=args.weight_decay,
+    )
+    lr_scale = build_learning_rate_scale(
+        learning_rate=args.stage2_learning_rate,
+        min_learning_rate=args.min_learning_rate,
+        total_steps=args.stage2_schedule_steps,
+        warmup_steps=args.stage2_warmup_steps,
+    )
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_scale)
+    iterator = iter(train_loader)
+    best_validation_ce = math.inf
+    best_metrics: dict[str, float] = {}
+    examples_seen = 0
+    valid_tokens_seen = 0
+    model.train()
+
+    for step in range(1, args.stage2_steps + 1):
+        optimizer.zero_grad(set_to_none=True)
+        total_losses: list[float] = []
+        reconstruction_losses: list[float] = []
+        commitment_losses: list[float] = []
+        selected_ce_losses: list[float] = []
+        final_aux_losses: list[float] = []
+        micro_tokens = 0
+        micro_examples = 0
+
+        for _ in range(args.grad_accum_steps):
+            input_ids, iterator = next_batch(train_loader, iterator)
+            input_ids = input_ids.to(device, non_blocking=True)
+            attention_mask = input_ids.ne(model.config.pad_token_id)
+            selected_levels = choose_training_prefix(
+                model.config.num_levels,
+                args.prefix_sampling_strategy,
+                device,
+            )
+            with autocast_context(device, amp_enabled):
+                output = model(
+                    input_ids,
+                    attention_mask,
+                    selected_levels=selected_levels,
+                )
+                reconstruction_objective, selected_ce, final_aux_ce = (
+                    compute_reconstruction_objective(
+                        model,
+                        output,
+                        input_ids,
+                        attention_mask,
+                        model.config.pad_token_id,
+                        args.final_prefix_ce_weight,
+                    )
+                )
+                loss = reconstruction_objective + output.commitment_loss
+            (loss / args.grad_accum_steps).backward()
+            total_losses.append(float(loss.detach().item()))
+            reconstruction_losses.append(float(reconstruction_objective.detach().item()))
+            commitment_losses.append(float(output.commitment_loss.detach().item()))
+            selected_ce_losses.append(float(selected_ce.detach().item()))
+            final_aux_losses.append(
+                0.0 if final_aux_ce is None else float(final_aux_ce.detach().item())
+            )
+            micro_examples += int(input_ids.shape[0])
+            micro_tokens += int(attention_mask.sum().item())
+
+        torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
+        optimizer.step()
+        scheduler.step()
+        examples_seen += micro_examples
+        valid_tokens_seen += micro_tokens
+        train_loss = sum(total_losses) / len(total_losses)
+
+        if step % args.log_steps == 0 or step == 1:
+            write_jsonl(
+                metrics_path,
+                {
+                    "phase": "quantized",
+                    "event": "train",
+                    "global_step": step,
+                    "train_loss": train_loss,
+                    "train_reconstruction_loss": sum(reconstruction_losses) / len(reconstruction_losses),
+                    "train_selected_ce": sum(selected_ce_losses) / len(selected_ce_losses),
+                    "train_final_aux_ce": sum(final_aux_losses) / len(final_aux_losses),
+                    "train_commitment_loss": sum(commitment_losses) / len(commitment_losses),
+                    "learning_rate": optimizer.param_groups[0]["lr"],
+                    "examples_seen": examples_seen,
+                    "valid_tokens_seen": valid_tokens_seen,
+                },
+            )
+
+        should_evaluate = step % args.eval_steps == 0 or step == args.stage2_steps
+        if should_evaluate:
+            metrics = evaluate_quantized(
+                model,
+                validation_loader,
+                device,
+                model.config.pad_token_id,
+                amp_enabled,
+                max_batches=args.eval_batches,
+            )
+            write_jsonl(
+                metrics_path,
+                {
+                    "phase": "quantized",
+                    "event": "validation",
+                    "global_step": step,
+                    **metrics,
+                },
+            )
+            validation_ce = metrics["val_final_ce"]
+            if validation_ce < best_validation_ce:
+                best_validation_ce = validation_ce
+                best_metrics = dict(metrics)
+                save_stage2_checkpoint(
+                    checkpoint_dir / "best.pt",
+                    model=model,
+                    optimizer=optimizer,
+                    scheduler=scheduler,
+                    global_step=step,
+                    best_validation_ce=best_validation_ce,
+                    data_metadata=data_metadata,
+                    stage1_checkpoint=stage1_checkpoint,
+                    args=args,
+                    examples_seen=examples_seen,
+                    valid_tokens_seen=valid_tokens_seen,
+                )
+            model.train()
+
+        if step % args.save_steps == 0 or step == args.stage2_steps:
+            save_stage2_checkpoint(
+                checkpoint_dir / "latest.pt",
+                model=model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                global_step=step,
+                best_validation_ce=best_validation_ce,
+                data_metadata=data_metadata,
+                stage1_checkpoint=stage1_checkpoint,
+                args=args,
+                examples_seen=examples_seen,
+                valid_tokens_seen=valid_tokens_seen,
+            )
+        if step % args.log_steps == 0 or step == 1 or step == args.stage2_steps:
+            print(
+                f"[stage 2/2] step {step}/{args.stage2_steps} "
+                f"loss={train_loss:.5f} lr={optimizer.param_groups[0]['lr']:.3g}"
+            )
+
+    if not best_metrics:
+        raise RuntimeError("Stage 2 did not produce a best checkpoint")
+    return best_metrics
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    set_seed(args.seed)
+    args.run_dir.mkdir(parents=True, exist_ok=True)
+    device = choose_device(args.device)
+
+    metadata_path = args.data_dir / "metadata.json"
+    if not metadata_path.is_file():
+        raise SystemExit(
+            f"Missing {metadata_path}. Run scripts/prepare_ncm_data.py first."
+        )
+    data_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    sequence_length = int(data_metadata["sequence_length"])
+    vocab_size = int(data_metadata["vocab_size"])
+    pad_id = int(data_metadata["token_ids"]["[PAD]"])
+    if sequence_length != args.context_length:
+        raise SystemExit(
+            f"Dataset sequence_length={sequence_length}, but "
+            f"--context-length={args.context_length}."
+        )
+
+    config = make_config(args, vocab_size=vocab_size, pad_id=pad_id)
+    train_dataset = TokenChunkDataset(args.data_dir / "train.bin", sequence_length)
+    validation_dataset = TokenChunkDataset(
+        args.data_dir / "validation.bin", sequence_length
+    )
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=args.batch_size,
+        shuffle=True,
+        drop_last=len(train_dataset) >= args.batch_size,
+        num_workers=args.num_workers,
+        pin_memory=device.type == "cuda",
+    )
+    validation_loader = DataLoader(
+        validation_dataset,
+        batch_size=args.batch_size,
+        shuffle=False,
+        num_workers=args.num_workers,
+        pin_memory=device.type == "cuda",
+    )
+    if len(train_loader) == 0 or len(validation_loader) == 0:
+        raise SystemExit("Training and validation splits must each contain a batch.")
+
+    amp_enabled = args.amp == "bf16" and device.type == "cuda"
+    if amp_enabled and not torch.cuda.is_bf16_supported():
+        raise SystemExit("BF16 was requested, but this CUDA device does not support BF16.")
+    if args.amp == "bf16" and device.type != "cuda":
+        print("BF16 autocast is CUDA-only; continuing without autocast.")
+
+    (args.run_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "model": config.to_dict(),
+                "training": vars(args),
+                "method": {
+                    "stage1": "continuous Encoder -> Decoder; reconstruction CE only",
+                    "stage2": (
+                        "initialize residual codebooks with sequential k-means from "
+                        "Stage-1 encoder residuals; joint fine-tuning with "
+                        "reconstruction CE + commitment loss"
+                    ),
+                },
+            },
+            ensure_ascii=False,
+            indent=2,
+            default=str,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    print(f"device: {device}; BF16 autocast: {amp_enabled}")
+    print(
+        f"D384 config: context={config.context_length}, embed={config.embed_dim}, "
+        f"heads={config.n_heads}, levels={config.levels}, "
+        f"codebooks={config.codebook_sizes[0]} x {config.num_levels}"
+    )
+    print(
+        f"effective batch: {args.batch_size * args.grad_accum_steps}; "
+        f"stage1 steps: {args.stage1_steps}; stage2 steps: {args.stage2_steps}"
+    )
+
+    # Stage 1: strictly continuous AE, without constructing or optimizing VQ.
+    continuous_model = ContinuousAutoencoder(config).to(device)
+    stage1_checkpoint = train_stage1(
+        continuous_model,
+        train_loader,
+        validation_loader,
+        config=config,
+        args=args,
+        device=device,
+        amp_enabled=amp_enabled,
+        data_metadata=data_metadata,
+    )
+    del continuous_model
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+    # Stage 2: restore the continuous weights, fit residual codebooks, then
+    # jointly optimize the encoder, decoder and trainable quantizer components.
+    checkpoint = torch.load(
+        stage1_checkpoint, map_location=device, weights_only=True
+    )
+    model = NCMTokenizer(config).to(device)
+    transfer_continuous_weights(checkpoint, model)
+    del checkpoint
+
+    print(
+        f"Initializing {config.num_levels} residual codebooks from "
+        f"{args.kmeans_init_batches} calibration batches..."
+    )
+    initialize_codebooks_from_data(
+        model,
+        train_loader,
+        device,
+        amp_enabled,
+        args.kmeans_init_batches,
+        args.kmeans_max_vectors,
+        args.kmeans_iters,
+    )
+    best_metrics = train_stage2(
+        model,
+        train_loader,
+        validation_loader,
+        args=args,
+        device=device,
+        amp_enabled=amp_enabled,
+        data_metadata=data_metadata,
+        stage1_checkpoint=stage1_checkpoint,
+    )
+    print(
+        "Two-stage training complete. "
+        f"Best Stage-2 val_final_ce={best_metrics['val_final_ce']:.6f}; "
+        f"token_accuracy={best_metrics['val_final_token_accuracy']:.4%}."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
