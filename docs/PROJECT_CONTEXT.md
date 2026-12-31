@@ -2442,5 +2442,31 @@ A vs B одновременно меняет два фактора: Learned L1 s
 2. **C vs A** оценивает добавление Learned L1 sampling/cascade без auxiliary CE.
 3. Оценивать и quick validation, и полный validation; отдельно сохранять L12 quality и mean prefix CE. Для вывода о статистической устойчивости одного seed недостаточно; при небольших различиях повторить с другим seed.
 
+#### Команда запуска C
+
+Запускать из корня репозитория в свежем процессе/терминале. Это новый scratch run, не resume:
+
+~~~bash
+source .venv/bin/activate
+
+python scripts/train_ncm_tokenizer.py \
+  --run-dir runs/ncm-russian-tokenizer-learned-l1-no-auxce-batch16-15k \
+  --device auto --amp bf16 \
+  --batch-size 16 --grad-accum-steps 2 \
+  --epochs 10 --max-steps 15000 --schedule-steps 100000 \
+  --learning-rate 3e-4 --weight-decay 0.01 \
+  --adam-beta1 0.9 --adam-beta2 0.999 \
+  --warmup-steps 1000 --min-learning-rate 3e-5 \
+  --ema-decay 0.9801 --codebook-size 4096 \
+  --learned-l1-sampling --learned-l1-cascade --learned-l1-cascade-base 4 \
+  --kmeans-init-batches 512 --kmeans-iters 10 --kmeans-max-vectors 8192 \
+  --prefix-sampling-strategy legacy_nested_dropout \
+  --fine-drop-prob 0.5 --fine-drop-min-keep 1 \
+  --eval-steps 1000 --save-steps 1000 --eval-batches 32 \
+  --seed 42 --final-prefix-ce-weight 0
+~~~
+
+После запуска выполнить full validation для `checkpoints/latest.pt` тем же evaluation command, что использовался для A/B, с отдельным output JSON в каталоге C.
+
 **Статус:** A и B завершены; full validation по 3 654 sequences выполнен пользователем. Следующий запланированный run — C. Не заявлять, что GPU training/evaluation выполнялись ассистентом.
 
