@@ -480,6 +480,10 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
 
         target = z.float()
         residual = target.detach().clone()
+        # Optional differentiable surrogate follows the same forward residual
+        # values while retaining gradients through the encoder and previous
+        # level contributions for residual-distribution regularization.
+        residual_for_loss = target if collect_residuals else None
         cumulative = torch.zeros_like(target)
         loss_mask = valid_mask.unsqueeze(-1).to(target.dtype)
         loss_denominator = (loss_mask.sum() * self.embed_dim).clamp_min(1.0)
@@ -492,16 +496,14 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         for level_index, level_length in enumerate(self.levels):
             level_input = self._downsample(residual, level_length)
             if collect_residuals:
-                # The forward value exactly matches the detached residual used
-                # by quantization. The straight-through path lets an optional
-                # auxiliary loss shape the encoder without changing code
-                # assignments or the residual decomposition itself.
-                residual_st = target + (residual - target).detach()
-                residual_input_st = self._downsample(residual_st, level_length)
-                level_input_for_loss = residual_input_st + (
-                    level_input - residual_input_st
-                ).detach()
-                residual_inputs.append(level_input_for_loss)
+                if residual_for_loss is None:
+                    raise RuntimeError("residual loss path was not initialized")
+                # This path has the same forward values as level_input, but
+                # keeps gradients through the encoder and earlier cumulative
+                # contributions. It is used only by the optional auxiliary loss.
+                residual_inputs.append(
+                    self._downsample(residual_for_loss, level_length)
+                )
             level_valid = self._resize_valid_mask(valid_mask, level_length)
             quantized_level, indices, perplexity = self.codebooks[level_index](
                 level_input, valid_mask=level_valid
@@ -521,6 +523,8 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
             )
             cumulative = cumulative + contribution
             residual = residual - contribution.detach()
+            if residual_for_loss is not None:
+                residual_for_loss = residual_for_loss - contribution
 
             # Every cumulative prefix is trained against the same target, but
             # padded positions do not contribute to the commitment objective.
@@ -556,7 +560,10 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         chosen = prefixes[selected_levels - 1].to(z.dtype)
         z_q = z + (chosen - z).detach()
         z_hat = prefixes[-1]
-        z_hat_st = z + (z_hat.to(z.dtype) - z).detach()
+        # Forward value is the exact quantized cumulative output. Backward
+        # gradients reach both the encoder input and trainable residual
+        # contribution transforms.
+        z_hat_st = z_hat.to(z.dtype) + (z - z.detach())
         indices_packed = torch.cat(level_indices, dim=1)
         return ResidualQuantizerOutput(
             z_q=z_q,
