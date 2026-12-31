@@ -11,6 +11,7 @@ from scripts.train_ncm_two_stage import (
     ContinuousAutoencoder,
     initialize_codebooks_from_data,
     parse_args,
+    evaluate_continuous,
     train_stage1,
     train_stage2,
     transfer_continuous_weights,
@@ -151,6 +152,16 @@ def test_two_stage_trainers_smoke_on_cpu(tmp_path: Path) -> None:
         data_metadata=metadata,
     )
     assert stage1_path.is_file()
+    stage1_metrics = evaluate_continuous(
+        continuous,
+        loader,
+        device,
+        config.pad_token_id,
+        amp_enabled=False,
+        max_batches=0,
+    )
+    assert 0.0 <= stage1_metrics["val_token_accuracy"] <= 1.0
+    assert 0.0 <= stage1_metrics["val_sequence_accuracy"] <= 1.0
     stage1_checkpoint = torch.load(stage1_path, map_location="cpu", weights_only=True)
 
     tokenizer = NCMTokenizer(config)
@@ -199,5 +210,12 @@ def test_two_stage_trainers_smoke_on_cpu(tmp_path: Path) -> None:
     )
 
     assert metrics["val_final_ce"] >= 0.0
+    assert 0.0 <= metrics["val_final_token_accuracy"] <= 1.0
+    assert 0.0 <= metrics["val_mean_prefix_token_accuracy"] <= 1.0
+    expected_mean_accuracy = sum(
+        metrics[f"level_{index}_token_accuracy"]
+        for index in range(1, config.num_levels + 1)
+    ) / config.num_levels
+    assert abs(metrics["val_mean_prefix_token_accuracy"] - expected_mean_accuracy) < 1e-8
     assert (tmp_path / "run" / "stage2" / "checkpoints" / "best.pt").is_file()
     assert (tmp_path / "run" / "stage2" / "checkpoints" / "latest.pt").is_file()
