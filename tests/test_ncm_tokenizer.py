@@ -42,6 +42,19 @@ def test_default_config_is_coarse_to_fine_and_matches_context() -> None:
     assert config.codebook_sizes == (4096,) * 12
 
 
+def test_context_derived_ncm_ladders_match_128_and_256() -> None:
+    from cdlm.ncm_tokenizer.config import default_levels
+
+    expected_128 = (1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)
+    expected_256 = (1, 16, 32, 48, 64, 80, 104, 128, 152, 184, 216, 256)
+    assert default_levels(128) == expected_128
+    assert default_levels(256) == expected_256
+    assert NCMTokenizerConfig(context_length=128).levels == expected_128
+    assert NCMTokenizerConfig(context_length=256).levels == expected_256
+    assert sum(expected_128) == 641
+    assert sum(expected_256) == 1281
+
+
 def test_config_rejects_bad_level_schedule() -> None:
     with pytest.raises(ValueError, match="strictly increasing"):
         tiny_config(levels=(1, 4, 4, 8))
@@ -393,6 +406,22 @@ def test_legacy_config_without_learned_l1_fields_remains_compatible() -> None:
     assert restored.learned_l1_sampling is False
     assert restored.learned_l1_cascade is False
     assert restored.learned_l1_cascade_base == 4
+
+
+def test_training_cli_derives_128_level_schedule_from_context(monkeypatch) -> None:
+    import sys
+
+    from scripts.train_ncm_tokenizer import make_config, parse_args
+
+    monkeypatch.setattr(
+        sys, "argv", ["train_ncm_tokenizer.py", "--context-length", "128"]
+    )
+    args = parse_args()
+    config = make_config(args, vocab_size=97, pad_id=0)
+
+    assert config.context_length == 128
+    assert config.levels == (1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)
+    assert config.total_codes == 641
 
 
 def test_training_cli_exposes_learned_l1_cascade(monkeypatch) -> None:
