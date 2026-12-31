@@ -755,3 +755,43 @@ def test_qk_norm_attention_preserves_bf16_dtype_under_autocast() -> None:
         result = attention(values, padding_mask)
     assert result.dtype == torch.bfloat16
     assert torch.isfinite(result).all()
+
+
+def test_step_budget_can_stop_early_without_shortening_lr_schedule() -> None:
+    from scripts.train_ncm_tokenizer import resolve_step_budgets
+
+    assert resolve_step_budgets(
+        planned_steps=21_490,
+        max_steps=15_000,
+        schedule_steps=100_000,
+    ) == (15_000, 100_000)
+    assert resolve_step_budgets(
+        planned_steps=21_490,
+        max_steps=15_000,
+        schedule_steps=0,
+    ) == (15_000, 15_000)
+    with pytest.raises(ValueError, match="at least the resolved"):
+        resolve_step_budgets(
+            planned_steps=21_490,
+            max_steps=15_000,
+            schedule_steps=10_000,
+        )
+
+
+def test_train_cli_accepts_independent_schedule_horizon(monkeypatch) -> None:
+    import sys
+
+    from scripts.train_ncm_tokenizer import parse_args
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_ncm_tokenizer.py",
+            "--max-steps", "15000",
+            "--schedule-steps", "100000",
+        ],
+    )
+    args = parse_args()
+    assert args.max_steps == 15_000
+    assert args.schedule_steps == 100_000
