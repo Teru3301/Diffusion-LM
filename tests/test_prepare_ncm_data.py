@@ -45,20 +45,20 @@ def test_reused_tokenizer_metadata_accepts_matching_dataset_and_split():
 
 
 @pytest.mark.parametrize(
-    ("field", "requested", "actual"),
+    ("metadata_field", "args_field", "requested", "actual"),
     [
-        ("dataset_revision", "other-revision", "dataset-revision"),
-        ("validation_percent", 10, 5),
-        ("shuffle_seed", 7, 42),
-        ("shuffle_buffer_size", 2048, 10_000),
-        ("max_articles", 10_000, 20_000),
+        ("dataset_revision", "revision", "other-revision", "dataset-revision"),
+        ("validation_percent", "validation_percent", 10, 5),
+        ("shuffle_seed", "shuffle_seed", 7, 42),
+        ("shuffle_buffer_size", "shuffle_buffer_size", 2048, 10_000),
+        ("max_articles", "max_articles", 10_000, 20_000),
     ],
 )
 def test_reused_tokenizer_metadata_rejects_dataset_or_split_drift(
-    field, requested, actual
+    metadata_field, args_field, requested, actual
 ):
-    metadata = source_metadata(**{field: actual})
-    args = build_args(**{field: requested})
+    metadata = source_metadata(**{metadata_field: actual})
+    args = build_args(**{args_field: requested})
     with pytest.raises(ValueError, match="not compatible"):
         validate_reused_tokenizer_metadata(metadata, args)
 
