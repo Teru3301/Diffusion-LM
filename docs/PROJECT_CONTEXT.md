@@ -2613,3 +2613,87 @@ Recommended next checkpoint: continue the same B recipe from 30k to 45k or 50k, 
 
 **Status:** B reached 30k; full validation confirms 99.0909% L12 token accuracy and 21.1549% exact-sequence accuracy. The 99.9% goal remains unachieved.
 
+## 13.23. Experiment D: QK-Norm ON, matched recipe B, 15k — full validation (2026-12-31)
+
+Пользователь выполнил fresh scratch training D на локальной CUDA-машине с BF16 и отдельную полную reconstruction evaluation. Обучение и evaluation выполнялись пользователем, не ассистентом. Код, существующие B checkpoints и данные не изменялись.
+
+### Конфигурация
+
+- Run directory: `runs/ncm-russian-tokenizer-D-qk-norm-batch16-15k-20261231/`.
+- Fresh initialization; обучение завершено на `global_step=15000`; full evaluation выполнена для `checkpoints/latest.pt`.
+- Конфигурация модели подтверждена пользовательским `config.json`: vocab 16000, context 256, embed_dim 256, 8 heads, encoder layers 0, decoder layers 1, **`use_qk_norm=true`**, MLP ratio 4, dropout 0.1.
+- Hierarchy: (1, 16, 32, 48, 64, 80, 104, 128, 152, 184, 216, 256); 12 codebooks по 4096 entries.
+- Остальные tokenizer parameters совпадают с B: commitment 0.25, EMA decay 0.9801, epsilon 1e-5, restart threshold 0, quant residual ratio 0.5, pre-quant GroupNorm 8, Learned L1 sampling + cascade base 4, fine-drop 0.5 / min keep 1.
+- Training recipe: fresh scratch run, seed 42, BF16, physical batch 16, accumulation 2 (effective batch 32), AdamW betas 0.9/0.999, LR 3e-4, weight decay 0.01, warmup 1000, cosine scheduler horizon 100000, run cap 15000, EMA 0.9801, K-means init 512 batches × 16 = 8192 calibration sequences, legacy nested dropout, auxiliary final-prefix CE weight 1.0.
+- Основное отличие от B — включённый QK-Norm; размер модели, глубина decoder, batch, optimizer, loss, sampling, quantizer и training budget оставлены прежними.
+
+### Training journal
+
+Загруженный журнал `metrics(5).jsonl` содержит:
+- 600 train records, 21 validation records и 1 final-validation record.
+- Train records идут от step 25 до step 15000 с шагом 25; validation events — от step 1000 до step 15000.
+- На step 15000: epoch 7, `examples_seen=479904`, `valid_tokens_seen=105648318`, LR = 0.0002868950826686939, physical batch 16, accumulation 2, effective batch 32.
+- На последнем train event: train loss 3.35877157, selected-prefix CE 2.22645355, auxiliary final CE 0.03558026.
+- Финальная quick validation из training log охватывает 512 sequences / 108967 valid tokens: L12 CE 0.0741122960, token accuracy 98.4399%, exact sequence accuracy 13.0859%, mean prefix CE 3.71433943.
+- В просмотренных 600 train records не обнаружено нечисловых или бесконечных float-значений. Это проверка метрик в журнале, не отдельное утверждение о формальной проверке каждого внутреннего tensor на каждом шаге.
+
+### Full validation at step 15k
+
+Пользователь выполнил `scripts/evaluate_ncm_reconstruction.py` для `checkpoints/latest.pt`:
+- Split: validation; 229 batches, 3654 sequences, 802310 valid tokens.
+- Device CUDA; BF16 autocast включён.
+- L12 CE = 0.0788779026.
+- L12 token accuracy = 0.9829891189 (98.2989%).
+- L12 exact sequence accuracy = 0.0889436234 (8.8944%; 325 / 3654 sequences).
+- Mean prefix CE = 3.7906865584.
+
+### Matched full-validation comparison: B vs D at 15k
+
+B и D оценены на одинаковом полном validation split. Разница training exposure практически отсутствует: B — 479904 examples / 105648245 valid tokens; D — 479904 examples / 105648318 valid tokens (на 73 valid tokens больше у D). В обоих случаях effective batch 32, seed 42 и LR на step 15k совпадает с точностью логирования.
+
+| Метрика | B, QK-Norm OFF | D, QK-Norm ON | D относительно B |
+|---|---:|---:|---:|
+| L12 CE ↓ | **0.07191500** | 0.07887790 | хуже на 9.68% |
+| L12 token accuracy ↑ | **98.4295%** | 98.2989% | −0.1306 п.п. |
+| L12 exact sequence accuracy ↑ | 8.8396% (323/3654) | **8.8944% (325/3654)** | +0.0548 п.п.; +2 sequences |
+| Mean prefix CE ↓ | 3.79767414 | **3.79068656** | лучше на 0.184% |
+
+### Per-level CE: B vs D
+
+| Level | B CE ↓ | D CE ↓ | Что лучше |
+|---:|---:|---:|---|
+| L1 | 7.94677 | 7.94865 | B |
+| L2 | 7.24878 | 7.23949 | D |
+| L3 | 6.64697 | 6.60973 | D |
+| L4 | 5.82071 | 5.79681 | D |
+| L5 | 4.81365 | 4.80622 | D |
+| L6 | 3.94281 | 3.93216 | D |
+| L7 | 3.14797 | 3.14008 | D |
+| L8 | 2.28789 | 2.26759 | D |
+| L9 | 1.68143 | 1.68048 | D (незначительно) |
+| L10 | 1.17630 | 1.18348 | B |
+| L11 | 0.78689 | 0.80468 | B |
+| L12 | **0.071915** | 0.078878 | B |
+
+D имеет ниже CE на уровнях L2–L9; B — на L1 и L10–L12. Следовательно, включение QK-Norm в этом 15k run слегка сдвинуло компромисс в сторону средних уровней, но не улучшило финальную L12 token reconstruction по CE и accuracy.
+
+### Codebook diagnostics
+
+На полном validation:
+- D L1: 804 / 4096 entries used (19.63%), perplexity 307.01.
+- D L12: 4073 / 4096 entries used (99.44%), perplexity 1259.72.
+- Для B соответствующие значения: L1 780 entries / perplexity 292.38; L12 4078 entries / perplexity 1242.06.
+
+Использование codebooks у B и D близко. Эти diagnostics не показывают очевидного коллапса codebook у D и сами по себе не доказывают влияние QK-Norm на качество.
+
+### Интерпретация и статус
+
+1. Это matched 15k ablation, в котором основное изменённое условие — QK-Norm. Training exposure B/D практически идентичен.
+2. По основным final-level метрикам B остаётся лучше: ниже L12 CE и выше L12 token accuracy.
+3. D дал на две дополнительные полностью реконструированные validation sequences и немного более низкий mean prefix CE. Разрыв exact-sequence accuracy мал; один seed и один training budget не позволяют трактовать его как устойчивое преимущество.
+4. На данном этапе результат **не подтверждает**, что QK-Norm улучшает конечную реконструкцию при recipe B. При этом результат не является основанием объявить QK-Norm бесполезным: это только один matched run на 15k.
+5. B остаётся текущим контрольным/предпочтительным recipe для финальной L12 reconstruction. D сохраняется как исследовательская конфигурация с QK-Norm ON; не заменять B по результатам этого сравнения.
+6. Возможное продолжение D от собственного step-15k checkpoint до 30k — дальнейший эксперимент, а не уже принятое решение. Если он будет выполнен, продолжать в отдельном run directory, сохранив scheduler horizon 100k и не перезаписывая D 15k.
+
+**Статус:** D завершён на 15k; полная CUDA/BF16 validation выполнена пользователем на 3654 sequences / 802310 tokens. Результаты записаны для последующего сравнения. Ассистент не запускал GPU training или evaluation.
+
