@@ -119,10 +119,19 @@ def test_d384_defaults_retain_the_ncm128_experiment_shape() -> None:
     assert args.codebook_size == 4096
     assert args.stage1_steps == 15_000
     assert args.stage2_steps == 30_000
+    assert args.stage1_gaussian_mean_weight == 0.0
+    assert args.stage1_gaussian_variance_weight == 0.0
+    assert args.stage1_gaussian_correlation_weight == 0.0
+    assert args.stage1_gaussian_ramp_steps == 2_000
     assert args.gaussian_final_weight == 0.0
     assert args.gaussian_residual_weight == 0.0
     assert args.gaussian_ramp_steps == 2_000
     assert args.stage1_checkpoint is None
+    assert args.stage1_gaussian_mean_weight == 0.0
+    assert args.stage1_gaussian_variance_weight == 0.0
+    assert args.stage1_gaussian_correlation_weight == 0.0
+    assert args.stage1_gaussian_ramp_steps == 2_000
+    assert not args.stage1_gaussian_diagnostics
 
     reused = parse_args(["--stage1-checkpoint", "runs/existing/stage1/checkpoints/best.pt"])
     assert str(reused.stage1_checkpoint) == (
@@ -153,6 +162,48 @@ def test_gaussian_moment_regularizer_masks_padding_and_backpropagates() -> None:
     assert torch.isfinite(vectors.grad).all()
     assert torch.count_nonzero(vectors.grad[~valid_mask]) == 0
     assert torch.count_nonzero(vectors.grad[valid_mask]) > 0
+
+
+def test_gaussian_moment_components_support_independent_ablations() -> None:
+    torch.manual_seed(27)
+    vectors = torch.randn(5, 6, 12) + 0.4
+    valid_mask = torch.ones(5, 6, dtype=torch.bool)
+
+    mean_only, mean_stats = gaussian_moment_regularizer(
+        vectors,
+        valid_mask,
+        mean_weight=1.0,
+        variance_weight=0.0,
+        correlation_weight=0.0,
+    )
+    variance_only, variance_stats = gaussian_moment_regularizer(
+        vectors,
+        valid_mask,
+        mean_weight=0.0,
+        variance_weight=1.0,
+        correlation_weight=0.0,
+    )
+    decorrelation_only, correlation_stats = gaussian_moment_regularizer(
+        vectors,
+        valid_mask,
+        mean_weight=0.0,
+        variance_weight=0.0,
+        correlation_weight=1.0,
+    )
+    combined, combined_stats = gaussian_moment_regularizer(vectors, valid_mask)
+
+    torch.testing.assert_close(mean_only, mean_stats["mean_loss"])
+    torch.testing.assert_close(variance_only, variance_stats["variance_loss"])
+    torch.testing.assert_close(
+        decorrelation_only, correlation_stats["correlation_loss"]
+    )
+    torch.testing.assert_close(
+        combined,
+        mean_stats["mean_loss"]
+        + variance_stats["variance_loss"]
+        + correlation_stats["correlation_loss"],
+    )
+    torch.testing.assert_close(combined, combined_stats["moment_loss"])
 
 
 def test_gaussian_moment_accumulator_matches_batch_statistics() -> None:
@@ -265,6 +316,11 @@ def test_two_stage_trainers_smoke_on_cpu(tmp_path: Path) -> None:
         eval_steps=1,
         eval_batches=0,
         save_steps=1,
+        stage1_gaussian_mean_weight=0.05,
+        stage1_gaussian_variance_weight=0.05,
+        stage1_gaussian_correlation_weight=0.05,
+        stage1_gaussian_ramp_steps=1,
+        stage1_gaussian_diagnostics=True,
     )
     continuous = ContinuousAutoencoder(config)
     stage1_path = train_stage1(
@@ -285,10 +341,28 @@ def test_two_stage_trainers_smoke_on_cpu(tmp_path: Path) -> None:
         config.pad_token_id,
         amp_enabled=False,
         max_batches=0,
+        include_gaussian_stats=True,
     )
     assert 0.0 <= stage1_metrics["val_token_accuracy"] <= 1.0
+    assert stage1_metrics["val_gaussian_latents_count"] > 0
+    assert stage1_metrics["val_gaussian_latents_moment_loss"] >= 0.0
     assert 0.0 <= stage1_metrics["val_sequence_accuracy"] <= 1.0
     stage1_checkpoint = torch.load(stage1_path, map_location="cpu", weights_only=True)
+    assert stage1_checkpoint["gaussian_regularization"]["mean_weight"] == 0.05
+    assert stage1_checkpoint["gaussian_regularization"]["variance_weight"] == 0.05
+    assert stage1_checkpoint["gaussian_regularization"]["correlation_weight"] == 0.05
+
+    stage1_records = [
+        json.loads(line)
+        for line in (tmp_path / "run" / "stage1" / "metrics.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    stage1_train_record = next(
+        record for record in stage1_records if record["event"] == "train"
+    )
+    assert stage1_train_record["train_gaussian_loss"] >= 0.0
+    assert stage1_train_record["gaussian_ramp_factor"] == 1.0
 
     tokenizer = NCMTokenizer(config)
     transfer_continuous_weights(stage1_checkpoint, tokenizer)
