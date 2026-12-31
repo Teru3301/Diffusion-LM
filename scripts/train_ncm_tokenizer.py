@@ -19,6 +19,7 @@ from torch.utils.data import DataLoader, Dataset
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cdlm.ncm_tokenizer import NCMTokenizer, NCMTokenizerConfig
+from cdlm.ncm_tokenizer.config import default_levels
 
 
 class TokenChunkDataset(Dataset):
@@ -125,8 +126,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--levels",
         type=str,
-        default="1,16,32,48,64,80,104,128,152,184,216,256",
-        help="Comma-separated coarse-to-fine sequence lengths; final value must equal context length.",
+        default=None,
+        help=(
+            "Optional comma-separated coarse-to-fine sequence lengths. "
+            "When omitted, the NCM 12-level schedule is scaled to --context-length."
+        ),
     )
     parser.add_argument("--commitment-cost", type=float, default=0.25)
     parser.add_argument("--ema-decay", type=float, default=0.99)
@@ -232,12 +236,17 @@ def parse_args() -> argparse.Namespace:
         parser.error("--min-learning-rate must be non-negative and below --learning-rate")
     if args.max_grad_norm <= 0:
         parser.error("--max-grad-norm must be positive")
-    try:
-        levels = tuple(int(part.strip()) for part in args.levels.split(",") if part.strip())
-    except ValueError as exc:
-        parser.error(f"invalid --levels: {exc}")
-    if not levels or levels[-1] != args.context_length:
-        parser.error("the final --levels value must equal --context-length")
+    if args.levels is None:
+        args.levels = default_levels(args.context_length)
+    else:
+        try:
+            args.levels = tuple(
+                int(part.strip()) for part in args.levels.split(",") if part.strip()
+            )
+        except ValueError as exc:
+            parser.error(f"invalid --levels: {exc}")
+        if not args.levels or args.levels[-1] != args.context_length:
+            parser.error("the final --levels value must equal --context-length")
     return args
 
 
@@ -287,7 +296,7 @@ def choose_device(name: str) -> torch.device:
 
 
 def make_config(args: argparse.Namespace, vocab_size: int, pad_id: int) -> NCMTokenizerConfig:
-    levels = tuple(int(part.strip()) for part in args.levels.split(",") if part.strip())
+    levels = tuple(args.levels) if args.levels is not None else default_levels(args.context_length)
     return NCMTokenizerConfig(
         vocab_size=vocab_size,
         context_length=args.context_length,
