@@ -819,6 +819,38 @@ def train_stage2(
         train_loss = sum(total_losses) / len(total_losses)
 
         if step % args.log_steps == 0 or step == 1:
+            record = {
+                "phase": "quantized",
+                "event": "train",
+                "global_step": step,
+                "train_loss": train_loss,
+                "train_reconstruction_loss": sum(reconstruction_losses) / len(reconstruction_losses),
+                "train_selected_ce": sum(selected_ce_losses) / len(selected_ce_losses),
+                "train_final_aux_ce": sum(final_aux_losses) / len(final_aux_losses),
+                "train_commitment_loss": sum(commitment_losses) / len(commitment_losses),
+                "train_gaussian_final_loss": (
+                    sum(gaussian_final_losses) / len(gaussian_final_losses)
+                ),
+                "train_gaussian_residual_loss": (
+                    sum(gaussian_residual_losses) / len(gaussian_residual_losses)
+                ),
+                "gaussian_ramp_factor": gaussian_ramp,
+                "train_gaussian_final_mean_rms": (
+                    sum(gaussian_final_mean_losses) / len(gaussian_final_mean_losses)
+                    if gaussian_final_mean_losses else 0.0
+                ),
+                "train_gaussian_final_variance_loss": (
+                    sum(gaussian_final_variance_losses) / len(gaussian_final_variance_losses)
+                    if gaussian_final_variance_losses else 0.0
+                ),
+                "train_gaussian_final_correlation_loss": (
+                    sum(gaussian_final_correlation_losses) / len(gaussian_final_correlation_losses)
+                    if gaussian_final_correlation_losses else 0.0
+                ),
+                "learning_rate": optimizer.param_groups[0]["lr"],
+                "examples_seen": examples_seen,
+                "valid_tokens_seen": valid_tokens_seen,
+            }
             for level_index, level_losses in enumerate(
                 gaussian_residual_level_losses, 1
             ):
