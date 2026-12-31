@@ -2906,7 +2906,7 @@ python scripts/evaluate_ncm_articles.py \
 
 GitHub Actions run 53013233453 for HEAD `c3f2c7bda5ff95927d044ed0def5bb22e587311c` completed successfully: compileall passed and pytest **68 passed**. Earlier failed runs were from intermediate commits before the L1 schedule and provenance-test fixes; they are superseded by this successful HEAD run.
 
-После первоначальной записи этого плана пользователь выполнил NCM-128-D256 и NCM-128-D384 runs по 30 000 шагов. Их метрики и сравнительный анализ зафиксированы в разделе 13.26. Оба приложенных training journals содержат validation только на 512 последовательностях / 60 154 токенах; это quick validation, а не полный validation split. Полная evaluation обоих checkpoint и article-level comparison остаются следующей проверкой.
+После первоначальной записи этого плана пользователь выполнил NCM-128-D256 и NCM-128-D384 runs по 30 000 шагов. Их training/quick-validation метрики, а также article-level evaluation обоих best checkpoints зафиксированы в разделе 13.26. Article-level evaluation охватывает общий validation stream: 1 016 статей / 802 310 токенов. Полная chunk-level reconstruction evaluation обоих checkpoint на всём validation split остаётся отдельной проверкой.
 
 
 
@@ -2988,11 +2988,53 @@ D384 имеет ниже codebook perplexity и effective utilization на ка�
 
 У D384 лучший зафиксированный `val_final_ce` пришёлся на step 30 000 и равен 0.06875104. Не смешивать best quick-validation snapshot D256 на step 27 916 с last checkpoint D384 на step 30 000 при сравнении latest checkpoints. Эти значения получены на quick validation subset и не заменяют full validation.
 
+### Article-level evaluation: best checkpoints
+
+После training journals пользователь запустил `scripts/evaluate_ncm_articles.py` для обоих best checkpoints. Результаты представлены в локальных файлах:
+- D256: `128_d256_article-validation-best.json`; checkpoint `best.pt`, `global_step=27916`.
+- D384: `128_d384_article-validation-best.json`; checkpoint `best.pt`, `global_step=30000`.
+
+Оценка сопоставима по данным и покрытию:
+- одинаковый dataset revision `90f4255398cf28a623e5843079bd99bce484e8ba`;
+- одинаковый article-level validation split: 1 016 статей из 20 000 просмотренных source articles;
+- одинаковое число reference tokens with BOS/EOS: 802 310;
+- одинаковые reference characters: 2 816 369; reference words: 387 490;
+- CUDA, BF16; тот же повторно использованный BPE tokenizer;
+- одинаковая нормализация текста (Unicode NFC, whitespace collapsed, case-sensitive, punctuation retained).
+
+Важно: сравниваются best checkpoints с разными global steps: D256 — 27 916, D384 — 30 000. Это сравнение выбранных best checkpoint каждого run, не synchronized-step comparison.
+
+#### Article-level metrics by prefix
+
+| Level | Metric | D256 | D384 | Better |
+|---:|---|---:|---:|---|
+| L8 | Corpus CER ↓ | 46.7012% | **46.1029%** | D384 |
+| L8 | Corpus WER ↓ | 74.2055% | **73.1701%** | D384 |
+| L8 | Mean article CER ↓ | 45.5138% | **44.7941%** | D384 |
+| L8 | Mean article WER ↓ | 72.2139% | **70.9840%** | D384 |
+| L11 | Corpus CER ↓ | 25.6879% | **24.3990%** | D384 |
+| L11 | Corpus WER ↓ | 48.0340% | **45.2200%** | D384 |
+| L11 | Mean article CER ↓ | 24.6284% | **23.2316%** | D384 |
+| L11 | Mean article WER ↓ | 45.7135% | **42.6395%** | D384 |
+| L12 | Corpus CER ↓ | **2.4880%** | 2.6318% | D256 |
+| L12 | Corpus WER ↓ | 4.3482% | **4.3459%** | D384 (negligible) |
+| L12 | Mean article CER ↓ | **2.1247%** | 2.2004% | D256 |
+| L12 | Mean article WER ↓ | 3.7391% | **3.6511%** | D384 |
+| L12 | Exact article accuracy ↑ | **13.3858%** | 12.2047% | D256 |
+
+L8 and L11: D384 wins on all four article-level error metrics. At L11 the gap is meaningful on this validation stream: corpus WER is lower by 2.814 percentage points, corpus CER by 1.289 p.p.
+
+L12: the result is mixed. D256 has 70 072 character edits vs 74 121 for D384 (4 049 fewer); corpus CER is lower by 0.14377 p.p. and mean article CER by 0.07574 p.p. D256 reconstructs 136/1 016 articles exactly (13.3858%) vs 124/1 016 (12.2047%) for D384 — 12 more exact articles, a 1.1811 p.p. advantage.
+
+D384 has 16 840 word edits vs 16 849 for D256 — only 9 fewer across 387 490 reference words. Corpus WER difference is just 0.00232 p.p., effectively a tie at this scale. Mean article WER favours D384 by 0.08794 p.p. Corpus WER weights all reference words globally, while mean article WER gives each article equal weight; their slight direction difference is possible because article lengths and per-article error rates vary.
+
+The article-level result refines the chunk-level quick-validation result: D384's stronger intermediate prefixes carry through clearly at L8/L11, but they do not yield a clear L12 article reconstruction advantage. At L12, D256 is stronger on character-level fidelity and exact whole-article recovery, while word-level fidelity is essentially tied.
+
 ### Интерпретация и статус
 
 1. Это почти token-exposure-matched width comparison: steps, examples, validation sequences/tokens и основные train recipe fields совпадают; разница в training token exposure составляет всего 0.0084%.
 2. На данном validation subset D384 улучшает все prefix CE с L1 по L11 и mean prefix CE, а также token accuracy на L2–L11. Это аргумент в пользу лучшей промежуточной реконструкции при большей ширине.
 3. D256 остаётся лучше по финальному L12 CE и token accuracy; exact-sequence accuracy на последнем checkpoint одинакова. Следовательно, D384 не показал преимущества по конечной реконструкции.
 4. Увеличение embed_dim с 256 до 384 не даёт однозначного выигрыша. По текущей выборке D256 — provisional reference для final L12 reconstruction; D384 — интересный вариант, если важна самостоятельная реконструкция промежуточных префиксов.
-5. Нельзя объявлять D256 окончательным победителем: разница L12 token accuracy мала (0.0549 п.п.), validation содержит только 512 sequences, а оба журнала не содержат full-split reconstruction evaluation. Нужны full validation обоих `latest.pt` на одном split, затем article-level CER/WER и exact-article accuracy. Желательно повторить сравнительный width experiment с несколькими seed, прежде чем закреплять архитектурный выбор.
-6. Raw `metrics(9).jsonl` и `metrics(10).jsonl` и checkpoint-файлы остаются пользовательскими локальными артефактами; в канонический документ внесены воспроизводимые run paths, сводные метрики и ограничения сравнения. Обучение и evaluation выполнял пользователь; ассистент анализировал предоставленные журналы и не запускал GPU training или локальные checkpoints.
+5. Article-level evaluation уже выполнена на одинаковом полном article-level validation stream (1 016 статей / 802 310 токенов). Она подтверждает преимущество D384 на L8/L11, но на L12 даёт смешанный результат с преимуществом D256 по CER и exact-article accuracy и практически равным corpus WER. Это пока сравнение двух best checkpoints с разными global steps (27 916 и 30 000), поэтому архитектурный победитель не установлен. Для окончательного решения остаются full chunk-level reconstruction evaluation обоих checkpoint и желательно повторение width comparison с несколькими seeds.
+6. Raw `metrics(9).jsonl`, `metrics(10).jsonl`, article-validation JSON и checkpoint-файлы остаются пользовательскими локальными артефактами; в канонический документ внесены run paths, сводные training/article-level метрики и ограничения сравнения. Обучение и evaluation выполнял пользователь; ассистент анализировал предоставленные журналы и JSON и не запускал GPU training или локальные checkpoints.
