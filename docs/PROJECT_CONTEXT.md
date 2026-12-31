@@ -3117,6 +3117,8 @@ These are initial defaults for the controlled first run, not proven optimal valu
 - CI: \`.github/workflows/ncm-tokenizer-checks.yml\` runs the existing compileall + full pytest workflow for this branch.
 - Initial implementation commit: \`78893afb20b0d9deb28482002f550e599f14dc4e\`.
 - Follow-up test-hardening commit: \`c958a08b02b9f3214e5d733664d3597f4d9d9731\`.
+- Validation accuracy output commit: \`daf51493088d1eb04c3aab8bab4a0c0514242fe1\`.
+- Validation accuracy test commit: \`883489fe0f14d4120514639cb137d5efa8a35cb8\`.
 - Expected output root: \`runs/ncm-russian-tokenizer-128-d384-two-stage/\`; separate Stage-1 and Stage-2 checkpoints and metrics are kept under \`stage1/\` and \`stage2/\`.
 - Stage-2 checkpoint stores the standard \`model\`, \`config\`, and \`data_metadata\` fields used by the existing NCM evaluation scripts, together with the source Stage-1 checkpoint path and training provenance.
 
