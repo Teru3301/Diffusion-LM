@@ -7,6 +7,10 @@ import torch
 from torch.utils.data import DataLoader
 
 from cdlm.ncm_tokenizer import NCMTokenizer, NCMTokenizerConfig
+from cdlm.ncm_tokenizer.gaussian import (
+    GaussianMomentAccumulator,
+    gaussian_moment_regularizer,
+)
 from scripts.train_ncm_two_stage import (
     ContinuousAutoencoder,
     initialize_codebooks_from_data,
@@ -114,6 +118,116 @@ def test_d384_defaults_retain_the_ncm128_experiment_shape() -> None:
     assert args.codebook_size == 4096
     assert args.stage1_steps == 15_000
     assert args.stage2_steps == 30_000
+    assert args.gaussian_final_weight == 0.0
+    assert args.gaussian_residual_weight == 0.0
+    assert args.gaussian_ramp_steps == 2_000
+
+
+def test_gaussian_moment_regularizer_masks_padding_and_backpropagates() -> None:
+    torch.manual_seed(19)
+    vectors = torch.randn(4, 5, 8, requires_grad=True)
+    valid_mask = torch.tensor(
+        [
+            [True, True, True, False, False],
+            [True, True, False, False, False],
+            [True, True, True, True, False],
+            [True, False, False, False, False],
+        ]
+    )
+    with torch.no_grad():
+        vectors[~valid_mask] = 1000.0
+
+    loss, stats = gaussian_moment_regularizer(vectors, valid_mask)
+    assert torch.isfinite(loss)
+    assert all(torch.isfinite(value) for value in stats.values())
+    loss.backward()
+
+    assert vectors.grad is not None
+    assert torch.isfinite(vectors.grad).all()
+    assert torch.count_nonzero(vectors.grad[~valid_mask]) == 0
+    assert torch.count_nonzero(vectors.grad[valid_mask]) > 0
+
+
+def test_gaussian_moment_accumulator_matches_batch_statistics() -> None:
+    torch.manual_seed(23)
+    vectors = torch.randn(6, 4, 12)
+    valid_mask = torch.rand(6, 4) > 0.25
+    loss, stats = gaussian_moment_regularizer(vectors, valid_mask)
+
+    accumulator = GaussianMomentAccumulator(embed_dim=12)
+    accumulator.update(vectors[:2], valid_mask[:2])
+    accumulator.update(vectors[2:], valid_mask[2:])
+    aggregated = accumulator.compute()
+
+    assert aggregated["count"] == float(valid_mask.sum().item())
+    torch.testing.assert_close(
+        torch.tensor(aggregated["moment_loss"]),
+        loss.detach(),
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    torch.testing.assert_close(
+        torch.tensor(aggregated["variance_loss"]),
+        stats["variance_loss"].detach(),
+        rtol=1e-5,
+        atol=1e-6,
+    )
+
+
+def test_gaussian_residual_scale_is_level_specific() -> None:
+    torch.manual_seed(29)
+    residual = 3.0 * torch.randn(3, 5, 10)
+    _, stats = gaussian_moment_regularizer(residual, preserve_scale=True)
+
+    assert stats["target_variance"] > 5.0
+    assert stats["target_variance"] < 15.0
+
+
+def test_quantizer_exposes_final_and_residual_straight_through_paths() -> None:
+    torch.manual_seed(31)
+    config = tiny_config()
+    model = NCMTokenizer(config).train()
+    input_ids = tiny_rows()[:2]
+    attention_mask = torch.ones_like(input_ids, dtype=torch.bool)
+
+    output = model(
+        input_ids,
+        attention_mask,
+        selected_levels=1,
+        collect_residuals=True,
+    )
+
+    assert output.z_hat.shape == (2, 8, config.embed_dim)
+    assert output.z_hat_st.shape == output.z_hat.shape
+    torch.testing.assert_close(
+        output.z_hat_st.detach(),
+        output.z_hat.detach().to(output.z_hat_st.dtype),
+    )
+    assert len(output.residual_inputs) == config.num_levels
+    for level_length, residual in zip(config.levels, output.residual_inputs):
+        assert residual.shape == (2, level_length, config.embed_dim)
+
+    final_loss, _ = gaussian_moment_regularizer(
+        output.z_hat_st, attention_mask
+    )
+    residual_loss = torch.stack(
+        [
+            gaussian_moment_regularizer(
+                residual,
+                model.quantizer._resize_valid_mask(attention_mask, level_length),
+                preserve_scale=True,
+            )[0]
+            for residual, level_length in zip(
+                output.residual_inputs, config.levels
+            )
+        ]
+    ).mean()
+    (final_loss + residual_loss).backward()
+
+    encoder_gradient = model.encoder.token_embedding.weight.grad
+    assert encoder_gradient is not None
+    assert torch.isfinite(encoder_gradient).all()
+    assert encoder_gradient.abs().sum() > 0
 
 
 def test_two_stage_trainers_smoke_on_cpu(tmp_path: Path) -> None:
@@ -194,6 +308,9 @@ def test_two_stage_trainers_smoke_on_cpu(tmp_path: Path) -> None:
         save_steps=1,
         prefix_sampling_strategy="uniform",
         final_prefix_ce_weight=1.0,
+        gaussian_final_weight=0.1,
+        gaussian_residual_weight=0.05,
+        gaussian_ramp_steps=1,
         seed=7,
         batch_size=2,
         kmeans_init_batches=1,
@@ -217,5 +334,16 @@ def test_two_stage_trainers_smoke_on_cpu(tmp_path: Path) -> None:
         for index in range(1, config.num_levels + 1)
     ) / config.num_levels
     assert abs(metrics["val_mean_prefix_token_accuracy"] - expected_mean_accuracy) < 1e-8
+    assert metrics["val_gaussian_final_moment_loss"] >= 0.0
+    assert metrics["val_gaussian_residual_l1_moment_loss"] >= 0.0
+    assert metrics["val_gaussian_residual_l4_moment_loss"] >= 0.0
+    training_record = (tmp_path / "run" / "stage2" / "metrics.jsonl").read_text(
+        encoding="utf-8"
+    ).splitlines()[0]
+    import json
+    training_metrics = json.loads(training_record)
+    assert training_metrics["train_gaussian_final_loss"] >= 0.0
+    assert training_metrics["train_gaussian_residual_loss"] >= 0.0
+    assert training_metrics["gaussian_ramp_factor"] == 1.0
     assert (tmp_path / "run" / "stage2" / "checkpoints" / "best.pt").is_file()
     assert (tmp_path / "run" / "stage2" / "checkpoints" / "latest.pt").is_file()
