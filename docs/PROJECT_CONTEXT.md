@@ -3231,6 +3231,58 @@ CLI для Stage 2:
 
 **Проверки:** GitHub Actions run #73 для commit \`85cd9d1510fb7e7105220fdf36354b5079fc99f7\` завершился success: compileall и полный pytest прошли, включая тесты Gaussian regularizer, padding mask, accumulator, straight-through gradient path и Stage-2 smoke run с обеими Gaussian losses. После этого добавлена возможность Stage-2-only запуска с существующим Stage-1 checkpoint; GitHub Actions run #75 для commit \`fca6c87d55684a226617b53c9903c3db34d0bed7\` завершился success (run #75: dependency installation, compileall и полный pytest). Полноценное обучение на GPU и оценка реальных NCM checkpoints ещё не проводились. Успешный CPU smoke/CI не доказывает улучшение Gaussian geometry или downstream model quality.
 
+### Реализация Stage 1 — Gaussian ablations before quantization
+
+Отдельная реализация Stage-1 экспериментов находится в ветке:
+
+- Branch: dev/ncm-stage1-gaussian-ablation.
+- Base: dev/ncm-stage2-gaussian-output at fca6c87d55684a226617b53c9903c3db34d0bed7.
+- Current implementation commit при записи этого раздела: 82af706e39085c43fccdb79c9fc1de5cb27e3082.
+- Изменены: cdlm/ncm_tokenizer/gaussian.py, scripts/train_ncm_two_stage.py, tests/test_ncm_two_stage_training.py, .github/workflows/ncm-tokenizer-checks.yml.
+
+Эта абляция применяется **к непрерывным encoder latents Stage 1 до residual quantization**. Она исследует, помогает ли предварительная геометрическая подготовка latent space последующей k-means calibration и Stage-2 residual VQ. Она не заменяет и не гарантирует Gaussian-распределение финального кумулятивного выхода \(Z_{12}\): для него остаётся отдельный Stage-2 loss из предыдущей реализации.
+
+Для валидных, непаддинговых векторов \(Z_{\text{enc}}\in\mathbb{R}^{N\times D}\) реализованы три независимо взвешиваемых компонента:
+
+- \(L_{\text{mean}}=\|\mu\|_2^2/D\) — центрирование;
+- \(L_{\text{variance}}=\operatorname{mean}_j(\log(\operatorname{Var}(Z_{\text{enc}})_j+\epsilon)^2)\) — приближение variance каждого канала к единице;
+- \(L_{\text{correlation}}=\operatorname{mean}_{i\ne j}(R_{ij}^2)\) — уменьшение межканальной корреляции.
+
+Stage-1 objective:
+
+\[
+L_{\text{Stage1}}=L_{\text{CE}}+
+s(t)(\lambda_\mu L_{\text{mean}}+
+\lambda_v L_{\text{variance}}+
+\lambda_c L_{\text{correlation}}),
+\]
+
+где \(s(t)\) — линейный ramp-up. Компоненты вычисляются по valid positions текущего physical microbatch; padding исключается. Это moment matching, не полное distribution matching и не доказательство Gaussian density.
+
+CLI:
+
+- --stage1-gaussian-mean-weight: вес mean penalty, default 0.0.
+- --stage1-gaussian-variance-weight: вес variance penalty, default 0.0.
+- --stage1-gaussian-correlation-weight: вес decorrelation penalty, default 0.0.
+- --stage1-gaussian-ramp-steps: ramp-up для Stage-1 loss, default 2000; 0 включает веса сразу.
+- --stage1-gaussian-diagnostics: считать глобальные validation-статистики latent vectors даже при нулевых loss weights.
+- --stage1-only: выполнить Stage 1, сохранить best/latest checkpoints и выйти до Stage 2.
+
+Без заданных положительных весов Stage-1 objective остаётся исходным reconstruction CE. Новые поля metadata сохраняются в Stage-1 checkpoint; структура encoder/decoder state dict не меняется, и перенос старых/новых Stage-1 checkpoints в Stage 2 остаётся strict по model config.
+
+Предусмотренные controlled ablations:
+
+1. **Baseline:** все три веса равны нулю; добавить --stage1-gaussian-diagnostics, чтобы записать исходную геометрию.
+2. **Centering + variance:** ненулевые mean и variance weights, correlation weight равен нулю.
+3. **Decorrelation:** ненулевой correlation weight, mean и variance weights равны нулю.
+4. **Combined:** ненулевые все три веса.
+
+Коэффициенты намеренно не зафиксированы как рекомендуемые или оптимальные. Сначала следует выполнить baseline diagnostics и сравнить масштабы CE и каждого unweighted moment component; затем начать с малых коэффициентов и ramp-up. Для всех вариантов использовать разные run directories, одинаковые data revision/split, tokenizer, Stage-1 schedule и seed. --stage1-only позволяет получить сопоставимые Stage-1 checkpoints; затем Stage 2 запускается отдельно через существующий --stage1-checkpoint с одинаковым Stage-2 recipe. В Stage-2 Gaussian weights оставить нулевыми, если эксперимент измеряет именно эффект Stage-1 инициализации.
+
+Validation diagnostics для Stage 1 используют глобальный accumulator по всей выбранной validation-выборке (CPU float64 sufficient statistics): mean, variance, covariance-derived correlation и count. Это не усреднение covariance minibatch.
+
+**Проверки:** новые тесты покрывают независимое включение mean/variance/correlation components, parser defaults и Stage-1-only mode, checkpoint metadata, validation diagnostics и CPU smoke training с включённым Stage-1 Gaussian loss. GitHub Actions run #76 для commit 82af706e39085c43fccdb79c9fc1de5cb27e3082 был in progress при записи этого раздела. GPU training, k-means calibration и сравнение Stage-2 качества на реальных Stage-1 ablation checkpoints ещё не проводились.
+
 ### Этап 0 — измерить исходные распределения
 
 До добавления регуляризации сохранить диагностический baseline на одинаковом достаточно большом наборе данных:
@@ -3316,5 +3368,5 @@ Codebook utilization и perplexity — диагностические показ
 5. Достаточно ли moment matching или нужно полноценное distribution matching / отдельный Gaussianizing Adapter?
 6. Сохраняются ли межпозиционные и семантические зависимости, необходимые следующей модели, после Gaussian-регуляризации отдельных векторов?
 
-**Текущий статус:** первая реализация Gaussian moment regularization для Stage 2 размещена в ветке `dev/ncm-stage2-gaussian-output`. Основная Gaussian-цель — финальный кумулятивный выход \(Z_{12}\) после всех 12 уровней; Gaussian-подобность residual-векторов каждого уровня — дополнительная и отключённая по умолчанию цель. Код прошёл GitHub Actions CPU CI (run #75, success: dependency installation, compileall и полный pytest). Фактические GPU training/evaluation ещё не проводились; архитектурная гипотеза не подтверждена эмпирически. Архитектурная гипотеза не подтверждена эмпирически.
+**Текущий статус:** Stage-2 Gaussian moment regularization реализован в `dev/ncm-stage2-gaussian-output`; Stage-1 continuous-latent moment ablations реализованы отдельно в `dev/ncm-stage1-gaussian-ablation`. Stage 1 формирует геометрию encoder latents до VQ; Stage 2 отдельно формирует финальный кумулятивный выход \(Z_{12}\) и опционально residual-векторы. Stage-2 CPU CI run #75 завершился success. Stage-1 CPU CI run #76 выполнялся при записи; GPU training и сравнительное downstream evaluation ещё не проводились. Эмпирическое преимущество Gaussian shaping не установлено.
 
