@@ -199,6 +199,21 @@ def main() -> int:
     device = choose_device(args.device)
     checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=True)
     config = NCMTokenizerConfig.from_dict(checkpoint["config"])
+    checkpoint_metadata = checkpoint.get("data_metadata", {})
+    for key in (
+        "dataset_revision",
+        "validation_percent",
+        "shuffle_seed",
+        "shuffle_buffer_size",
+        "max_articles",
+    ):
+        if key in checkpoint_metadata and checkpoint_metadata[key] != metadata.get(key):
+            raise SystemExit(
+                f"Checkpoint/data article-selection mismatch for {key}: "
+                f"{checkpoint_metadata[key]!r} != {metadata.get(key)!r}"
+            )
+    if "token_ids" in checkpoint_metadata and checkpoint_metadata["token_ids"] != metadata["token_ids"]:
+        raise SystemExit("Checkpoint and evaluation data special-token IDs differ.")
     tokenizer = HFTokenizer.from_file(str(tokenizer_path))
     if tokenizer.get_vocab_size() != config.vocab_size:
         raise SystemExit("BPE vocabulary size does not match checkpoint")
@@ -315,7 +330,7 @@ def main() -> int:
             )
 
     expected_articles = int(metadata[f"{args.split}_articles"])
-    if articles_evaluated != expected_articles:
+    if args.max_articles == 0 and articles_evaluated != expected_articles:
         raise RuntimeError(
             f"Article selection mismatch: evaluated {articles_evaluated}, "
             f"metadata records {expected_articles}. Check dataset revision/shuffle settings."
