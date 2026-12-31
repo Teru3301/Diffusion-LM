@@ -563,6 +563,9 @@ def test_train_cli_accepts_absolute_scheduler_and_full_eval_args(monkeypatch) ->
             "--min-learning-rate", "3e-5",
             "--eval-batches", "0",
             "--prefix-sampling-strategy", "uniform",
+            "--adam-beta1", "0.9",
+            "--adam-beta2", "0.95",
+            "--final-prefix-ce-weight", "1.0",
         ],
     )
     args = parse_args()
@@ -614,3 +617,65 @@ def test_kmeans_initializer_reports_insufficient_calibration_vectors() -> None:
             kmeans_iters=1,
         )
 
+
+
+def test_final_prefix_auxiliary_ce_is_added_for_truncated_prefix_only() -> None:
+    from scripts.train_ncm_tokenizer import (
+        compute_reconstruction_objective,
+        reconstruction_loss,
+    )
+
+    model = NCMTokenizer(tiny_config(fine_drop_prob=0.0)).train()
+    ids = torch.tensor([[2, 3, 4, 5, 6, 7, 8, 9]])
+    mask = ids.ne(0)
+    output = model(ids, mask, selected_levels=2)
+
+    total, selected_ce, final_ce = compute_reconstruction_objective(
+        model, output, ids, mask, 0, final_prefix_ce_weight=1.0
+    )
+    expected_final_ce = reconstruction_loss(
+        model.decoder(output.latent_prefixes[-1], ~mask), ids, 0
+    )
+
+    assert final_ce is not None
+    torch.testing.assert_close(final_ce, expected_final_ce)
+    torch.testing.assert_close(total, selected_ce + expected_final_ce)
+    total.backward()
+    assert model.quantizer.quant_resi[-1].conv.weight.grad is not None
+
+
+def test_final_prefix_auxiliary_ce_does_not_double_count_full_prefix() -> None:
+    from scripts.train_ncm_tokenizer import compute_reconstruction_objective
+
+    model = NCMTokenizer(tiny_config(fine_drop_prob=0.0)).train()
+    ids = torch.tensor([[2, 3, 4, 5, 6, 7, 8, 9]])
+    mask = ids.ne(0)
+    output = model(ids, mask, selected_levels=model.config.num_levels)
+
+    total, selected_ce, final_ce = compute_reconstruction_objective(
+        model, output, ids, mask, 0, final_prefix_ce_weight=1.0
+    )
+
+    assert final_ce is None
+    torch.testing.assert_close(total, selected_ce)
+
+
+def test_train_cli_exposes_adam_betas_and_final_prefix_loss(monkeypatch) -> None:
+    import sys
+
+    from scripts.train_ncm_tokenizer import parse_args
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_ncm_tokenizer.py",
+            "--adam-beta1", "0.9",
+            "--adam-beta2", "0.95",
+            "--final-prefix-ce-weight", "1.0",
+        ],
+    )
+    args = parse_args()
+    assert args.adam_beta1 == pytest.approx(0.9)
+    assert args.adam_beta2 == pytest.approx(0.95)
+    assert args.final_prefix_ce_weight == pytest.approx(1.0)
