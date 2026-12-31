@@ -3038,3 +3038,113 @@ The article-level result refines the chunk-level quick-validation result: D384's
 4. Увеличение embed_dim с 256 до 384 не даёт однозначного выигрыша. По текущей выборке D256 — provisional reference для final L12 reconstruction; D384 — интересный вариант, если важна самостоятельная реконструкция промежуточных префиксов.
 5. Article-level evaluation уже выполнена на одинаковом полном article-level validation stream (1 016 статей / 802 310 токенов). Она подтверждает преимущество D384 на L8/L11, но на L12 даёт смешанный результат с преимуществом D256 по CER и exact-article accuracy и практически равным corpus WER. Это пока сравнение двух best checkpoints с разными global steps (27 916 и 30 000), поэтому архитектурный победитель не установлен. Для окончательного решения остаются full chunk-level reconstruction evaluation обоих checkpoint и желательно повторение width comparison с несколькими seeds.
 6. Raw `metrics(9).jsonl`, `metrics(10).jsonl`, article-validation JSON и checkpoint-файлы остаются пользовательскими локальными артефактами; в канонический документ внесены run paths, сводные training/article-level метрики и ограничения сравнения. Обучение и evaluation выполнял пользователь; ассистент анализировал предоставленные журналы и JSON и не запускал GPU training или локальные checkpoints.
+
+
+## 13.27. NCM-128-D384: two-stage continuous-to-VQ training (2027-01-01)
+
+### Статус решения
+
+Пользователь согласовал отдельную стратегию обучения NCM tokenizer в два последовательных этапа. Это **экспериментальная гипотеза**: предварительное обучение непрерывного представления может дать Encoder/Decoder более полезную начальную точку перед включением residual vector quantization. Улучшение качества относительно одностадийного VQ training пока не доказано; вывод возможен только после запуска и сопоставимой оценки.
+
+Эта стратегия относится к текущему NCM tokenizer experiment path. Она **не реализует CDLM Diffusion Decoder, semantic merge или cyclic refinement** и не меняет общую архитектуру CDLM, описанную в разделах 3–4.
+
+### Согласованный training protocol
+
+**Stage 1 — continuous autoencoder, без квантайзера**
+
+\`\`\`text
+input token IDs -> Encoder -> continuous dense latents -> Decoder -> token logits
+\`\`\`
+
+- Создаётся модель из существующих \`Encoder\` и \`Decoder\`; модуль quantizer на этом этапе не создаётся.
+- Latents имеют форму \`[batch, context_length, embed_dim]\`.
+- Оптимизируются только Encoder и Decoder.
+- Основной objective: masked reconstruction cross-entropy по исходным BPE token IDs; padding исключён через \`pad_token_id\`.
+- Сохраняются \`stage1/checkpoints/best.pt\` и \`latest.pt\`. Checkpoint содержит отдельные state dict Encoder/Decoder, конфигурацию, шаг, validation metric и dataset metadata.
+
+**Stage 2 — включение residual VQ и совместное дообучение**
+
+\`\`\`text
+input -> pretrained Encoder -> continuous features
+                         -> multiscale residual quantizer
+                         -> cumulative quantized latents -> pretrained Decoder -> logits
+\`\`\`
+
+- Создаётся полноценная \`NCMTokenizer\` с quantizer.
+- Encoder и Decoder weights строго переносятся из выбранного Stage-1 checkpoint; несовпадающая конфигурация приводит к явной ошибке, не к частичной загрузке.
+- Residual codebooks последовательно инициализируются k-means++ по остаткам, полученным от уже обученного Stage-1 Encoder. После инициализации очередного уровня его quantized contribution вычитается перед калибровкой следующего residual level.
+- После calibration совместно оптимизируются все обучаемые параметры Encoder, Decoder и quantizer (в том числе residual transforms / learned L1 sampler, если включены). EMA codebooks обновляются существующим механизмом quantizer.
+- Основной objective: reconstruction CE + существующий commitment / quantization loss; сохраняется prefix sampling, а дополнительная CE финального префикса включается параметром \`final_prefix_ce_weight\`.
+- Evaluation использует существующий многоуровневый evaluator, чтобы видеть качество каждого prefix, финальную CE/accuracy и codebook diagnostics.
+
+### D384 initial configuration
+
+Стартовая конфигурация переносит NCM-128-D384 recipe из §13.25–13.26, не смешивая эксперимент с дополнительным изменением архитектуры:
+
+| Параметр | Значение |
+|---|---:|
+| Context length | 128 |
+| Embed dimension | 384 |
+| Attention heads | 8 |
+| Encoder Transformer layers | 0 |
+| Decoder Transformer layers | 1 |
+| QK-Norm | OFF |
+| Dropout | 0.1 |
+| Hierarchy | \`(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)\` |
+| Codebook size | 4096 на каждом из 12 уровней |
+| EMA decay | 0.9801 |
+| Commitment cost | 0.25 |
+| Learned L1 sampling / cascade | ON / ON, cascade base 4 |
+| Prefix policy | legacy nested dropout; fine-drop 0.5, min keep 1 |
+| Auxiliary final-prefix CE weight | 1.0 |
+| Physical batch / grad accumulation | 16 / 2 (nominal effective batch 32) |
+| Optimizer | AdamW, LR 3e-4, betas 0.9 / 0.999, weight decay 0.01 |
+| Stage 1 budget | 15,000 optimizer steps, warmup 1,000 |
+| Stage 2 budget | 30,000 optimizer steps, warmup 2,000 |
+| Stage 2 LR schedule horizon | 200,000 steps; LR floor 3e-5 |
+| Seed | 42 |
+| Stage-2 codebook calibration | 512 batches × 16 examples, max 8,192 vectors, 10 k-means iterations |
+
+These are initial defaults for the controlled first run, not proven optimal values. The dataset must be the previously prepared NCM-128 split and tokenizer; script validates that dataset sequence length equals 128 and derives the actual vocabulary size / pad ID from metadata. Initial code does not prepare or replace dataset artifacts.
+
+### Implementation
+
+- Code branch: \`dev/ncm-d384-two-stage-training\`.
+- Trainer: \`scripts/train_ncm_two_stage.py\`.
+- Tests: \`tests/test_ncm_two_stage_training.py\`.
+- CI: \`.github/workflows/ncm-tokenizer-checks.yml\` runs the existing compileall + full pytest workflow for this branch.
+- Initial implementation commit: \`78893afb20b0d9deb28482002f550e599f14dc4e\`.
+- Follow-up test-hardening commit: \`c958a08b02b9f3214e5d733664d3597f4d9d9731\`.
+- Expected output root: \`runs/ncm-russian-tokenizer-128-d384-two-stage/\`; separate Stage-1 and Stage-2 checkpoints and metrics are kept under \`stage1/\` and \`stage2/\`.
+- Stage-2 checkpoint stores the standard \`model\`, \`config\`, and \`data_metadata\` fields used by the existing NCM evaluation scripts, together with the source Stage-1 checkpoint path and training provenance.
+
+### Reproducible command
+
+With the NCM-128 dataset already prepared and the project virtual environment active:
+
+\`\`\`bash
+source .venv/bin/activate
+python scripts/train_ncm_two_stage.py \\
+  --data-dir data/ncm-wikipedia-ru-128 \\
+  --run-dir runs/ncm-russian-tokenizer-128-d384-two-stage \\
+  --context-length 128 --embed-dim 384 \\
+  --batch-size 16 --grad-accum-steps 2 \\
+  --stage1-steps 15000 --stage2-steps 30000
+\`\`\`
+
+The script also exposes individual CLI options for both stages, optimizer, warmup/schedule, calibration, evaluation, and model dimensions. Do not start Stage 2 from an arbitrary or differently configured checkpoint; the trainer uses the best Stage-1 checkpoint produced in the same run and validates configuration equality before transfer.
+
+After completion, evaluate Stage-2 \`best.pt\` and \`latest.pt\` with the existing \`scripts/evaluate_ncm_reconstruction.py\` and \`scripts/evaluate_ncm_articles.py\`, comparing against the existing one-stage D384 run using the same dataset metadata / article stream. Preserve all earlier run artifacts.
+
+### Validation status and open questions
+
+The implementation and CPU smoke coverage are committed. The smoke test exercises continuous Stage 1, strict weight transfer, sequential k-means calibration, one Stage-2 optimizer step, evaluation, and checkpoint writing. GitHub Actions for the current implementation commits were still running when this section was first recorded; update this status with the final CI result. No full model training or GPU run has been started by the assistant.
+
+Open empirical questions:
+1. Does continuous warm-up improve final L12 reconstruction and/or intermediate prefix reconstructions after quantization?
+2. Does Stage-1 duration 15k provide a useful initialization, or does it overfit / constrain the latent geometry?
+3. Is the initial sequential k-means calibration sample enough for stable L1 and later residual codebooks?
+4. How do token exposure and total compute compare to the one-stage 30k D384 baseline? Report Stage-1 and Stage-2 exposure separately as well as cumulative exposure.
+5. Does joint Stage-2 optimization preserve useful continuous latent structure, and which of \`best.pt\` / \`latest.pt\` is best on the full chunk-level and article-level validation streams?
+
+Until these evaluations are supplied, this two-stage method remains a documented and implemented experimental strategy, not an established improvement.
