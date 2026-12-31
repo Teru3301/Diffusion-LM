@@ -2470,3 +2470,77 @@ python scripts/train_ncm_tokenizer.py \
 
 **Статус:** A и B завершены; full validation по 3 654 sequences выполнен пользователем. Следующий запланированный run — C. Не заявлять, что GPU training/evaluation выполнялись ассистентом.
 
+## 13.21. Experiment C: Learned L1 без auxiliary CE — full validation (2026-12-31)
+
+Пользователь выполнил третий scratch run C и full validation на локальной CUDA машине. Обучение и evaluation не выполнялись ассистентом.
+
+### Конфигурация и training exposure
+
+- Run directory: `runs/ncm-russian-tokenizer-learned-l1-no-auxce-batch16-15k/`.
+- Fresh training, завершён на global_step 15 000; latest checkpoint: `checkpoints/latest.pt`; best checkpoint: `checkpoints/best.pt`.
+- `learned_l1_sampling=true`, `learned_l1_cascade=true`, cascade base 4.
+- `final_prefix_ce_weight=0` — auxiliary full-L12 CE выключен.
+- Остальные настройки совпадают с B: batch16, grad accumulation2 (effective32), EMA .9801, codebook4096, seed42, LR 3e-4, AdamW betas .9/.999, warmup1000, cosine schedule horizon100k, stop15000, BF16, legacy nested dropout, fine-drop .5/min keep1, K-means init 512×16=8192 sequences.
+- Журнал `metrics(3).jsonl`: 600 train events; на последнем шаге `examples_seen=479904`, `valid_tokens_seen=105648245`, LR=0.0002868950826686939. Это совпадает с training exposure B; с A/B практически matched.
+- Quick validation на step15k (512 sequences / 108 967 valid tokens): L12 CE=0.09788398, token accuracy=97.8746%, exact sequence accuracy=6.8359%, mean prefix CE=3.730258.
+
+### Full validation — A/B/C comparison
+
+C оценён на тех же 229 batches, 3 654 sequences и 802 310 valid tokens, что A и B.
+
+| Метрика | A: no L1 | C: L1, no aux CE | B: L1 + aux CE |
+|---|---:|---:|---:|
+| L12 CE ↓ | 0.12358168 | 0.10494500 | **0.07191500** |
+| L12 token accuracy ↑ | 97.4982% | 97.7586% | **98.4295%** |
+| L12 exact sequence accuracy ↑ | 4.5430% | 5.0629% | **8.8396%** |
+| Mean prefix CE ↓ | **3.65705780** | 3.80119489 | 3.79767414 |
+| Exact reconstructed sequences | 166 / 3654 | 185 / 3654 | **323 / 3654** |
+
+C против A (включение Learned L1 sampling + cascade при выключенном auxiliary CE):
+- L12 CE ниже на 15.08%.
+- L12 token accuracy выше на 0.2604 п.п.
+- Exact sequence accuracy выше на 0.5200 п.п. (19 дополнительных последовательностей).
+- Mean prefix CE хуже на 3.94%.
+
+C против B (выключение auxiliary CE при сохранённом Learned L1 sampling/cascade):
+- Без auxiliary CE L12 CE = 0.104945; с auxiliary CE B = 0.071915. Иными словами, B снижает CE на 31.47% относительно C.
+- B повышает token accuracy на 0.6709 п.п.
+- B повышает exact sequence accuracy на 3.7767 п.п.; число полностью реконструированных последовательностей растёт с 185 до 323, примерно в 1.75 раза.
+- Mean prefix CE почти не меняется: C=3.80119489, B=3.79767414 (B лучше всего на 0.00352, около 0.093%).
+
+### CE на каждом уровне по полной validation
+
+| Level | A CE ↓ | C CE ↓ | B CE ↓ |
+|---:|---:|---:|---:|
+| L1 | 7.56636 | 8.00177 | 7.94677 |
+| L2 | 7.10729 | 7.25600 | 7.24878 |
+| L3 | 6.49669 | 6.64525 | 6.64697 |
+| L4 | 5.68818 | 5.84527 | 5.82071 |
+| L5 | 4.65890 | 4.84392 | 4.81365 |
+| L6 | 3.73941 | 3.95370 | 3.94281 |
+| L7 | 2.96752 | 3.15295 | 3.14797 |
+| L8 | 2.13794 | 2.28672 | 2.28789 |
+| L9 | 1.56750 | 1.65083 | 1.68143 |
+| L10 | 1.08981 | 1.12321 | 1.17630 |
+| L11 | 0.74150 | 0.74978 | 0.78689 |
+| L12 | 0.12358 | 0.10495 | **0.07191** |
+
+Интерпретация:
+- A vs C показывает, что Learned L1 sampling/cascade без auxiliary CE даёт небольшой выигрыш на финальном L12 по сравнению с no-Learned-L1 control, но не улучшает общую prefix CE.
+- C vs B — наиболее чистое сравнение роли auxiliary CE при включённом Learned L1. На этом одном seed и при 15k steps auxiliary CE существенно улучшает L12 CE/accuracy/exact reconstruction, при этом средняя prefix CE практически не меняется.
+- Следовательно, основная часть разрыва B и C на финальном уровне связана с auxiliary CE, а не только с Learned L1 sampling/cascade. Это сильное экспериментальное свидетельство для данного recipe, но не универсальное причинное доказательство: для оценки устойчивости нужны независимые seeds и/или более длинные runs.
+
+### Codebook diagnostics C
+
+На полном validation:
+- L1: 728 из 4096 entries used (17.77% utilization), perplexity 299.38, effective utilization 7.31%.
+- L12: 4070 из 4096 entries used (99.37% utilization), perplexity 1241.34, effective utilization 30.31%.
+
+У C utilization и perplexity L1 близки к B (B: 780 entries, perplexity 292.38), а у A заметно ниже L1 activity (299 entries, perplexity 63.45). Это подтверждает, что C фактически использует Learned-L1 кодбук в схожем режиме с B; однако codebook diagnostics сами по себе не объясняют улучшение финальной реконструкции.
+
+### Итог трёх matched 15k runs
+
+При приоритете финальной реконструкции предпочтительна конфигурация B (Learned L1 + auxiliary CE=1): она лучшая по L12 CE, token accuracy и exact sequence accuracy среди A/B/C. При этом prefix CE у A ниже, а у B и C практически одинаковая. Результат C уточняет первоначальную гипотезу: Learned L1 сам по себе даёт умеренный выигрыш по L12 против A, а auxiliary CE даёт основную дополнительную прибавку B над C.
+
+До выбора окончательного recipe желательно повторить C/B с другим seed или сравнить auxiliary weights (например, 0.5 и 1.0) на matched runs. Не менять существующие checkpoint/run directories; новые эксперименты запускать в новых каталогах. Не заявлять, что GPU training/evaluation выполнялись ассистентом.
+
