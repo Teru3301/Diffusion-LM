@@ -72,6 +72,7 @@ def validate_reused_tokenizer_metadata(source_metadata: dict, args) -> None:
         "dataset_name": DATASET_NAME,
         "dataset_config": DATASET_CONFIG,
         "dataset_revision": args.revision,
+        "vocab_size": args.vocab_size,
         "source_split": "train",
         "source_language": "ru",
         "validation_percent": args.validation_percent,
