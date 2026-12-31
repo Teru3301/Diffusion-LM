@@ -20,6 +20,8 @@ class ResidualQuantizerOutput:
     commitment_loss: Tensor
     perplexities: tuple[Tensor, ...]
     selected_levels: int
+    z_hat_st: Tensor
+    residual_inputs: tuple[Tensor, ...]
 
 
 class EMAVectorQuantizer(nn.Module):
@@ -447,6 +449,7 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         z: Tensor,
         valid_mask: Tensor | None = None,
         selected_levels: int | None = None,
+        collect_residuals: bool = False,
     ) -> ResidualQuantizerOutput:
         """Quantize all levels and optionally select a prefix for text decoding.
 
@@ -483,10 +486,22 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         level_indices: list[Tensor] = []
         prefixes: list[Tensor] = []
         perplexities: list[Tensor] = []
+        residual_inputs: list[Tensor] = []
         loss = target.new_zeros(())
 
         for level_index, level_length in enumerate(self.levels):
             level_input = self._downsample(residual, level_length)
+            if collect_residuals:
+                # The forward value exactly matches the detached residual used
+                # by quantization. The straight-through path lets an optional
+                # auxiliary loss shape the encoder without changing code
+                # assignments or the residual decomposition itself.
+                residual_st = target + (residual - target).detach()
+                residual_input_st = self._downsample(residual_st, level_length)
+                level_input_for_loss = residual_input_st + (
+                    level_input - residual_input_st
+                ).detach()
+                residual_inputs.append(level_input_for_loss)
             level_valid = self._resize_valid_mask(valid_mask, level_length)
             quantized_level, indices, perplexity = self.codebooks[level_index](
                 level_input, valid_mask=level_valid
@@ -540,16 +555,20 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
                 )
         chosen = prefixes[selected_levels - 1].to(z.dtype)
         z_q = z + (chosen - z).detach()
+        z_hat = prefixes[-1]
+        z_hat_st = z + (z_hat.to(z.dtype) - z).detach()
         indices_packed = torch.cat(level_indices, dim=1)
         return ResidualQuantizerOutput(
             z_q=z_q,
-            z_hat=prefixes[-1],
+            z_hat=z_hat,
             indices=indices_packed,
             level_indices=tuple(level_indices),
             prefixes=tuple(prefixes),
             commitment_loss=loss,
             perplexities=tuple(perplexities),
             selected_levels=selected_levels,
+            z_hat_st=z_hat_st,
+            residual_inputs=tuple(residual_inputs),
         )
 
     @torch.no_grad()
