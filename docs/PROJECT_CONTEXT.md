@@ -2906,5 +2906,93 @@ python scripts/evaluate_ncm_articles.py \
 
 GitHub Actions run 53013233453 for HEAD `c3f2c7bda5ff95927d044ed0def5bb22e587311c` completed successfully: compileall passed and pytest **68 passed**. Earlier failed runs were from intermediate commits before the L1 schedule and provenance-test fixes; they are superseded by this successful HEAD run.
 
-GPU training and local checkpoint evaluation have **not** been run by the assistant. The next step is for the user to prepare the new data directory, run the NCM-128 training locally, and provide `metrics.jsonl`, full-validation JSON and article-level comparison JSON for analysis.
+После первоначальной записи этого плана пользователь выполнил NCM-128-D256 и NCM-128-D384 runs по 30 000 шагов. Их метрики и сравнительный анализ зафиксированы в разделе 13.26. Оба приложенных training journals содержат validation только на 512 последовательностях / 60 154 токенах; это quick validation, а не полный validation split. Полная evaluation обоих checkpoint и article-level comparison остаются следующей проверкой.
 
+
+
+## 13.26. NCM-128: controlled comparison of embed_dim 256 vs 384 (2026-12-31)
+
+Пользователь предоставил два training journal:
+- D256: `metrics(10).jsonl`, run directory `runs/ncm-russian-tokenizer-128-learned-l1-prefixce1-batch16-30k/`.
+- D384: `metrics(9).jsonl`, run directory `runs/ncm-russian-tokenizer-128-d384-learned-l1-prefixce1-batch16-30k/`; отдельно предоставленный `config.json` подтверждает `embed_dim=384`.
+
+Это matched width experiment для context 128. Намеренное отличие — ширина latent/hidden representation: D256 использует `embed_dim=256`, D384 — `embed_dim=384`; в обоих случаях 8 heads. Для D256 применяется конфигурация NCM-128, описанная в §13.25. Полный D256 `config.json` вместе с journal не был приложен; поэтому совпадение остальных архитектурных параметров следует считать основанным на принятой конфигурации §13.25 и общем training journal, а не на независимом diff двух config-файлов.
+
+### Общие условия и сопоставимость
+
+Оба журнала содержат по 1 200 train events (steps 25–30 000), 37 validation events и один `final_validation` event. В обоих runs:
+- context length 128; 12-level schedule `(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)`;
+- 12 codebooks по 4096 entries; Learned L1 sampling и cascade base 4;
+- physical batch 16, gradient accumulation 2, effective batch 32;
+- Adam betas 0.9 / 0.999; `legacy_nested_dropout`; `final_prefix_ce_weight=1.0`;
+- 30 000 optimizer steps и 959 888 examples seen;
+- final logged LR одинаковый: 0.0002868950826686939.
+
+Training exposure практически идентичен:
+- D256: 113 868 651 valid training tokens.
+- D384: 113 859 125 valid training tokens.
+- Разница: 9 526 tokens (около 0.0084% от exposure D256).
+
+Оба final validation events оценивают ровно 512 sequences и 60 154 valid tokens. Следовательно, validation sample size и число токенов совпадают; это значительно более прямое сравнение, чем сравнение с B/15k из §13.25. Однако 512 sequences — только subset, не полный validation split из 3 654 sequences.
+
+### Итоговые метрики на step 30k
+
+| Метрика | D256 | D384 | Лучше |
+|---|---:|---:|---|
+| L12 CE ↓ | **0.06513291** | 0.06875104 | D256 |
+| L12 token accuracy ↑ | **98.56369%** | 98.50883% | D256 |
+| L12 exact-sequence accuracy | 24.60938% (126/512) | 24.60938% (126/512) | одинаково |
+| Mean prefix CE ↓ | 3.80861375 | **3.75714250** | D384 |
+
+На final step D256 имеет L12 CE ниже на 0.00361814 (D384 выше примерно на 5.56% относительно D256) и token accuracy выше на 0.05486 процентного пункта. Это соответствует примерно 864 ошибочным токенам у D256 против 897 у D384 на данном validation subset; количество оценённых токенов — 60 154. Количество полностью восстановленных sequences одинаковое: 126 из 512.
+
+В противоположную сторону, D384 улучшает mean prefix CE на 0.05147 (примерно 1.35%). Значит увеличение ширины в этом run улучшило среднее качество реконструкции по префиксам уровней, но не улучшило финальную L12 reconstruction.
+
+### CE по уровням
+
+| Уровень | D256 CE ↓ | D384 CE ↓ | Преимущество |
+|---:|---:|---:|---|
+| L1 | 8.01337 | **7.93882** | D384 |
+| L2 | 7.19130 | **7.14864** | D384 |
+| L3 | 6.60281 | **6.59665** | D384 |
+| L4 | 5.81870 | **5.80286** | D384 |
+| L5 | 4.84302 | **4.78894** | D384 |
+| L6 | 4.01960 | **3.91332** | D384 |
+| L7 | 3.23670 | **3.14049** | D384 |
+| L8 | 2.25394 | **2.18706** | D384 |
+| L9 | 1.66455 | **1.59603** | D384 |
+| L10 | 1.17657 | **1.12228** | D384 |
+| L11 | 0.81768 | **0.78186** | D384 |
+| L12 | **0.06513** | 0.06875 | D256 |
+
+D384 показывает ниже CE на каждом из L1–L11, но теряет небольшое преимущество на финальном L12. По token accuracy D384 выше на L2–L11; D256 выше на L1 лишь на 0.0083 п.п. и на L12 на 0.0549 п.п. Наиболее заметные улучшения D384 по intermediate-level token accuracy — L10 (+1.31 п.п.), L11 (+1.15 п.п.) и L9 (+0.92 п.п.).
+
+Это указывает на более сильные промежуточные prefix reconstructions при D384, но не на улучшение конечной реконструкции.
+
+### Codebook diagnostics
+
+Diagnostics ниже рассчитаны на тех же validation subsets по 512 sequences, а не на полном validation split.
+
+| Диагностика | D256 L1 | D384 L1 | D256 L12 | D384 L12 |
+|---|---:|---:|---:|---:|
+| Used entries / 4096 | 223 | 200 | 3050 | 3047 |
+| Utilization | 5.44% | 4.88% | 74.46% | 74.39% |
+| Perplexity | 156.55 | 102.41 | 869.51 | 757.89 |
+| Effective utilization | 3.82% | 2.50% | 21.23% | 18.50% |
+
+D384 имеет ниже codebook perplexity и effective utilization на каждом из 12 уровней в этом sample. При этом число активных entries на L12 практически одинаково (3047 против 3050), поэтому это не свидетельство коллапса финального codebook. Скорее, assignments у D384 распределены менее равномерно. L1 остаётся слабым по utilization в обеих конфигурациях; у D384 показатели L1 ещё ниже.
+
+### Лучшие validation snapshots и выбор checkpoint
+
+По training journal у D256 минимальный наблюдавшийся `val_final_ce` был на step 27 916: 0.05903718, token accuracy 98.60358%, exact-sequence accuracy 23.04688%, mean prefix CE 3.83922. Последний step-30k snapshot имеет CE 0.06513291 и exact-sequence accuracy 24.60938%.
+
+У D384 лучший зафиксированный `val_final_ce` пришёлся на step 30 000 и равен 0.06875104. Не смешивать best quick-validation snapshot D256 на step 27 916 с last checkpoint D384 на step 30 000 при сравнении latest checkpoints. Эти значения получены на quick validation subset и не заменяют full validation.
+
+### Интерпретация и статус
+
+1. Это почти token-exposure-matched width comparison: steps, examples, validation sequences/tokens и основные train recipe fields совпадают; разница в training token exposure составляет всего 0.0084%.
+2. На данном validation subset D384 улучшает все prefix CE с L1 по L11 и mean prefix CE, а также token accuracy на L2–L11. Это аргумент в пользу лучшей промежуточной реконструкции при большей ширине.
+3. D256 остаётся лучше по финальному L12 CE и token accuracy; exact-sequence accuracy на последнем checkpoint одинакова. Следовательно, D384 не показал преимущества по конечной реконструкции.
+4. Увеличение embed_dim с 256 до 384 не даёт однозначного выигрыша. По текущей выборке D256 — provisional reference для final L12 reconstruction; D384 — интересный вариант, если важна самостоятельная реконструкция промежуточных префиксов.
+5. Нельзя объявлять D256 окончательным победителем: разница L12 token accuracy мала (0.0549 п.п.), validation содержит только 512 sequences, а оба журнала не содержат full-split reconstruction evaluation. Нужны full validation обоих `latest.pt` на одном split, затем article-level CER/WER и exact-article accuracy. Желательно повторить сравнительный width experiment с несколькими seed, прежде чем закреплять архитектурный выбор.
+6. Raw `metrics(9).jsonl` и `metrics(10).jsonl` и checkpoint-файлы остаются пользовательскими локальными артефактами; в канонический документ внесены воспроизводимые run paths, сводные метрики и ограничения сравнения. Обучение и evaluation выполнял пользователь; ассистент анализировал предоставленные журналы и не запускал GPU training или локальные checkpoints.
