@@ -15,21 +15,26 @@ def _moment_statistics(
     sample_count: int,
     preserve_scale: bool,
     eps: float,
+    mean_weight: float = 1.0,
+    variance_weight: float = 1.0,
+    correlation_weight: float = 1.0,
 ) -> tuple[Tensor, dict[str, Tensor]]:
     """Build differentiable moment losses from a mean and covariance matrix."""
     zero = mean.sum() * 0.0
     mean_loss = mean.square().mean()
 
     if sample_count < 2:
+        total = mean_weight * mean_loss
         stats = {
-            "moment_loss": mean_loss,
+            "moment_loss": total,
+            "mean_loss": mean_loss,
             "mean_rms": mean_loss.sqrt(),
             "variance_mean": zero,
             "target_variance": zero,
             "variance_loss": zero,
             "correlation_loss": zero,
         }
-        return mean_loss, stats
+        return total, stats
 
     variance = torch.diagonal(covariance).clamp_min(eps)
     if preserve_scale:
@@ -57,9 +62,14 @@ def _moment_statistics(
     else:
         correlation_loss = zero
 
-    total = mean_loss + variance_loss + correlation_loss
+    total = (
+        mean_weight * mean_loss
+        + variance_weight * variance_loss
+        + correlation_weight * correlation_loss
+    )
     stats = {
         "moment_loss": total,
+        "mean_loss": mean_loss,
         "mean_rms": mean_loss.sqrt(),
         "variance_mean": variance.mean(),
         "target_variance": target_variance,
@@ -75,6 +85,9 @@ def gaussian_moment_regularizer(
     *,
     preserve_scale: bool = False,
     eps: float = 1e-5,
+    mean_weight: float = 1.0,
+    variance_weight: float = 1.0,
+    correlation_weight: float = 1.0,
 ) -> tuple[Tensor, dict[str, Tensor]]:
     """Penalize nonzero mean, non-isotropic channel variance, and correlation.
 
@@ -86,6 +99,12 @@ def gaussian_moment_regularizer(
             variance as the target. This keeps a residual level's overall
             energy while encouraging equal channel variances.
         eps: Positive lower bound for covariance-derived denominators.
+        mean_weight: Independent coefficient for the zero-mean penalty.
+        variance_weight: Independent coefficient for the per-channel
+            variance penalty.
+        correlation_weight: Independent coefficient for the off-diagonal
+            correlation penalty. Set components to zero for controlled
+            ablations (centering/variance, decorrelation, or combined).
 
     Returns:
         A scalar loss and differentiable scalar diagnostics. With
@@ -102,6 +121,9 @@ def gaussian_moment_regularizer(
         raise ValueError("vectors must have a non-empty feature dimension")
     if not math.isfinite(eps) or eps <= 0:
         raise ValueError("eps must be finite and positive")
+    weights = (mean_weight, variance_weight, correlation_weight)
+    if any(not math.isfinite(weight) or weight < 0 for weight in weights):
+        raise ValueError("Gaussian moment weights must be finite and non-negative")
     if valid_mask is None:
         valid_mask = torch.ones(
             vectors.shape[:2], device=vectors.device, dtype=torch.bool
@@ -120,6 +142,7 @@ def gaussian_moment_regularizer(
                 name: zero
                 for name in (
                     "moment_loss",
+                    "mean_loss",
                     "mean_rms",
                     "variance_mean",
                     "target_variance",
@@ -145,6 +168,9 @@ def gaussian_moment_regularizer(
             sample_count=selected.shape[0],
             preserve_scale=preserve_scale,
             eps=eps,
+            mean_weight=mean_weight,
+            variance_weight=variance_weight,
+            correlation_weight=correlation_weight,
         )
 
 
@@ -196,6 +222,7 @@ class GaussianMomentAccumulator:
             return {
                 "count": 0.0,
                 "moment_loss": 0.0,
+                "mean_loss": 0.0,
                 "mean_rms": 0.0,
                 "variance_mean": 0.0,
                 "target_variance": 0.0,
