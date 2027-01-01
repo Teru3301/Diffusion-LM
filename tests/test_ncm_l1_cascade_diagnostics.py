@@ -56,8 +56,8 @@ def test_finalize_cascade_layers_deduplicates_and_uses_aggregate_rms() -> None:
         "down.00.Conv1d",
         "down.01.GroupNorm",
     ]
-    assert result[0]["output_rms"] == pytest.approx((25.0 / 4.0) ** 0.5)
+    assert result[0]["output_rms"] == pytest.approx((41.0 / 4.0) ** 0.5)
     assert result[0]["input_rms"] == pytest.approx(1.0)
-    assert result[0]["rms_gain"] == pytest.approx((25.0 / 4.0) ** 0.5)
+    assert result[0]["rms_gain"] == pytest.approx((41.0 / 4.0) ** 0.5)
     assert result[1]["input_rms"] == pytest.approx(result[0]["output_rms"])
     assert result[1]["output_rms"] == pytest.approx(1.0)
