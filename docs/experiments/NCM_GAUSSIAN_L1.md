@@ -1,6 +1,6 @@
 # Журнал экспериментов: гауссовская регуляризация и каскад L1 в NCM
 
-> **ЖУРНАЛ РЕШЕНИЙ И ЭКСПЕРИМЕНТОВ — GAUSSIAN / L1.** Здесь собраны эксперименты по формированию распределения непрерывных латентов, Gaussian shaping, диагностике остаточного потока L1, GroupNorm и схлопыванию ранга/кодовой книги.
+> **ЖУРНАЛ РЕШЕНИЙ И ЭКСПЕРИМЕНТОВ — GAUSSIAN / L1.** Здесь собраны эксперименты по формированию распределения непрерывных латентов, гауссовская регуляризация, диагностике остаточного потока L1, GroupNorm и схлопыванию ранга/кодовой книги.
 >
 > Это история исследований, а не автоматически действующая спецификация. Текущие архитектурные требования находятся в [ARCHITECTURE.md](../ARCHITECTURE.md).
 
@@ -23,9 +23,9 @@
 Z_{12} \approx \mathcal{N}(0,I).
 \]
 
-Здесь \(Z_{12}\) — **фактический финальный кумулятивный тензор выхода NCM после всех 12 уровней**: результат объединения вкладов всех уровней с учётом существующих residual transforms, upsampling и прочих операций quantizer. Это именно непрерывные векторы, которые будут переданы следующей модели, а не индексы кодовая книга и не входные residual-векторы последнего уровня.
+Здесь \(Z_{12}\) — **фактический финальный кумулятивный тензор выхода NCM после всех 12 уровней**: результат объединения вкладов всех уровней с учётом существующих residual transforms, повышение разрешения и прочих операций quantizer. Это именно непрерывные векторы, которые будут переданы следующей модели, а не индексы кодовая книга и не входные residual-векторы последнего уровня.
 
-Вторичная желательная цель — по возможности приблизить к Gaussian и отдельные residual-векторы \(r_l\), поступающие на вход соответствующего кодовая книга на каждом уровне \(l=1,\ldots,12\). Это отдельные распределения: \(r_l\) формируется после downsampling и вычитания вкладов предыдущих уровней, поэтому его нельзя отождествлять с финальным кумулятивным \(Z_{12}\).
+Вторичная желательная цель — по возможности приблизить к Gaussian и отдельные residual-векторы \(r_l\), поступающие на вход соответствующего кодовая книга на каждом уровне \(l=1,\ldots,12\). Это отдельные распределения: \(r_l\) формируется после понижение разрешения и вычитания вкладов предыдущих уровней, поэтому его нельзя отождествлять с финальным кумулятивным \(Z_{12}\).
 
 Приоритеты:
 1. Сначала сохранить информацию и добиться приемлемого Gaussian-приближения именно для финального \(Z_{12}\).
@@ -49,12 +49,12 @@ Z_{12} \approx \mathcal{N}(0,I).
 
 **Дополнительные объекты — residual-векторы каждого уровня.**
 
-Для каждого уровня \(l\) отдельно измерять и, если возможно, приближать распределение residual-векторов \(r_l\), фактически поступающих на вход соответствующего кодовая книга после предусмотренных downsampling и residual subtraction. В идеале каждый уровень имеет хорошо обусловленное, центрированное и Gaussian-подобное распределение. Не следует заранее требовать одинаковую единичную covariance для всех \(r_l\): масштабы и энергетика residual-уровней могут отличаться. Целевую covariance/масштаб для каждого уровня следует определить по базовый вариант и проверить абляциями.
+Для каждого уровня \(l\) отдельно измерять и, если возможно, приближать распределение residual-векторов \(r_l\), фактически поступающих на вход соответствующего кодовая книга после предусмотренных понижение разрешения и residual subtraction. В идеале каждый уровень имеет хорошо обусловленное, центрированное и Gaussian-подобное распределение. Не следует заранее требовать одинаковую единичную covariance для всех \(r_l\): масштабы и энергетика residual-уровней могут отличаться. Целевую covariance/масштаб для каждого уровня следует определить по базовый вариант и проверить абляциями.
 
 **Не путать три разных объекта:**
 - \(Z_{12}\): финальный кумулятивный непрерывный выход после всех 12 уровней — основная Gaussian-цель;
 - \(r_l\): отдельный непрерывный residual на входе кодовая книга уровня \(l\) — дополнительная Gaussian-цель;
-- discrete code indices / assignment frequencies: дискретные назначения в кодовая книгаs — не Gaussian-объект.
+- discrete code indices / assignment frequencies: дискретные назначения в кодовые книги — не Gaussian-объект.
 
 Gaussian не является uniform distribution. Более того, Gaussian-подобные маргинальные распределения отдельных векторов не означают, что последовательность векторов должна стать независимой или потерять временную/позиционную структуру. Не навязывать независимость между позициями: следующая модель должна по-прежнему получать полезные зависимости и информацию последовательности.
 
@@ -73,7 +73,7 @@ Gaussian не является uniform distribution. Более того, Gaussi
 Реализован начальный **moment matching**, а не полноценное matching всей Gaussian density:
 
 - Для финального кумулятивного выхода после L12 применяется loss на zero mean, unit per-channel variance и reduced off-diagonal correlation. Forward value loss-input совпадает с фактическим quantized output; отдельный straight-through gradient path передаёт градиент к Энкодер и trainable contribution transforms.
-- Для residual inputs каждого уровня добавлен отдельный опциональный loss. Он вычисляется по фактическим downsampled residual vectors, поступающим в соответствующий кодовая книга. Каждый уровень считается отдельно; residual loss сохраняет свой средний variance level-specific (стремится к isotropic covariance с текущим средним масштабом уровня), а не принуждает все уровни к единичной дисперсии.
+- Для residual inputs каждого уровня добавлен отдельный опциональный loss. Он вычисляется по фактическим downsampled остаточные векторы, поступающим в соответствующий кодовая книга. Каждый уровень считается отдельно; residual loss сохраняет свой средний variance level-specific (стремится к isotropic covariance с текущим средним масштабом уровня), а не принуждает все уровни к единичной дисперсии.
 - Padding positions исключаются из loss и validation statistics.
 - Финальный и residual Gaussian losses имеют независимые weights, общую линейную ramp-up и по умолчанию выключены, чтобы запуск без новых флагов сохранял прежний Stage-2 целевая функция.
 - Validation statistics вычисляются накоплением глобальных sufficient statistics по validation stream в CPU float64; per-minibatch covariance не усредняются как будто они глобальная covariance.
@@ -82,12 +82,12 @@ CLI для Stage 2:
 
 - `--gaussian-final-weight`: вес moment matching финального L12 output; default `0.0`.
 - `--gaussian-residual-weight`: общий вес среднего moment loss по уровням L1–L12; default `0.0`.
-- `--gaussian-ramp-steps`: число optimizer steps для линейного включения Gaussian loss; default `2000`, значение `0` включает вес сразу.
+- `--gaussian-ramp-steps`: число шаги оптимизатора для линейного включения Gaussian loss; default `2000`, значение `0` включает вес сразу.
 - `--stage1-checkpoint`: путь к существующему continuous Stage-1 контрольная точка; при передаче этого аргумента Stage 1 пропускается. Script проверяет наличие файла, совместимость model config и совпадение dataset metadata (если оно сохранено в контрольная точка).
 
-Для controlled Stage-2 ablation следует использовать новый `--run-dir`, чтобы не затронуть старые контрольная точкаs/metrics, и один и тот же Stage-1 `best.pt` для базовый вариант и Gaussian variants. Сначала измерить loss/gradient scales и подобрать малый положительный weight; значение lambda в качестве оптимального не зафиксировано и не должно угадываться. Residual weight следует испытывать отдельно после проверки финального-output-only варианта.
+Для controlled Stage-2 ablation следует использовать новый `--run-dir`, чтобы не затронуть старые контрольные точки/metrics, и один и тот же Stage-1 `best.pt` для базовый вариант и Gaussian variants. Сначала измерить loss/gradient scales и подобрать малый положительный weight; значение lambda в качестве оптимального не зафиксировано и не должно угадываться. Residual weight следует испытывать отдельно после проверки финального-output-only варианта.
 
-**Проверки:** GitHub Actions run #73 для commit `85cd9d1510fb7e7105220fdf36354b5079fc99f7` завершился success: compileall и полный pytest прошли, включая тесты Gaussian regularizer, padding mask, accumulator, straight-through gradient path и Stage-2 smoke run с обеими Gaussian losses. После этого добавлена возможность Stage-2-only запуска с существующим Stage-1 контрольная точка; GitHub Actions run #75 для commit `fca6c87d55684a226617b53c9903c3db34d0bed7` завершился success (run #75: dependency installation, compileall и полный pytest). Полноценное обучение на GPU и оценка реальных NCM контрольная точкаs ещё не проводились. Успешный CPU smoke/CI не доказывает улучшение Gaussian geometry или downstream model quality.
+**Проверки:** GitHub Actions run #73 для commit `85cd9d1510fb7e7105220fdf36354b5079fc99f7` завершился success: compileall и полный pytest прошли, включая тесты Gaussian regularizer, padding mask, accumulator, straight-through gradient path и Stage-2 smoke run с обеими Gaussian losses. После этого добавлена возможность Stage-2-only запуска с существующим Stage-1 контрольная точка; GitHub Actions run #75 для commit `fca6c87d55684a226617b53c9903c3db34d0bed7` завершился success (run #75: dependency installation, compileall и полный pytest). Полноценное обучение на GPU и оценка реальных NCM контрольные точки ещё не проводились. Успешный CPU smoke/CI не доказывает улучшение Gaussian geometry или downstream model quality.
 
 ### Реализация этапа 1 — абляции гауссовской регуляризации до квантования
 
@@ -96,7 +96,7 @@ CLI для Stage 2:
 - Branch: dev/ncm-stage1-gaussian-ablation.
 - Base: dev/ncm-stage2-gaussian-output at fca6c87d55684a226617b53c9903c3db34d0bed7.
 - Current реализация commit при записи этого раздела: 82af706e39085c43fccdb79c9fc1de5cb27e3082.
-- Изменены: cdlm/ncm_токенизатор/gaussian.py, scripts/train_ncm_two_stage.py, tests/test_ncm_two_stage_обучение.py, .github/workflows/ncm-токенизатор-checks.yml.
+- Изменены: cdlm/ncm_tokenizer/gaussian.py, scripts/train_ncm_two_stage.py, tests/test_ncm_two_stage_training.py, .github/workflows/ncm-tokenizer-checks.yml.
 
 Эта абляция применяется **к непрерывным энкодер latents Stage 1 до residual quantization**. Она исследует, помогает ли предварительная геометрическая подготовка latent space последующей k-means calibration и Stage-2 residual VQ. Она не заменяет и не гарантирует Gaussian-распределение финального кумулятивного выхода \(Z_{12}\): для него остаётся отдельный Stage-2 loss из предыдущей реализации.
 
@@ -124,9 +124,9 @@ CLI:
 - --stage1-gaussian-correlation-weight: вес decorrelation penalty, default 0.0.
 - --stage1-gaussian-ramp-steps: ramp-up для Stage-1 loss, default 2000; 0 включает веса сразу.
 - --stage1-gaussian-диагностика: считать глобальные validation-статистики latent vectors даже при нулевых loss weights.
-- --stage1-only: выполнить Stage 1, сохранить best/latest контрольная точкаs и выйти до Stage 2.
+- --stage1-only: выполнить Stage 1, сохранить best/latest контрольные точки и выйти до Stage 2.
 
-Без заданных положительных весов Stage-1 целевая функция остаётся исходным реконструкция CE. Новые поля metadata сохраняются в Stage-1 контрольная точка; структура энкодер/декодер state dict не меняется, и перенос старых/новых Stage-1 контрольная точкаs в Stage 2 остаётся strict по model config.
+Без заданных положительных весов Stage-1 целевая функция остаётся исходным реконструкция CE. Новые поля metadata сохраняются в Stage-1 контрольная точка; структура энкодер/декодер state dict не меняется, и перенос старых/новых Stage-1 контрольные точки в Stage 2 остаётся strict по model config.
 
 Предусмотренные controlled ablations:
 
@@ -135,18 +135,18 @@ CLI:
 3. **Decorrelation:** ненулевой correlation weight, mean и variance weights равны нулю.
 4. **Combined:** ненулевые все три веса.
 
-Коэффициенты намеренно не зафиксированы как рекомендуемые или оптимальные. Сначала следует выполнить базовый вариант диагностика и сравнить масштабы CE и каждого unweighted moment component; затем начать с малых коэффициентов и ramp-up. Для всех вариантов использовать разные run directories, одинаковые data revision/split, токенизатор, Stage-1 расписание и seed. --stage1-only позволяет получить сопоставимые Stage-1 контрольная точкаs; затем Stage 2 запускается отдельно через существующий --stage1-контрольная точка с одинаковым Stage-2 recipe. В Stage-2 Gaussian weights оставить нулевыми, если эксперимент измеряет именно эффект Stage-1 инициализации.
+Коэффициенты намеренно не зафиксированы как рекомендуемые или оптимальные. Сначала следует выполнить базовый вариант диагностика и сравнить масштабы CE и каждого unweighted moment component; затем начать с малых коэффициентов и ramp-up. Для всех вариантов использовать разные каталоги запусков, одинаковые data revision/split, токенизатор, Stage-1 расписание и seed. --stage1-only позволяет получить сопоставимые Stage-1 контрольные точки; затем Stage 2 запускается отдельно через существующий --stage1-контрольная точка с одинаковым Stage-2 recipe. В Stage-2 Gaussian weights оставить нулевыми, если эксперимент измеряет именно эффект Stage-1 инициализации.
 
 Validation диагностика для Stage 1 используют глобальный accumulator по всей выбранной validation-выборке (CPU float64 sufficient statistics): mean, variance, covariance-derived correlation и count. Это не усреднение covariance minibatch.
 
-**Проверки:** новые тесты покрывают независимое включение mean/variance/correlation components, parser defaults и Stage-1-only mode, контрольная точка metadata, validation диагностика и CPU smoke обучение с включённым Stage-1 Gaussian loss. GitHub Actions run #76 для commit 82af706e39085c43fccdb79c9fc1de5cb27e3082 завершился success: dependency installation, compileall и полный pytest прошли. GPU обучение, k-means calibration и сравнение Stage-2 качества на реальных Stage-1 ablation контрольная точкаs ещё не проводились.
+**Проверки:** новые тесты покрывают независимое включение mean/variance/correlation components, parser defaults и Stage-1-only mode, метаданные контрольной точки, validation диагностика и CPU smoke обучение с включённым Stage-1 Gaussian loss. GitHub Actions run #76 для commit 82af706e39085c43fccdb79c9fc1de5cb27e3082 завершился success: dependency installation, compileall и полный pytest прошли. GPU обучение, k-means calibration и сравнение Stage-2 качества на реальных Stage-1 ablation контрольные точки ещё не проводились.
 
 ### Этап 0 — измерить исходные распределения
 
 До добавления регуляризации сохранить диагностический базовый вариант на одинаковом достаточно большом наборе данных:
 
 1. Для финального \(Z_{12}\) измерить mean по каналам, variance, covariance/correlation matrix, нормы векторов и масштабы по позициям/примерам.
-2. Для каждого residual-входа \(r_1,\ldots,r_{12}\) отдельно измерить mean, variance, covariance/correlation, нормы и масштабы. Считать именно фактические тензоры, поступающие на вход соответствующего кодовая книга после downsampling и вычитания предыдущих вкладов.
+2. Для каждого residual-входа \(r_1,\ldots,r_{12}\) отдельно измерить mean, variance, covariance/correlation, нормы и масштабы. Считать именно фактические тензоры, поступающие на вход соответствующего кодовая книга после понижение разрешения и вычитания предыдущих вкладов.
 3. При необходимости отдельно измерить промежуточные кумулятивные префикс outputs после L1, L2, ... L11, но не путать их с residual-входами этих уровней.
 4. Зафиксировать начальную k-means distortion и по уровням диагностика кодовых книг, чтобы видеть, как изменение распределений влияет на quantization.
 5. Проверить, какие свойства уже обеспечиваются GroupNorm и текущей логикой quantizer.
@@ -226,7 +226,7 @@ L_{\text{residual}}=\sum_{l=1}^{12}\lambda_l L_{\text{Gaussian}}(r_l).
 5. Достаточно ли moment matching или нужно полноценное distribution matching / отдельный Gaussianizing Adapter?
 6. Сохраняются ли межпозиционные и семантические зависимости, необходимые следующей модели, после Gaussian-регуляризации отдельных векторов?
 
-**Текущий статус:** Stage-2 Gaussian moment regularization реализован в `dev/ncm-stage2-gaussian-output`; Stage-1 continuous-latent moment ablations реализованы отдельно в `dev/ncm-stage1-gaussian-ablation`. Stage 1 формирует геометрию энкодер latents до VQ; Stage 2 отдельно формирует финальный кумулятивный выход \(Z_{12}\) и опционально residual-векторы. Stage-2 CPU CI run #75 завершился success. Stage-1 CPU CI run #76 завершился success; GPU обучение и сравнительное downstream evaluation ещё не проводились. Эмпирическое преимущество Gaussian shaping не установлено.
+**Текущий статус:** Stage-2 Gaussian moment regularization реализован в `dev/ncm-stage2-gaussian-output`; Stage-1 continuous-latent moment ablations реализованы отдельно в `dev/ncm-stage1-gaussian-ablation`. Stage 1 формирует геометрию энкодер latents до VQ; Stage 2 отдельно формирует финальный кумулятивный выход \(Z_{12}\) и опционально residual-векторы. Stage-2 CPU CI run #75 завершился success. Stage-1 CPU CI run #76 завершился success; GPU обучение и сравнительное downstream evaluation ещё не проводились. Эмпирическое преимущество гауссовская регуляризация не установлено.
 
 
 ## 13.29. Согласованный план двух экспериментов по гауссовской регуляризации NCM-128-D384 (2027-01-01)
@@ -246,8 +246,8 @@ L_{\text{residual}}=\sum_{l=1}^{12}\lambda_l L_{\text{Gaussian}}(r_l).
 - **EXP-3** соответствует ранее определённому Stage-1 эксперимент 3: --stage1-gaussian-mean-weight 0.0, --stage1-gaussian-variance-weight 0.0; положительный --stage1-gaussian-correlation-weight.
 - **В обоих запусках Stage 2:** положительный --gaussian-final-weight для moment matching финального Z12; --gaussian-residual-weight 0.0. Residual regularization L1–L12 намеренно выключена, чтобы текущая серия проверяла одну и ту же Stage-2 цель и не смешивала дополнительный фактор.
 - Значение --gaussian-final-weight должно быть одинаковым в EXP-2 и EXP-3. Все остальные параметры, seed, dataset revision/splits, k-means calibration, batch sizes, обучение steps, optimizer/расписаниеr и evaluation protocol должны совпадать.
-- Общие параметры сохраняются из D384 recipe §13.27: context 128, embed dimension 384, 12 levels, кодовая книга size 4096 per level, batch 16, gradient accumulation 2, Stage 1 15,000 optimizer steps, Stage 2 30,000 optimizer steps, seed 42, AdamW LR 3e-4, k-means calibration 512 batches × 16, at most 8,192 vectors and 10 iterations.
-- Ramp-up по умолчанию: 2,000 optimizer steps отдельно в каждой стадии (--stage1-gaussian-ramp-steps 2000, --gaussian-ramp-steps 2000).
+- Общие параметры сохраняются из D384 recipe §13.27: context 128, embed dimension 384, 12 levels, кодовая книга size 4096 per level, batch 16, накопление градиента 2, Stage 1 15,000 шаги оптимизатора, Stage 2 30,000 шаги оптимизатора, seed 42, AdamW LR 3e-4, k-means calibration 512 batches × 16, at most 8,192 vectors and 10 iterations.
+- Ramp-up по умолчанию: 2,000 шаги оптимизатора отдельно в каждой стадии (--stage1-gaussian-ramp-steps 2000, --gaussian-ramp-steps 2000).
 
 ### Коэффициенты регуляризации
 
@@ -259,11 +259,11 @@ L_{\text{residual}}=\sum_{l=1}^{12}\lambda_l L_{\text{Gaussian}}(r_l).
 4. Stage-2 residual weight строго равен нулю в этой серии.
 5. Если для обоснованного выбора коэффициентов нужны дополнительные gradient-scale диагностика, их следует выполнить отдельным calibration step; текущая реализация автоматически не подбирает lambda и не должна считаться измеряющей независимые gradient norms всех компонентов.
 
-Каждый run автоматически сохраняет фактические аргументы запуска в config.json, параметры Gaussian shaping — в контрольная точка metadata, а train/метрики валидации — в stage1/metrics.jsonl и stage2/metrics.jsonl. Использовать разные run directories; не перезаписывать артефакты предыдущих запусков.
+Каждый run автоматически сохраняет фактические аргументы запуска в config.json, параметры гауссовская регуляризация — в метаданные контрольной точки, а train/метрики валидации — в stage1/metrics.jsonl и stage2/metrics.jsonl. Использовать разные каталоги запусков; не перезаписывать артефакты предыдущих запусков.
 
 ### Кодовая база
 
-Оба варианта поддерживаются в ветке dev/ncm-stage1-gaussian-ablation, которая основана на dev/ncm-stage2-gaussian-output и содержит обе реализации Gaussian shaping. Основной entry point: scripts/train_ncm_two_stage.py. Для этой серии не требуется менять код; запускаются две конфигурации одного и того же trainer.
+Оба варианта поддерживаются в ветке dev/ncm-stage1-gaussian-ablation, которая основана на dev/ncm-stage2-gaussian-output и содержит обе реализации гауссовская регуляризация. Основной entry point: scripts/train_ncm_two_stage.py. Для этой серии не требуется менять код; запускаются две конфигурации одного и того же trainer.
 
 ### Получение ветки и подготовка окружения
 
@@ -354,11 +354,11 @@ python scripts/train_ncm_two_stage.py \
   --gaussian-ramp-steps 2000
 ```
 
-The two commands intentionally use the same Stage-2 Gaussian целевая функция and обучение recipe. The different Stage-1 контрольная точкаs then initialize their respective Stage-2 runs through the trainer's normal strict weight-transfer and sequential residual k-means calibration path.
+The two commands intentionally use the same Stage-2 Gaussian целевая функция and обучение recipe. The different Stage-1 контрольные точки then initialize their respective Stage-2 runs through the trainer's normal strict weight-transfer and sequential residual k-means calibration path.
 
 ### Полная оценка результатов после каждого запуска
 
-После завершения каждого обучения запускать evaluation на полном валидационная выборка. Ниже для EXP-2; для EXP-3 заменить имя run directory на ncm-gaussian-exp3-stage1-correlation-stage2-final.
+После завершения каждого обучения запускать evaluation на полном валидационная выборка. Ниже для EXP-2; для EXP-3 заменить имя каталог запуска на ncm-gaussian-exp3-stage1-correlation-stage2-final.
 
 ```bash
 source .venv/bin/activate
@@ -386,8 +386,8 @@ python scripts/evaluate_ncm_articles.py \
 ### Что сравнивать
 
 - Stage 1: validation CE, точность токенов, точность совпадения всей последовательности, val_gaussian_latents_* (mean, variance, correlation и count), train реконструкция/Gaussian component losses и фактический ramp factor.
-- Stage 2: final L12 CE/точность токенов/sequence accuracy, mean префикс accuracy/CE, val_gaussian_final_* диагностика для Z12, commitment loss, кодовая книга utilization/perplexity и k-means distortion.
-- Обе стадии: examples seen, valid tokens seen, optimizer steps, wall-clock/compute (если фиксируется), идентичность dataset metadata, токенизатор, seed и одинаковые validation files.
+- Stage 2: final L12 CE/точность токенов/sequence accuracy, mean префикс accuracy/CE, val_gaussian_final_* диагностика для Z12, потери привязки, кодовая книга utilization/perplexity и k-means distortion.
+- Обе стадии: examples seen, valid tokens seen, шаги оптимизатора, wall-clock/compute (если фиксируется), идентичность dataset metadata, токенизатор, seed и одинаковые validation files.
 - Итоговая проверка: оба полных chunk-level и на уровне статей evaluation outputs. Сохранить исходные best.pt, latest.pt, config.json, metrics.jsonl и evaluation JSON для обоих вариантов.
 
 **Статус:** решение о двух конфигурациях зафиксировано; код уже содержит необходимые Stage-1 и Stage-2 флаги. Численные lambda остаются открытыми до калибровки. GPU-запуски этих двух конфигураций ещё не выполнены, поэтому сравнительный результат пока отсутствует.
@@ -397,14 +397,14 @@ python scripts/evaluate_ncm_articles.py \
 
 ### Статус запуска и источники
 
-**EXP-2 (Stage 1 centering + variance; Stage 2 final Z12 Gaussian regularization) выполнен на всех запланированных optimizer steps.**
+**EXP-2 (Stage 1 centering + variance; Stage 2 final Z12 Gaussian regularization) выполнен на всех запланированных шаги оптимизатора.**
 
 - Run directory по протоколу: `runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final`.
 - Stage 1: 15,000 / 15,000 шагов, фаза `continuous`.
 - Stage 2: 30,000 / 30,000 шагов, фаза `quantized`.
 - Validation в обоих логах: 60,154 токена и 512 последовательностей.
 - Переданные пользователем логи: `metrics(20270101-010732).jsonl` (Stage 1, 616 записей) и `metrics(20270101-010736).jsonl` (Stage 2, 1,231 записей).
-- Сводные результаты ниже внесены в этот канонический документ. Сами JSONL, контрольная точка-файлы и прочие run artifacts не добавлялись в Git; их следует сохранять в соответствующих локальных run directories.
+- Сводные результаты ниже внесены в этот канонический документ. Сами JSONL, контрольная точка-файлы и прочие run artifacts не добавлялись в Git; их следует сохранять в соответствующих локальных каталоги запусков.
 
 ### Фактические коэффициенты и целевая функция
 
@@ -416,7 +416,7 @@ python scripts/evaluate_ncm_articles.py \
 | Stage 1 variance | 0.05 |
 | Stage 1 correlation | 0.0 |
 | Stage 2 final cumulative output Z12 | 0.1 |
-| Stage 2 residual vectors | 0.0 |
+| Stage 2 остаточные векторы | 0.0 |
 
 Ramp-up завершён к концу каждой стадии (`gaussian_ramp_factor = 1.0`). На Stage 1 correlation-компонент присутствует в диагностическом логе, но выключен из целевая функция. На Stage 2 residual Gaussian loss остаётся нулевым; регуляризуется только финальный Z12.
 
@@ -521,8 +521,8 @@ Gaussian диагностика на последней проверке (step 3
 Run directory: `runs/ncm-gaussian-exp3-stage1-correlation-stage2-final/`.
 
 Фактические журналы содержат:
-- Stage 1: 15 000 / 15 000 optimizer steps, 480 000 examples seen, 56 948 556 valid обучение tokens.
-- Stage 2: 30 000 / 30 000 optimizer steps, 960 000 examples seen, 113 884 437 valid обучение tokens.
+- Stage 1: 15 000 / 15 000 шаги оптимизатора, 480 000 examples seen, 56 948 556 valid обучение tokens.
+- Stage 2: 30 000 / 30 000 шаги оптимизатора, 960 000 examples seen, 113 884 437 valid обучение tokens.
 - Validation на каждом записанном validation event: 512 sequences и 60 154 valid tokens.
 - Конфигурация модели соответствует плану NCM-128-D384: context 128, embed dimension 384, 12 уровней и кодовая книга size 4096.
 
@@ -566,7 +566,7 @@ Mean и variance диагностика вычисляются и записыв
 
 ### Этап 2 — реконструкция по уровням на шаге 27 000
 
-Все показатели ниже рассчитаны на одном validation subset: 512 sequences / 60 154 valid tokens. Ошибки по каждому уровню — округление `(1 - token_accuracy) × 60 154`.
+Все показатели ниже рассчитаны на одном подвыборка валидации: 512 sequences / 60 154 valid tokens. Ошибки по каждому уровню — округление `(1 - token_accuracy) × 60 154`.
 
 | Уровень | CE ↓ | Точность токенов ↑ | Ошибок, примерно | Sequence accuracy |
 |---:|---:|---:|---:|---:|
@@ -612,7 +612,7 @@ Mean и variance диагностика вычисляются и записыв
 | EXP-2: Stage-1 mean + variance, Stage-2 final Gaussian | 0.0000012957 | 0.0669232 (step 29k) | 98.5637% | **25.1953%** | 3.7906694 |
 | EXP-3: Stage-1 decorrelation, Stage-2 final Gaussian | 0.00000133331 | 0.06583470 (step 27k) | 98.56535% | 24.21875% | **3.7838628** |
 
-Для EXP-2 также сохранена последняя точка step 30 000: L12 CE 0.0695989, точность токенов 98.5205%, точность совпадения всей последовательности 20.3125%, mean префикс CE 3.7765222. Для EXP-3 последняя точка — значения в таблице предыдущего подраздела. Сравнение best контрольная точкаs использует минимальный записанный validation CE для каждого запуска, но соответствующие steps различаются (базовый вариант step не указан в сводке, EXP-2 29k, EXP-3 27k).
+Для EXP-2 также сохранена последняя точка step 30 000: L12 CE 0.0695989, точность токенов 98.5205%, точность совпадения всей последовательности 20.3125%, mean префикс CE 3.7765222. Для EXP-3 последняя точка — значения в таблице предыдущего подраздела. Сравнение best контрольные точки использует минимальный записанный validation CE для каждого запуска, но соответствующие steps различаются (базовый вариант step не указан в сводке, EXP-2 29k, EXP-3 27k).
 
 Предварительное наблюдение: EXP-3 улучшает mean префикс CE относительно базовый вариант и EXP-2 в их best-CE точках; EXP-2 имеет наивысшую записанную точность совпадения всей последовательности; базовый вариант имеет наименьший записанный L12 CE. Это разные критерии и не дают единственного победителя.
 
@@ -644,7 +644,7 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 3. Поэтому не строить и не публиковать фиктивные трёхсерийные по уровням curves. Полное сравнение L1–L12 для всех трёх запусков требует исходных Stage-2 journals базовый вариант и EXP-2.
 4. Полная chunk-level validation на 3 654 sequences и на уровне статей evaluation для EXP-2/EXP-3 ещё не представлены; текущие результаты относятся к subset из 512 sequences / 60 154 tokens.
 5. Эти логи не доказывают, что эмпирическое распределение стало полноценным Gaussian, и не показывают downstream benefit для следующей модели.
-6. Для полного закрытия сравнения запросить/сохранить исходные Stage-2 JSONL базовый вариант и EXP-2, локальные config.json всех run directories, затем выполнить одинаковые full chunk-level и на уровне статей evaluations.
+6. Для полного закрытия сравнения запросить/сохранить исходные Stage-2 JSONL базовый вариант и EXP-2, локальные config.json всех каталоги запусков, затем выполнить одинаковые full chunk-level и на уровне статей evaluations.
 
 **Итог:** EXP-3 обучен на полном запланированном бюджете. Результаты по уровням реконструкция и диагностика кодовых книг внесены в этот раздел. До получения отсутствующих базовый вариант/EXP-2 журналов выводы по каждому из 12 уровней для всех трёх двухстадийных экспериментов остаются неполными.
 
@@ -655,9 +655,9 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 
 Добавлен четвёртый вариант: исходный **one-stage NCM-128-D384**, который обучался сразу с residual VQ без отдельной continuous Stage 1. Это позволяет отдельно оценить:
 1. эффект перехода от one-stage к двухстадийному continuous-to-VQ recipe;
-2. эффект разных Stage-1 Gaussian shaping целевая функцияs внутри двухстадийной схемы.
+2. эффект разных Stage-1 гауссовская регуляризация целевая функцияs внутри двухстадийной схемы.
 
-Нельзя приписывать разницу one-stage vs two-stage только Gaussian regularization: здесь одновременно меняются обучение procedure и общее количество optimizer steps / compute.
+Нельзя приписывать разницу one-stage vs two-stage только Gaussian regularization: здесь одновременно меняются обучение procedure и общее количество шаги оптимизатора / compute.
 
 ### Четыре сравниваемых варианта
 
@@ -732,7 +732,7 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 
 Для one-stage D384 в §13.26 также сохранены perplexity: L1 102.41, L12 757.89. Для EXP-3 на step 30 000: L1 133.90, L12 692.80. EXP-2 по уровням perplexity в сводке отсутствует. Для двухстадийного базовый вариант B диагностика кодовых книг не сохранены.
 
-Не интерпретировать максимальное utilization/perplexity как универсальную победу. Это описание распределения assignment frequencies на validation subset, а не прямая мера количества полезной информации или качества восстановления.
+Не интерпретировать максимальное utilization/perplexity как универсальную победу. Это описание распределения assignment frequencies на подвыборка валидации, а не прямая мера количества полезной информации или качества восстановления.
 
 ### Интерпретация: что дало двухэтапное обучение
 
@@ -743,7 +743,7 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 
 Значит, двухстадийный переход сам по себе не даёт однозначного улучшения: final token CE становится лучше, а exact-sequence и средняя префикс реконструкция — хуже. Кроме того, two-stage runs включают дополнительную Stage 1 с 15k шагами; их общий compute/exposure больше, поэтому нельзя считать это сопоставимый-compute сравнение.
 
-Сравнение A vs C/D смешивает эффект two-stage procedure с эффектом Gaussian shaping. Для отделения этих факторов наиболее информативны B vs C и B vs D, но для полного анализа нужны одинаковые контрольная точка selection rules, синхронизированные evaluation steps и полный validation.
+Сравнение A vs C/D смешивает эффект two-stage procedure с эффектом гауссовская регуляризация. Для отделения этих факторов наиболее информативны B vs C и B vs D, но для полного анализа нужны одинаковые контрольная точка selection rules, синхронизированные evaluation steps и полный validation.
 
 ### Ограничения и дальнейшие действия
 
@@ -751,8 +751,8 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 2. Полная 12-level кодовая книга table для one-stage D384 отсутствует: доступны endpoints L1 и L12; для EXP-2/EXP-3 utilization есть по всем уровням, но EXP-2 perplexity отсутствует.
 3. По уровням точность токенов для one-stage D384 не включена в опубликованную таблицу точными значениями; доступно только сравнительное текстовое резюме относительно D256.
 4. На уровне статей evaluation из §13.26 имеется для one-stage D384, но не предоставлена для EXP-2/EXP-3. Не объявлять победителя по на уровне статей quality среди всех четырёх вариантов.
-5. Все краткие chunk-level сравнения относятся к subset из 512 sequences / 60 154 tokens; полный split содержит 3 654 sequences. Нужна единая полная валидация для четырёх выбранных контрольная точкаs.
-6. Различия best CE могут отражать разные global steps и правила выбора контрольная точка; для окончательного сравнения следует сохранить все four configs/контрольная точка metadata и оценить их одним evaluator на одном full split.
+5. Все краткие chunk-level сравнения относятся к subset из 512 sequences / 60 154 tokens; полный split содержит 3 654 sequences. Нужна единая полная валидация для четырёх выбранных контрольные точки.
+6. Различия best CE могут отражать разные global steps и правила выбора контрольная точка; для окончательного сравнения следует сохранить все four configs/метаданные контрольной точки и оценить их одним evaluator на одном full split.
 
 **Итог по текущим данным:** one-stage D384 лидирует по mean префикс CE и по опубликованным по уровням CE на L1–L11; two-stage базовый вариант лидирует по записанному final L12 CE; EXP-2 лидирует по точность совпадения всей последовательности и Stage-2 total moment loss; EXP-3 лидирует по минимально лучшей точечной token error rate и Stage-1 decorrelation диагностический. Эти лидеры относятся к разным критериям и не дают единственного общего победителя.
 
@@ -772,7 +772,7 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 - Evaluation: CUDA, BF16 autocast.
 - Исследуемая конфигурация: context 128, embed dimension 384, уровни (1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128), кодовая книга size 4 096 на каждом уровне, learned L1 sampling и cascade включены, cascade base 4, ResidualPhi ratio 0.5.
 
-**Код и контрольная точкаs не изменялись.** Все дополнительные проверки ниже были inference-only диагностическими вычислениями. Они не запускали optimizer, не обновляли EMA и не записывали изменения в контрольная точка.
+**Код и контрольные точки не изменялись.** Все дополнительные проверки ниже были inference-only диагностическими вычислениями. Они не запускали optimizer, не обновляли EMA и не записывали изменения в контрольная точка.
 
 ### 13.33.1. Устройство L1-пути в текущей реализации
 
@@ -780,17 +780,17 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 
 `128 -> 32 -> 8 -> 2 -> 1`.
 
-Каждая downsampling-стадия — обучаемый `Conv1d(384, 384)` с kernel size и stride, равными соответствующему фактору. Инициализация является average-pooling-подобной: диагональные kernel weights равны `1/stride`, остальные веса и bias равны нулю. После инициализации параметры обучаются совместно с остальными параметрами quantizer.
+Каждая понижение разрешения-стадия — обучаемый `Conv1d(384, 384)` с kernel size и stride, равными соответствующему фактору. Инициализация является average-pooling-подобной: диагональные kernel weights равны `1/stride`, остальные веса и bias равны нулю. После инициализации параметры обучаются совместно с остальными параметрами quantizer.
 
-L1 использует специальный learned upsampling cascade из четырёх `ConvTranspose1d` стадий. Для L2–L12 используется обычный area downsampling и linear upsampling. Таким образом, аномалия L1 локализуется в отдельном learned path, которого нет у остальных уровней.
+L1 использует специальный learned повышение разрешения cascade из четырёх `ConvTranspose1d` стадий. Для L2–L12 используется обычный area понижение разрешения и linear повышение разрешения. Таким образом, аномалия L1 локализуется в отдельном learned path, которого нет у остальных уровней.
 
-L1 contribution после upsampling проходит через `ResidualPhi`:
+L1 contribution после повышение разрешения проходит через `ResidualPhi`:
 
 `Phi(x) = (1 - ratio) * x + ratio * Conv1d(x)`.
 
 В EXP-2 `ratio = 0.5`. Реализация: `cdlm/ncm_tokenizer/quantizer.py`, функции `_make_learned_l1_downsample`, `_make_learned_l1_upsample`, класс `ResidualPhi` и методы `_downsample` / `_level_contribution`.
 
-### 13.33.2. Полная валидация реконструкция: исходные контрольная точкаs
+### 13.33.2. Полная валидация реконструкция: исходные контрольные точки
 
 Оба контрольная точка оценены одним evaluator на полном валидационная выборка. Это исходная, неизменённая модель с настоящим learned L1 ResidualPhi.
 
@@ -885,7 +885,7 @@ CE для L1 высок, а точность полного совпадения
 
 Все проверенные параметры имеют конечные значения. При анализе контрольных точек были выведены RMS и максимальное абсолютное значение каждого обучаемого параметра выборки.
 
-**Learned downsampling — BEST / LATEST**
+**Learned понижение разрешения — BEST / LATEST**
 
 | Layer | BEST weight RMS | BEST weight max abs | BEST bias RMS | BEST bias max abs | LATEST weight RMS | LATEST weight max abs | LATEST bias RMS | LATEST bias max abs |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -894,7 +894,7 @@ CE для L1 высок, а точность полного совпадения
 | 2 | 0.124939 | 1.10285 | 0.0396237 | 0.101996 | 0.131441 | 1.13649 | 0.0396150 | 0.102163 |
 | 3 | 0.0829941 | 1.14917 | 0.0477047 | 0.127684 | 0.0851437 | 1.14371 | 0.0475794 | 0.128110 |
 
-**Learned upsampling — BEST / LATEST**
+**Learned повышение разрешения — BEST / LATEST**
 
 | Layer | BEST weight RMS | BEST weight max abs | BEST bias RMS | BEST bias max abs | LATEST weight RMS | LATEST weight max abs | LATEST bias RMS | LATEST bias max abs |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -1092,9 +1092,9 @@ Differences versus the original контрольная точка:
 
 **Directly measured:**
 
-1. The input to L1 learned downsampling has ordinary энкодер scale (RMS approximately 1.05), but the four learned downsampling layers amplify it to an L1 vector RMS of approximately 256 557 at BEST and 329 480 at LATEST.
-2. The L1 кодовая книга inherits an enormous embedding scale (RMS 220 269 / 263 830), while L2, L8 and L12 кодовая книгаs remain at ordinary scale.
-3. Learned upsampling returns L1 vectors to RMS approximately 1.68 / 1.66.
+1. The input to L1 learned понижение разрешения has ordinary энкодер scale (RMS approximately 1.05), but the four learned понижение разрешения layers amplify it to an L1 vector RMS of approximately 256 557 at BEST and 329 480 at LATEST.
+2. The L1 кодовая книга inherits an enormous embedding scale (RMS 220 269 / 263 830), while L2, L8 and L12 кодовые книги remain at ordinary scale.
+3. Learned повышение разрешения returns L1 vectors to RMS approximately 1.68 / 1.66.
 4. Выход свёртки ResidualPhi почти точно направлен противоположно входу (косинусное сходство около -0.995); центральные диагональные веса близки к -1, а остальные измеренные компоненты ядра малы.
 5. Итоговый выход ResidualPhi составляет лишь около 5.1–5.2% от RMS сигнала после повышения разрешения.
 6. Отключение ResidualPhi разрушает реконструкцию. Замена на масштабированную скалярную единичную функцию сохраняет итоговую реконструкцию L12, но резко ухудшает реконструкцию L1 и промежуточных префиксов.
@@ -1110,7 +1110,7 @@ Differences versus the original контрольная точка:
 ### 13.33.10. Что пока не установлено
 
 1. We have not proved whether the cascade's extreme gain is caused primarily by the реконструкция целевая функция, commitment/straight-through gradients, EMA кодовая книга adaptation, the learned upsampler, interaction with ResidualPhi, or their combination.
-2. We have not computed singular values/operator norms of each downsampling layer or isolated channel-wise gains and activation distributions at every обучение контрольная точка.
+2. We have not computed singular values/operator norms of each понижение разрешения layer or isolated channel-wise gains and activation distributions at every обучение контрольная точка.
 3. The inference-only substitutions were not fine-tuned. Their results describe compatibility of the existing декодер with altered L1 transforms, not the converged quality of a model trained with those alternative transforms.
 4. These экспериментs do not establish that the L1 scale itself harms downstream use of final Z12; no downstream model evaluation has been reported.
 5. No architecture/code fix has been implemented or tested as part of this диагностический record.
@@ -1147,7 +1147,7 @@ Differences versus the original контрольная точка:
 Для шагов каскада `[4, 4, 4, 2]` в конфигурации D384 / context-128 / L1=1:
 
 - **Промежуточная нормализация при понижении разрешения:** вставлять `GroupNorm(8, 384, affine=False)` перед каждым слоем понижающей `Conv1d`, начиная со второго.
-- **Final downsample normalization:** insert one `GroupNorm(8, 384, affine=False)` after the last downsampling Conv1d and before L1 кодовая книга assignment.
+- **Final downsample normalization:** insert one `GroupNorm(8, 384, affine=False)` after the last понижение разрешения Conv1d and before L1 кодовая книга assignment.
 - **Промежуточная нормализация при повышении разрешения:** вставлять `GroupNorm(8, 384, affine=False)` перед каждым слоем повышающей `ConvTranspose1d`, начиная со второго.
 - Перед первым слоем понижения и первым слоем повышения разрешения нормализация не вставляется.
 - После последнего слоя повышения разрешения нормализация не вставляется.
@@ -1160,9 +1160,9 @@ The реализация names the settings `learned_l1_cascade_norm` and `learn
 
 1. GroupNorm использует `affine=False`, поэтому не добавляет обучаемых параметров или сохраняемых буферов. Однако вставка GroupNorm внутрь `nn.Sequential` меняет числовые индексы последующих слоёв Conv/ConvTranspose и, следовательно, имена ключей в `state_dict` при переключении нормализации. Существующие контрольные точки Stage 2 необходимо создавать по их собственным сохранённым конфигурациям: в старых контрольных точках EXP-2 оба флага выключены, а в новом запуске с нормализацией оба включены. Нельзя загружать веса Stage 2 со строгой проверкой между этими двумя различными структурами.
 2. Старые контрольные точки Stage 1 созданы до появления этих двух полей конфигурации. Проверка переноса в Stage 2 игнорирует только эти два поля нормализации, относящиеся исключительно к квантователю, и по-прежнему строго сравнивает все остальные значения конфигурации перед копированием `state_dict` энкодера и декодера. Это безопасно, поскольку Stage 1 содержит только веса энкодера и декодера, но не квантователь Stage 2.
-3. The normalization flags are recorded in `config.json` and Stage-2 контрольная точка metadata.
+3. The normalization flags are recorded in `config.json` and Stage-2 метаданные контрольной точки.
 4. Архитектура ResidualPhi и коэффициент ratio 0.5 не меняются. Отключение блока или его замена скаляром при инференсе не используется.
-5. The Stage-1 Энкодер/Декодер weights from EXP-2 may be reused because they are structurally identical and the new normalization affects only the Stage-2 quantizer.
+5. The Stage-1 энкодер/декодер weights from EXP-2 may be reused because they are structurally identical and the new normalization affects only the Stage-2 quantizer.
 
 ### Изменённые файлы
 
@@ -1172,7 +1172,7 @@ The реализация names the settings `learned_l1_cascade_norm` and `learn
 - `scripts/train_ncm_tokenizer.py`: передача необязательных полей при создании конфигурации.
 - `scripts/train_ncm_two_stage.py`: включение обоих флагов по умолчанию для этого обучающего скрипта, их сохранение в конфигурации и поддержка переноса старых весов этапа 1.
 - `tests/test_ncm_tokenizer.py`: проверка порядка модулей, свойств нормализации, масштаба нормализованного выхода и отсутствия тензоров состояния у GroupNorm.
-- `tests/test_ncm_two_stage_training.py`: check old Stage-1 контрольная точка transfer and trainer defaults/overrides.
+- `tests/test_ncm_two_stage_training.py`: check old Stage-1 перенос контрольной точки and trainer defaults/overrides.
 - `.github/workflows/ncm-tokenizer-checks.yml`: добавление новой ветки в фильтры событий push и pull request.
 
 ### Тесты и проверка
@@ -1183,7 +1183,7 @@ No GPU обучение, k-means calibration on the user's machine, полная
 
 ### Команда переобучения только этапа 2
 
-Reuse the original EXP-2 Stage-1 best контрольная точка, create a new run directory, and start Stage 2 from a fresh model / fresh кодовая книгаs / fresh optimizer:
+Reuse the original EXP-2 Stage-1 best контрольная точка, create a new каталог запуска, and start Stage 2 from a fresh model / fresh кодовые книги / fresh optimizer:
 
 ```bash
 source .venv/bin/activate
@@ -1208,15 +1208,15 @@ python scripts/train_ncm_two_stage.py \
   --learned-l1-cascade-norm-final
 ```
 
-This intentionally skips Stage 1 and reuses its контрольная точка; it does **not** resume or fine-tune the old Stage-2 контрольная точка. Stage 2 performs fresh sequential k-means initialization using the normalized L1 downsampling path and then trains for 30,000 optimizer steps. The new `NEW_RUN` directory must not already contain artifacts from a different run.
+This intentionally skips Stage 1 and reuses its контрольная точка; it does **not** resume or fine-tune the old Stage-2 контрольная точка. Stage 2 performs fresh sequential k-means initialization using the normalized L1 понижение разрешения path and then trains for 30,000 шаги оптимизатора. The new `NEW_RUN` directory must not already contain artifacts from a different run.
 
-After обучение, evaluate `$NEW_RUN/stage2/checkpoints/best.pt` and `latest.pt` on the complete валидационная выборка (`--max-batches 0`) with `scripts/evaluate_ncm_reconstruction.py` and run `scripts/diagnose_ncm_residual_flow.py`. Compare against both original EXP-2 контрольная точкаs using the same full split and диагностический definitions. Keep all original EXP-2 контрольная точкаs immutable.
+After обучение, evaluate `$NEW_RUN/stage2/checkpoints/best.pt` and `latest.pt` on the complete валидационная выборка (`--max-batches 0`) with `scripts/evaluate_ncm_reconstruction.py` and run `scripts/diagnose_ncm_residual_flow.py`. Compare against both original EXP-2 контрольные точки using the same full split and диагностический definitions. Keep all original EXP-2 контрольные точки immutable.
 
 ### Исправление ошибки метаданных при запуске (2027-01-01)
 
 Первый запуск пользователя завершился ошибкой до начала работы этапов 1 и 2 при создании `config.json`: в словаре метаданных Python для поля `affine` использовался JSON-литерал в нижнем регистре `false`, что вызвало `NameError: name 'false' is not defined`. Ошибка исправлена в коммите кода `f8378204f74ac8567a92d70d850041e159cc8a5b` заменой на Python-значение `False`; функция `json.dumps` сериализует его в JSON `false` как требуется.
 
-Execution order shows `args.run_dir.mkdir(...)` happens before config serialization, while stage контрольная точка loading / k-means / обучение happen after it. Since the failure happened during argument evaluation for `Path.write_text(json.dumps(...))`, `config.json` was not written and обучение did not start. The only expected residue is the newly-created empty run root. Use `rmdir` (which refuses to delete a non-empty directory) before retrying; do not recursively delete it.
+Execution order shows `args.run_dir.mkdir(...)` happens before config serialization, while stage загрузка контрольной точки / k-means / обучение happen after it. Since the failure happened during argument evaluation for `Path.write_text(json.dumps(...))`, `config.json` was not written and обучение did not start. The only expected residue is the newly-created empty run root. Use `rmdir` (which refuses to delete a non-empty directory) before retrying; do not recursively delete it.
 
 Исправляющий коммит запустил проверку CI `53155849888`; на момент этой записи задание `cpu-tests` находилось в очереди или выполнялось. Предыдущий полный запуск тестов на родительском коммите кода `5b32efe973cbff73e27dc4aa796ac23701616951` завершился успешно: compileall и **80 тестов pytest**.
 
@@ -1245,14 +1245,14 @@ The normalized L1-cascade ablation completed successfully on the user's GPU. Sta
 - Run directory: `runs/ncm-gaussian-exp2-l1norm-stage2-final`.
 - Повторно использована лучшая контрольная точка этапа 1: `runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt`.
 - Dataset: `data/ncm-wikipedia-ru-128`, context 128.
-- Model: D384, 8 attention heads, levels `(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)`, 12 кодовая книгаs, 4096 entries per book.
+- Model: D384, 8 attention heads, levels `(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)`, 12 кодовые книги, 4096 entries per book.
 - Runtime: CUDA, BF16 autocast enabled.
 - Seed: 42; размер пакета 16; накопление градиента 2; эффективный размер пакета 32.
 - Этап 2: 30 000 шагов оптимизатора; сообщённая пиковая скорость обучения \\(3.0\\times 10^{-4}\\), конечная скорость — примерно \\(2.87\\times 10^{-4}\\).
 - Гауссовская регуляризация: итоговый вес 0.1, вес остатка 0.0, плавное нарастание в течение 2 000 шагов.
 - Каскад L1: обучаемое семплирование, базовый коэффициент каскада 4; параметры `learned_l1_cascade_norm=true` и `learned_l1_cascade_norm_final=true`.
 - K-means initialization: 512 calibration batches, 8,192 vectors per level, кодовая книга size 4,096 (10 iterations by trainer default).
-- Stage 1 was not retrained. The Stage-2 model, кодовая книгаs and optimizer were newly initialized; the original Stage-2 EXP-2 контрольная точка was not resumed.
+- Stage 1 was not retrained. The Stage-2 model, кодовые книги and optimizer were newly initialized; the original Stage-2 EXP-2 контрольная точка was not resumed.
 
 ### RMS после калибровки K-means
 
@@ -1317,13 +1317,13 @@ Trainer's completion summary:
 - Final точность токенов on that subset: **98.6468%**.
 - Mean префикс точность токенов: **43.7535%**.
 - Final subset точность совпадения всей последовательности at step 30,000: **25.59%**.
-- Because validation was only 32 batches, these values are not yet comparable to the prior EXP-2 полная валидация figures (BEST CE 0.0759059647 / точность токенов 98.4095% / точность совпадения всей последовательности 21.2229%; LATEST CE 0.0749973072 / 98.4042% / 20.51396%). Run полная валидация on all контрольная точкаs before drawing a final сравнение.
+- Because validation was only 32 batches, these values are not yet comparable to the prior EXP-2 полная валидация figures (BEST CE 0.0759059647 / точность токенов 98.4095% / точность совпадения всей последовательности 21.2229%; LATEST CE 0.0749973072 / 98.4042% / 20.51396%). Run полная валидация on all контрольные точки before drawing a final сравнение.
 
-The new run wrote `stage2/checkpoints/best.pt` and `stage2/checkpoints/latest.pt`. The logged final CE is lower than every earlier 1k контрольная точка in the reported subset, so the final step 30,000 is expected to be the BEST контрольная точка; verify the saved `global_step` from the контрольная точкаs during evaluation rather than assuming.
+The new run wrote `stage2/checkpoints/best.pt` and `stage2/checkpoints/latest.pt`. The logged final CE is lower than every earlier 1k контрольная точка in the reported subset, so the final step 30,000 is expected to be the BEST контрольная точка; verify the saved `global_step` from the контрольные точки during evaluation rather than assuming.
 
 ### Диагностические команды после обучения
 
-Run the following from the main repository directory on the same branch. These commands do not modify контрольная точкаs.
+Run the following from the main repository directory on the same branch. These commands do not modify контрольные точки.
 
 ```bash
 cd ~/Diffusion-LM
@@ -1404,7 +1404,7 @@ The реконструкция evaluator processes the complete валидаци
 1. **Масштаб инициализации:** RMS остатков для K-means составляет примерно 0.48–1.00 на всех уровнях. Это указывает на то, что новая нормализация не позволяет начальному пути L1 переходить в прежний режим экстремальных масштабов.
 2. **Learning curve:** the periodic 512-sequence subset improves from CE 1.69763 at step 1,000 to 0.06193 at step 30,000; точность токенов reaches 98.65%, and subset точность совпадения всей последовательности reaches 25.59%.
 3. **Not yet a full success claim:** full 6,771-sequence evaluation and post-обучение кодовая книга/поток остатка диагностика have not yet been supplied. The key next checks are trained L1 input/кодовая книга RMS, кодовая книга utilization/perplexity, all 12 префикс metrics, всей выборки L12 quality, and Gaussian output moments.
-4. Preserve both original EXP-2 контрольная точкаs and the normalized run's BEST/LATEST artifacts. Do not compare subset обучение validations against old полная валидация metrics.
+4. Preserve both original EXP-2 контрольные точки and the normalized run's BEST/LATEST artifacts. Do not compare subset обучение validations against old полная валидация metrics.
 
 
 
@@ -1412,7 +1412,7 @@ The реконструкция evaluator processes the complete валидаци
 
 ### Происхождение и полнота данных запуска
 
-The user completed the previously requested three диагностический groups for the original EXP-2 and the L1-normalized EXP-2 контрольная точкаs:
+The user completed the previously requested three диагностический groups for the original EXP-2 and the L1-normalized EXP-2 контрольные точки:
 
 - Original run: `runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final`.
 - Normalized run: `runs/ncm-gaussian-exp2-l1norm-stage2-final`.
@@ -1421,9 +1421,9 @@ The user completed the previously requested three диагностический
 - Full реконструкция: CUDA + BF16 autocast.
 - Residual flow: полная валидация split, 8,192 rank samples.
 - Токенизатор/кодовая книга сравнение: identical deterministic 64-batch обучение sample, seed 42, batch size 16 (1,024 sequences).
-- All диагностика were inference-only. Checkpoints, optimizer state and EMA buffers were not changed.
+- All диагностика were inference-only. Checkpoints, состояние оптимизатора and EMA buffers were not changed.
 
-Both normalized BEST and LATEST report global step 30,000 and the same printed реконструкция, поток остатка and токенизатор metrics. This establishes that the reported диагностика agree for both files; it does not independently establish byte-for-byte контрольная точка identity.
+Both normalized BEST and LATEST report global step 30,000 and the same printed реконструкция, поток остатка and токенизатор metrics. This establishes that the reported диагностика agree for both files; it does not independently establish byte-for-byte идентичность контрольной точки.
 
 ### Полная валидация реконструкция
 
@@ -1453,7 +1453,7 @@ Both normalized BEST and LATEST report global step 30,000 and the same printed �
 | L11 | 0.818671 | **0.715325** | -12.62% |
 | L12 | 0.075906 | **0.071550** | -5.74% |
 
-The normalized run therefore improves the measured полная валидация реконструкция, not just the earlier 512-sequence обучение-time subset. The сравнение uses the best available контрольная точкаs at different global steps (29k vs 30k), so it is a best-контрольная точка сравнение rather than a synchronized-step ablation.
+The normalized run therefore improves the measured полная валидация реконструкция, not just the earlier 512-sequence обучение-time subset. The сравнение uses the best available контрольные точки at different global steps (29k vs 30k), so it is a best-контрольная точка сравнение rather than a synchronized-step ablation.
 
 ### Масштаб остатка L1 и диагностика каскада
 
@@ -1470,7 +1470,7 @@ The normalized run therefore improves the measured полная валидаци
 
 Аномалия масштаба устранена: RMS остатка после понижения разрешения на первом уровне теперь равен 1.0 вместо примерно 2.6e5–3.2e5. Остаточный поток после L1 остаётся около 1.036 RMS, как и в исходном запуске.
 
-However, L1 кодовая книга utilization/perplexity has deteriorated substantially. On полная валидация, only 110 of 4,096 entries are selected for the normalized model, compared with 577–629 entries for the original контрольная точкаs. The normalized L1 assignment perplexity falls to approximately 107.5 from approximately 240–246.
+However, L1 кодовая книга utilization/perplexity has deteriorated substantially. On полная валидация, only 110 of 4,096 entries are selected for the normalized model, compared with 577–629 entries for the original контрольные точки. The normalized L1 assignment perplexity falls to approximately 107.5 from approximately 240–246.
 
 ### Кодовая книга на обучающей выборке и диагностика эффективного ранга
 
@@ -1487,9 +1487,9 @@ On the same deterministic 1,024-sequence обучение sample:
 | Random-normal кодовая книга used entries | 831 | 820 | 305 |
 | Random-normal кодовая книга perplexity | 770.15 | 758.17 | 160.56 |
 
-For the normalized L1 кодовая книга, the sampled embedding norm distribution reported p50 = 0.000 and maximum = 16.621. This is consistent with many entries having zero or nearly zero norm, but the EMA state itself has not yet been inspected in the reported run. The new диагностический script below explicitly reports the stored `ema_count` and `ema_sum` distributions, the number of near-zero embedding vectors, and validation assignment counts.
+For the normalized L1 кодовая книга, the sampled embedding norm distribution reported p50 = 0.000 and maximum = 16.621. This is consistent with many entries having zero or nearly zero norm, but the EMA state itself has not yet been inspected in the reported run. The new диагностический script below explicitly reports the stored `ema_count` and `ema_sum` distributions, the number of near-zero векторы эмбеддингов, and validation assignment counts.
 
-**Diagnostic print correction:** the previous `diagnose_ncm_tokenizer.py` printed the effective-rank denominator as `/256` even for D384 контрольная точкаs. The eigenvalue calculation used the configured 384-dimensional vectors; only the displayed denominator was stale. The display is corrected in code commit `011d4912595ecfd2b805318bcdf69580216a1860`. The rank values in the table above are therefore reported as /384.
+**Diagnostic print correction:** the previous `diagnose_ncm_tokenizer.py` printed the effective-rank denominator as `/256` even for D384 контрольные точки. The eigenvalue calculation used the configured 384-dimensional vectors; only the displayed denominator was stale. The display is corrected in code commit `011d4912595ecfd2b805318bcdf69580216a1860`. The rank values in the table above are therefore reported as /384.
 
 ### Интерпретация
 
@@ -1514,7 +1514,7 @@ A read-only script was added:
 - Follow-up fixes: `52bce1654f9b444cdc198c270d63d877d03f3c85`, `5cb33eb1533ab6a17ac986e49f5513ffce7a2aeb`, `a6cbaa673a7d086cb48316581ec62f1b37532060`, `a6952a6b4cf2d475af59a89e9b3407b8d0db091a`.
 - Тесты: `tests/test_ncm_l1_cascade_diagnostics.py` (границы эффективного ранга, обнаружение ранга 1, агрегация статистики активаций).
 
-The script loads контрольная точкаs in evaluation/inference mode and does not update model parameters, кодовая книгаs, EMA state or контрольная точкаs. It reports:
+The script loads контрольные точки in evaluation/inference mode and does not update model parameters, кодовые книги, EMA state or контрольные точки. It reports:
 - RMS, sampled p99 absolute activation, эффективный ранг, per-channel RMS spread and RMS gain after every Conv1d / GroupNorm / ConvTranspose1d child in the learned down/up cascades;
 - RMS весов и смещений свёрток, RMS диагональных и внедиагональных весов, размеры ядер и шаги свёртки;
 - L1 кодовая книга embedding norm quantiles, near-zero entry count, centered RMS and эффективный ранг;
@@ -1522,7 +1522,7 @@ The script loads контрольная точкаs in evaluation/inference mode
 - validation assignment counts, perplexity and zero-assignment entries;
 - RMS до и после ResidualPhi, косинусное сходство входа и выхода свёртки, а также относительная норма `conv(x)+x`.
 
-Run the диагностический against all four existing контрольная точкаs; separate labels create separate JSON reports:
+Run the диагностический against all four existing контрольные точки; separate labels create separate JSON reports:
 
 ```bash
 cd ~/Diffusion-LM
@@ -1550,7 +1550,7 @@ python scripts/diagnose_ncm_l1_cascade.py \
 echo "L1 cascade diagnostics completed: $DIAG"
 ```
 
-This is a полная валидация, inference-only pass. It can take longer than the 64-batch токенизатор sample because the default `--max-batches 0` means all 424 validation batches. Preserve the existing run directories and all контрольная точкаs.
+This is a полная валидация, inference-only pass. It can take longer than the 64-batch токенизатор sample because the default `--max-batches 0` means all 424 validation batches. Preserve the existing каталоги запусков and all контрольные точки.
 
 ### Критерии принятия решения после следующей диагностики
 
@@ -1575,9 +1575,9 @@ The user supplied all four полная валидация JSON reports generate
 - l1norm-best-l1-cascade.json: normalized EXP-2 BEST, step 30,000.
 - l1norm-latest-l1-cascade.json: normalized EXP-2 LATEST, step 30,000.
 
-All four reports cover the same валидационная выборка: 6,771 sequences, 424 batches, 802,310 valid tokens, CUDA BF16. The L1 hierarchy is context 128, embed dimension 384, levels (1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128). Original контрольная точкаs have both cascade norm flags false; normalized контрольная точкаs have both flags true. All four report restart_threshold=0.0.
+All four reports cover the same валидационная выборка: 6,771 sequences, 424 batches, 802,310 valid tokens, CUDA BF16. The L1 hierarchy is context 128, embed dimension 384, levels (1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128). Original контрольные точки have both cascade norm flags false; normalized контрольные точки have both flags true. All four report restart_threshold=0.0.
 
-After removing only the label and контрольная точка-path metadata, the normalized BEST and LATEST JSON reports are identical in all measured fields. This establishes identical диагностический outputs, but not byte-for-byte контрольная точка identity. Original BEST and LATEST have small, expected differences.
+After removing only the label and контрольная точка-path metadata, the normalized BEST and LATEST JSON reports are identical in all measured fields. This establishes identical диагностический outputs, but not byte-for-byte идентичность контрольной точки. Original BEST and LATEST have small, expected differences.
 
 ### Выход энкодера не является источником схлопывания ранга
 
@@ -1586,7 +1586,7 @@ After removing only the label and контрольная точка-path metadat
 | Энкодер feature RMS | 1.035929 | 1.036527 |
 | Энкодер sampled эффективный ранг | 246.23 / 384 | 241.68 / 384 |
 
-The энкодер representations are therefore very similar in scale and эффективный ранг. The large divergence begins inside the learned L1 downsampling cascade, not at the энкодер output.
+The энкодер representations are therefore very similar in scale and эффективный ранг. The large divergence begins inside the learned L1 понижение разрешения cascade, not at the энкодер output.
 
 ### Каскад понижения разрешения: расхождение ранга начинается на второй свёртке
 
@@ -1616,7 +1616,7 @@ The энкодер representations are therefore very similar in scale and эф�
 | Conv1d | 1 | 6.324480 | 14.88 | 6.21x |
 | Final GroupNorm | 1 | 1.000000 | 16.98 | 0.16x |
 
-The first downsampling convolution already reduces эффективный ранг sharply in both runs (7.45 old vs 10.58 normalized). The critical divergence is the next operation: the original second Conv1d raises rank from 7.45 to 24.88 while greatly amplifying the activations; the normalized second Conv1d instead maps rank 11.38 to only 3.46. Later normalized stages recover some rank, but the final L1 vector reaches only 16.98 / 384, versus 175.96 / 384 in the original BEST.
+The first понижение разрешения convolution already reduces эффективный ранг sharply in both runs (7.45 old vs 10.58 normalized). The critical divergence is the next operation: the original second Conv1d raises rank from 7.45 to 24.88 while greatly amplifying the activations; the normalized second Conv1d instead maps rank 11.38 to only 3.46. Later normalized stages recover some rank, but the final L1 vector reaches only 16.98 / 384, versus 175.96 / 384 in the original BEST.
 
 Это означает, что финальная GroupNorm при длине последовательности 1 — не единственное и не самое раннее узкое место ранга: сильное ограничение уже видно на второй свёртке (длина 8), после первой межслойной GroupNorm.
 
@@ -1630,7 +1630,7 @@ The first downsampling convolution already reduces эффективный ран
 | Validation perplexity | 239.92 | 246.00 | **107.49** |
 | Validation entries with zero assignments | 3,518 | 3,467 | **3,986** |
 | Embedding эффективный ранг | 173.35 / 384 | 174.36 / 384 | **14.28 / 384** |
-| Near-zero embedding vectors (norm < 1e-6) | 0 | 0 | **3,986** |
+| Near-zero векторы эмбеддингов (norm < 1e-6) | 0 | 0 | **3,986** |
 | Embedding norm p50 | 4,583,635 | 5,494,205 | **0** |
 | Embedding norm p99 | 5,640,743 | 6,858,228 | **13.86** |
 | EMA count p50 | 0.0005906 | 0.0003646 | **3.503e-44** |
@@ -1640,9 +1640,9 @@ The first downsampling convolution already reduces эффективный ран
 
 For the normalized кодовая книга, 3,986 entries have near-zero embedding norm, exactly matching the number of validation entries with zero assignments and the number of EMA counts below 0.01. The EMA count p0, p10, p50 and p90 quantiles all equal approximately 3.503e-44, the smallest positive subnormal-scale float32 magnitude observed in this run. Only 110 entries receive validation assignments. Since the контрольная точка uses restart_threshold=0.0, dead-code replacement is disabled.
 
-This is strong direct evidence that the final L1 кодовая книга contains a large dead/underflowed population, rather than merely having a somewhat skewed assignment histogram. The old кодовая книга also has many low EMA counts, but none of its embedding vectors are near-zero; its selected embeddings retain an enormous scale and its sampled embedding эффективный ранг remains around 173–174.
+This is strong direct evidence that the final L1 кодовая книга contains a large dead/underflowed population, rather than merely having a somewhat skewed assignment histogram. The old кодовая книга also has many low EMA counts, but none of its векторы эмбеддингов are near-zero; its selected embeddings retain an enormous scale and its sampled embedding эффективный ранг remains around 173–174.
 
-The exact one-to-one count match (3,986 near-zero embeddings, zero validation assignments and EMA counts below 0.01) strongly associates the normalized кодовая книга's unused entries with near-underflow EMA state. The static контрольная точкаs do not reveal the exact обучение step at which each entry died, nor prove whether the initiating factor was the low-rank input distribution, EMA decay, кодовая книга initialization, or their interaction.
+The exact one-to-one count match (3,986 near-zero embeddings, zero validation assignments and EMA counts below 0.01) strongly associates the normalized кодовая книга's unused entries with near-underflow EMA state. The static контрольные точки do not reveal the exact обучение step at which each entry died, nor prove whether the initiating factor was the low-rank input distribution, EMA decay, кодовая книга initialization, or their interaction.
 
 ### Каскад повышения разрешения и ResidualPhi
 
@@ -1673,7 +1673,7 @@ The normalized upsampler starts from a much smaller and lower-rank кодова�
 | Cosine between upsample input and convolution output | -0.99455 | -0.54378 |
 | Relative RMS of conv(x) + x | 0.10439 | 1.25471 |
 
-The original контрольная точкаs exhibit near-Identity cancellation in ResidualPhi. The normalized контрольная точкаs do not: their convolution output is only moderately anti-correlated with its input, and conv(x) + x is larger than the input RMS. Therefore, the normalized model's smaller L1 contribution is **not** explained by the old near-perfect ResidualPhi cancellation geometry. The upstream кодовая книга and upsampling path are already much lower scale and much lower rank.
+The original контрольные точки exhibit near-Identity cancellation in ResidualPhi. The normalized контрольные точки do not: their convolution output is only moderately anti-correlated with its input, and conv(x) + x is larger than the input RMS. Therefore, the normalized model's smaller L1 contribution is **not** explained by the old near-perfect ResidualPhi cancellation geometry. The upstream кодовая книга and повышение разрешения path are already much lower scale and much lower rank.
 
 The ResidualPhi RMS/cosine values in the supplied JSON are arithmetic averages of per-batch metrics, not exact token-weighted global aggregates. The updated диагностический script now accumulates squared norms and dot products across all valid scalars for exact split-wide RMS/cosine/relative-error estimates. This changes aggregation precision, not the qualitative conclusion above.
 
