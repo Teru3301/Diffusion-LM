@@ -403,7 +403,7 @@ python scripts/train_ncm_tokenizer.py \
 
 ### 13.7. Этап 4 — строгая проверка токенизатора и разделения данных
 
-В текущем `scripts/prepare_ncm_data.py` BPE токенизатор обучается на ограниченной выборке статей до окончательного на уровне статей train/валидационная выборка. Из-за этого часть validation articles может повлиять на learned BPE merges. Это unsupervised preprocessing leakage: модель не обучается на validation chunks как targets, но токенизатор vocabulary не является строго train-only.
+В текущем `scripts/prepare_ncm_data.py` BPE-токенизатор обучается на ограниченной выборке статей до окончательного разделения статей на обучающую и валидационную выборки. Из-за этого часть валидационных статей может повлиять на обучаемые BPE-слияния. Это утечка на этапе предварительной обработки без учителя: модель не обучается на валидационных фрагментах как на целевых примерах, однако словарь токенизатора формируется не только по обучающим статьям.
 
 Для строгого benchmark подготовить отдельную dataset revision:
 1. сначала разделить статьи на train/validation/test на уровне документов;
@@ -679,7 +679,7 @@ Exact sequence accuracy была 0 на всех уровнях в этой по
 - L11: 12 167 assignments, 226 used, perplexity 119.4844;
 - L12: 14 410 assignments, 322/512 used codes, perplexity 179.2641, effective utilization 35.013%.
 
-L01 still has only 64 assignments in this быстрая валидация subset, so its used-code count is strongly sample-count-limited; it is not sufficient by itself to conclude кодовая книга collapse. L12 uses 322 unique codes in these 14 410 assignments; perplexity and used-count remain separate measures and should be reported together.
+На L01 в этой подвыборке быстрой валидации имеется всего 64 назначения, поэтому число использованных кодов сильно ограничено размером выборки. Само по себе это не позволяет заключить, что кодовая книга схлопнулась. На L12 среди 14 410 назначений используются 322 уникальных кода. Перплексию и число использованных кодов следует рассматривать как разные показатели и сообщать вместе.
 
 В финальном отрезке обучение windows (steps 76 400–85 000) train loss в основном колебался приблизительно в диапазоне 3.1–3.9, потери привязки — около 1.27–1.43, среднее число выбранных levels — около 8.4–9.5 из 12. Префикс perplexity сохранял устойчивую от грубого к точному структуру: L01 около 1.9, L02 около 9–10, L03 около 24, L08 около 78–81, L12 около 111–117. Резкого обвала fine-level префикс perplexity по этим логам не видно. Как и ранее, microbatch-averaged префикс perplexity не является глобальной кодовая книга perplexity по всему train split.
 
@@ -1348,7 +1348,7 @@ CE also improved on every level from L2 through L12, while L1 CE worsened:
 - L11: 1.131772 → 0.563841;
 - L12: 0.229907 → 0.042394.
 
-The L11→L12 token-accuracy gap narrowed from approximately 21.95 p.p. in the previous базовый вариант (95.3048% − 73.3546%) to 15.53 p.p. in learned L1 best (98.8868% − 83.3559%). It remains substantial, but the improvement is not restricted to the final level: all levels L2–L12 improved, with especially large gains across L7–L11. L1 itself did not improve in direct token точность реконструкции or CE.
+Разрыв в точности токенов между L11 и L12 сократился примерно с 21.95 процентного пункта в предыдущем базовом варианте (95.3048% − 73.3546%) до 15.53 п.п. в лучшей контрольной точке обучаемого L1 (98.8868% − 83.3559%). Разрыв всё ещё велик, однако улучшение затронуло не только последний уровень: показатели выросли на всех уровнях L2–L12, особенно заметно на L7–L11. Сам L1 не улучшился ни по прямой точности реконструкции токенов, ни по CE.
 
 ##### Всей выборки диагностика кодовых книг
 
@@ -1583,7 +1583,7 @@ Primary early сравнение: L12 CE, L12 точность токенов, �
 После экспериментов обновить этот раздел фактическими результатами, run metadata, examples_seen, valid_tokens_seen, по уровням metrics и полная валидация JSON. Никаких GPU запусков от имени ассистента не заявлять; выполнять команды на локальной CUDA машине пользователя. Не перезаписывать исходный Learned-L1 run и его контрольные точки.
 
 
-**Реализация/CI state for the 15k pilots (2026-12-31):** PR #4 is open, mergeable, and based on `dev/ncm-learned-l1-sampling`; current head is `b75d893deb50693ee2f96f9d5de827618f2237ce`. The independent расписаниеr горизонт реализация (`--schedule-steps`) is present. GitHub Actions push run 52966798872 and PR run 52966801762 both completed successfully; compileall and pytest steps passed. The two GPU runs have not been started by the assistant.
+**Реализация и состояние CI для пилотных запусков на 15k (2026-12-31):** PR #4 открыт, допускает слияние и основан на `dev/ncm-learned-l1-sampling`; текущий HEAD — `b75d893deb50693ee2f96f9d5de827618f2237ce`. В коде предусмотрена независимая настройка горизонта расписания через `--schedule-steps`. Оба запуска GitHub Actions — push `52966798872` и PR `52966801762` — завершились успешно; этапы compileall и pytest прошли. Ассистент не запускал два GPU-эксперимента.
 
 ## 13.20. A/B-запуски с нуля на 15k: результаты полной валидации (2026-12-31)
 
@@ -1807,8 +1807,8 @@ C против B (выключение auxiliary CE при сохранённо�
 - Расписаниеr горизонт remained 100 000 steps. At step30k LR = 0.00024675730776358497.
 - Обучение journal `metrics(4).jsonl`: 600 train records and 23 validation/final-validation records. At step30k: `examples_seen=959792`, `valid_tokens_seen=211292517`.
 - At initial B step15k: `examples_seen=479904`, `valid_tokens_seen=105648245`; continuation approximately doubled обучение exposure, with matching effective recipe.
-- Resume restores model, optimizer and расписаниеr state. The обучение script does not save/restore RNG states, so random sampling and shuffled batch sequence are not bitwise-continuous with an uninterrupted 30k run. The контрольная точка's weights/optimizer/расписаниеr did continue.
-- The 30k run's быстрая валидация log (512 sequences / 108 967 valid tokens) at step30k: L12 CE=0.03053205, точность токенов=99.2319%, точность совпадения всей последовательности=24.21875%, mean префикс CE=3.529059. This is a quick subset; primary result below is full split.
+- Возобновление обучения восстанавливает состояние модели, оптимизатора и расписания. Обучающий скрипт не сохраняет и не восстанавливает состояния генераторов случайных чисел (RNG), поэтому случайная выборка и порядок перемешанных пакетов не будут побитово совпадать с непрерывным запуском на 30k шагов. При этом веса, состояние оптимизатора и расписание из контрольной точки действительно продолжают обучение.
+- Журнал быстрой валидации запуска на 30k шагов (512 последовательностей / 108 967 допустимых токенов) на шаге 30k: L12 CE=0.03053205, точность токенов=99.2319%, точность полного совпадения последовательности=24.21875%, средний CE префиксов=3.529059. Это лишь подвыборка; основной результат ниже рассчитан по всей выборке.
 
 ### Полная валидация на шаге 30k
 
@@ -1833,9 +1833,9 @@ Checkpoint: `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-30k/checkpo
 | Mean префикс CE ↓ | 3.79767414 | **3.59771097** | −5.27% |
 | Incorrect L12 tokens (derived from accuracy × 802310) | 12 600 | **7 294** | −42.11% |
 
-The error counts are derived from the reported всей выборки token accuracies and total valid-token count; they are integer-consistent with the reported rounded accuracies.
+Число ошибок рассчитано по указанной точности токенов на всей выборке и общему числу допустимых токенов; полученные целые значения согласуются с опубликованными округлёнными значениями точности.
 
-### По уровням CE at 15k and 30k
+### CE по уровням на шагах 15k и 30k
 
 | Level | B 15k CE ↓ | B 30k CE ↓ |
 |---:|---:|---:|
@@ -1852,13 +1852,13 @@ The error counts are derived from the reported всей выборки token acc
 | L11 | 0.78689 | 0.65019 |
 | L12 | 0.07191 | **0.03726** |
 
-CE improved from L2 through L12; L1 CE is essentially flat/slightly worse (7.94677 → 7.97067). Mean префикс CE nevertheless improved by 5.27%, so this continuation did not exhibit the earlier overall префикс-quality trade-off.
+CE улучшился на уровнях от L2 до L12; на L1 он практически не изменился и стал немного хуже (7.94677 → 7.97067). Тем не менее средний CE префиксов улучшился на 5.27%, поэтому при этом продолжении обучения не наблюдался прежний общий компромисс качества префиксов.
 
 ### Что результат говорит о цели точности 99.9%
 
-At 30k полная валидация the target gap is 0.8091 percentage points. The current error rate is about 0.9091%, while a 99.9% target permits 0.1%; reaching it requires reducing the remaining errors by approximately 89.0% (about 9.1× fewer errors than at 30k). The substantial continued improvement makes further обучение worthwhile, but this trajectory does not justify promising 99.9%. Generalization and the long-tail residual errors must be measured.
+По результатам полной валидации на 30k шаге до целевого значения не хватает 0.8091 процентного пункта. Текущая доля ошибок составляет около 0.9091%, тогда как при точности 99.9% допустимая доля ошибок — 0.1%. Чтобы достичь цели, необходимо сократить оставшиеся ошибки примерно на 89.0% (то есть примерно в 9.1 раза относительно результата на 30k). Существенное дальнейшее улучшение делает продолжение обучения оправданным, но эта динамика не позволяет обещать достижение 99.9%. Необходимо измерить обобщающую способность и остаточные редкие ошибки.
 
-Recommended next контрольная точка: continue the same B recipe from 30k to 45k or 50k, preserve the original 100k LR расписание, evaluate полная валидация, and inspect на уровне токенов residual error slices before changing architecture or auxiliary-loss weight. Keep each continuation in a new каталог запуска and do not overwrite the 15k/30k artifacts.
+Рекомендуемая следующая контрольная точка: продолжить обучение по тому же рецепту B с 30k до 45k или 50k шагов, сохранив исходное расписание скорости обучения на 100k шагов; выполнить полную валидацию и изучить срезы остаточных ошибок на уровне токенов, прежде чем менять архитектуру или вес дополнительной функции потерь. Каждое продолжение запускать в новом каталоге и не перезаписывать артефакты запусков на 15k/30k.
 
 **Статус:** B reached 30k; полная валидация confirms 99.0909% L12 точность токенов and 21.1549% точность совпадения всей последовательности. The 99.9% goal remains unachieved.
 
@@ -2130,7 +2130,7 @@ python scripts/evaluate_ncm_reconstruction.py \
   --output runs/ncm-russian-tokenizer-128-learned-l1-prefixce1-batch16-30k/full-validation.json
 ```
 
-На уровне статей сравнение: run evaluator for both B/15k and NCM-128 against the *same* `data/ncm-wikipedia-ru-128` metadata/токенизатор. The evaluator uses each контрольная точка's own context length and verifies its stored data metadata.
+Сравнение на уровне статей: запустить оценщик для B/15k и NCM-128 на одних и тех же метаданных `data/ncm-wikipedia-ru-128` и с одним токенизатором. Оценщик использует длину контекста, сохранённую в каждой контрольной точке, и проверяет записанные в ней метаданные набора данных.
 
 ```bash
 source .venv/bin/activate
@@ -2149,11 +2149,11 @@ python scripts/evaluate_ncm_articles.py \
   --output runs/ncm-russian-tokenizer-128-learned-l1-prefixce1-batch16-30k/article-validation.json
 ```
 
-**Сравнение cautions:** всей выборки token CE/accuracy use the same underlying source articles and BPE token IDs, so they remain primary chunk-level metrics. Chunk точность совпадения всей последовательности is not directly comparable because each sequence represents a different amount of text at context 128. На уровне статей CER/WER and exact-article accuracy are the primary context-agnostic сравнение. Keep the historical B контрольные точки/results unchanged.
+**Ограничения сравнения:** CE и точность токенов по всей выборке используют одни и те же исходные статьи и идентификаторы BPE-токенов, поэтому остаются основными метриками на уровне фрагментов. Точность полного совпадения последовательности для фрагмента напрямую несопоставима, поскольку при контексте 128 каждая последовательность может представлять разный объём текста. Для сравнения, не зависящего от контекста, основными показателями на уровне статей являются CER/WER и точность полного совпадения статьи. Исторические контрольные точки и результаты варианта B следует оставить без изменений.
 
 ### Проверка и статус
 
-GitHub Actions run 53013233453 for HEAD `c3f2c7bda5ff95927d044ed0def5bb22e587311c` completed successfully: compileall passed and pytest **68 passed**. Earlier failed runs were from intermediate commits before the L1 расписание and provenance-test fixes; they are superseded by this successful HEAD run.
+Запуск GitHub Actions `53013233453` для HEAD `c3f2c7bda5ff95927d044ed0def5bb22e587311c` завершился успешно: compileall прошёл, pytest сообщил **68 успешных тестов**. Более ранние неудачные запуски относились к промежуточным коммитам до исправления расписания L1 и тестов происхождения данных; они заменены этим успешным запуском для актуального на тот момент HEAD.
 
 После первоначальной записи этого плана пользователь выполнил NCM-128-D256 и NCM-128-D384 runs по 30 000 шагов. Их обучение/быстрая валидация метрики, а также на уровне статей evaluation обоих best контрольные точки зафиксированы в разделе 13.26. На уровне статей evaluation охватывает общий validation stream: 1 016 статей / 802 310 токенов. Полная chunk-level реконструкция evaluation обоих контрольная точка на всём валидационная выборка остаётся отдельной проверкой.
 
@@ -2271,13 +2271,13 @@ D384 имеет ниже кодовая книга perplexity и effective utili
 | L12 | Mean article WER ↓ | 3.7391% | **3.6511%** | D384 |
 | L12 | Exact article accuracy ↑ | **13.3858%** | 12.2047% | D256 |
 
-L8 and L11: D384 wins on all four на уровне статей error metrics. At L11 the gap is meaningful on this validation stream: corpus WER is lower by 2.814 percentage points, corpus CER by 1.289 p.p.
+На L8 и L11 вариант D384 выигрывает по всем четырём метрикам ошибок на уровне статей. На L11 разница существенна для этой валидационной выборки: WER по корпусу ниже на 2.814 процентного пункта, CER по корпусу — на 1.289 п.п.
 
 Результат для L12 неоднозначен. У D256 — 70 072 символьные ошибки против 74 121 у D384 (на 4 049 меньше); CER по всему корпусу ниже на 0.14377 процентного пункта, а средний CER по статьям — на 0.07574 п.п. D256 точно восстанавливает 136 из 1 016 статей (13.3858%) против 124 из 1 016 (12.2047%) у D384: на 12 статей больше, преимущество 1.1811 п.п.
 
 У D384 — 16 840 словесных ошибок против 16 849 у D256, то есть всего на 9 меньше из 387 490 эталонных слов. Разница WER по корпусу составляет лишь 0.00232 п.п., что на таком масштабе практически означает ничью. Средний WER по статьям лучше у D384 на 0.08794 п.п. Корпусный WER взвешивает все эталонные слова совместно, тогда как средний WER по статьям придаёт каждой статье одинаковый вес; небольшое расхождение направлений возможно из-за различной длины статей и частоты ошибок.
 
-The на уровне статей result refines the chunk-level быстрая валидация result: D384's stronger intermediate префиксes carry through clearly at L8/L11, but they do not yield a clear L12 article реконструкция advantage. At L12, D256 is stronger on character-level fidelity and exact whole-article recovery, while word-level fidelity is essentially tied.
+Результат на уровне статей уточняет картину, полученную по быстрой валидации фрагментов: преимущество D384 на промежуточных префиксах явно сохраняется на L8/L11, но не приводит к заметному преимуществу в реконструкции статей на L12. На L12 вариант D256 лучше по точности символов и полному восстановлению статьи, тогда как точность на уровне слов практически одинакова.
 
 ### Интерпретация и статус
 
@@ -2356,7 +2356,7 @@ input -> pretrained Encoder -> continuous features
 | Seed | 42 |
 | Stage-2 кодовая книга calibration | 512 batches × 16 examples, max 8,192 vectors, 10 k-means iterations |
 
-These are initial defaults for the controlled first run, not proven optimal values. The dataset must be the previously prepared NCM-128 split and токенизатор; script validates that dataset sequence length equals 128 and derives the actual vocabulary size / pad ID from metadata. Initial code does not prepare or replace dataset artifacts.
+Это начальные значения по умолчанию для первого контролируемого запуска, а не доказанно оптимальные параметры. Необходимо использовать ранее подготовленное разбиение NCM-128 и соответствующий токенизатор; скрипт проверяет, что длина последовательности в наборе данных равна 128, и получает фактический размер словаря и идентификатор PAD из метаданных. Начальный код не подготавливает и не заменяет артефакты набора данных.
 
 ### Реализация
 
@@ -2368,8 +2368,8 @@ These are initial defaults for the controlled first run, not proven optimal valu
 - Follow-up test-hardening commit: `c958a08b02b9f3214e5d733664d3597f4d9d9731`.
 - Validation accuracy output commit: `daf51493088d1eb04c3aab8bab4a0c0514242fe1`.
 - Validation accuracy test commit: `883489fe0f14d4120514639cb137d5efa8a35cb8`.
-- Expected output root: `runs/ncm-russian-tokenizer-128-d384-two-stage/`; separate Stage-1 and Stage-2 контрольные точки and metrics are kept under `stage1/` and `stage2/`.
-- Stage-2 контрольная точка stores the standard `model`, `config`, and `data_metadata` fields used by the existing NCM evaluation scripts, together with the source Stage-1 путь к контрольной точке and обучение provenance.
+- Ожидаемый корневой каталог результатов: `runs/ncm-russian-tokenizer-128-d384-two-stage/`; контрольные точки и метрики этапов 1 и 2 сохраняются отдельно в каталогах `stage1/` и `stage2/`.
+- Контрольная точка этапа 2 содержит стандартные поля `model`, `config` и `data_metadata`, используемые существующими скриптами оценки NCM, а также путь к исходной контрольной точке этапа 1 и сведения о происхождении запуска обучения.
 
 ### Команда для воспроизведения
 
@@ -2385,21 +2385,21 @@ python scripts/train_ncm_two_stage.py \
   --stage1-steps 15000 --stage2-steps 30000
 ```
 
-The script also exposes individual CLI options for both stages, optimizer, warmup/расписание, calibration, evaluation, and model dimensions. Do not start Stage 2 from an arbitrary or differently configured контрольная точка; the trainer uses the best Stage-1 контрольная точка produced in the same run and validates configuration equality before transfer.
+Скрипт также предоставляет отдельные параметры командной строки для обоих этапов, оптимизатора, прогрева и расписания, калибровки, оценки и размерностей модели. Не следует запускать этап 2 с произвольной контрольной точкой или контрольной точкой с другой конфигурацией: обучающий скрипт использует лучшую контрольную точку этапа 1, созданную в том же запуске, и перед переносом весов проверяет совпадение конфигураций.
 
 После завершения оценить `best.pt` и `latest.pt` этапа 2 с помощью существующих `scripts/evaluate_ncm_reconstruction.py` и `scripts/evaluate_ncm_articles.py`, сравнив результаты с имеющимся одноэтапным запуском D384 на тех же метаданных набора данных и том же потоке статей. Все артефакты предыдущих запусков сохранить.
 
 ### Статус проверки и открытые вопросы
 
-The реализация and CPU smoke coverage are committed. The smoke test exercises continuous Stage 1, strict weight transfer, sequential k-means calibration, one Stage-2 optimizer step, evaluation, and контрольная точка writing. GitHub Actions for the current реализация commits were still running when this section was first recorded; update this статус with the final CI result. No full model обучение or GPU run has been started by the assistant.
+Реализация и CPU smoke-тесты зафиксированы в коммитах. Smoke-тест проверяет непрерывный этап 1, строгий перенос весов, последовательную калибровку k-means, один шаг оптимизатора этапа 2, оценку и сохранение контрольной точки. На момент первоначальной записи этого раздела проверки GitHub Actions для соответствующих коммитов ещё выполнялись; статус следовало обновить после получения итогового результата CI. Ассистент не запускал полное обучение модели или обучение на GPU.
 
 Open empirical questions:
-1. Does continuous warm-up improve final L12 реконструкция and/or intermediate префикс реконструкции after quantization?
+1. Улучшает ли непрерывный этап прогрева итоговую реконструкцию L12 и/или реконструкцию промежуточных префиксов после квантования?
 2. Даёт ли обучение этапа 1 в течение 15k шагов полезную инициализацию или оно приводит к переобучению/ограничивает геометрию латентного пространства?
-3. Is the initial sequential k-means calibration sample enough for stable L1 and later residual кодовые книги?
-4. How do token exposure and total compute compare to the one-stage 30k D384 базовый вариант? Report Stage-1 and Stage-2 exposure separately as well as cumulative exposure.
-5. Does joint Stage-2 optimization preserve useful непрерывный латент structure, and which of `best.pt` / `latest.pt` is best on the full chunk-level and на уровне статей validation streams?
+3. Достаточна ли начальная выборка последовательной калибровки k-means для устойчивой работы L1 и последующих остаточных кодовых книг?
+4. Как число предъявленных токенов и общие вычислительные затраты соотносятся с одноэтапным базовым вариантом D384 на 30k шагов? Отчитываться отдельно о количестве токенов на этапах 1 и 2, а также об их суммарном количестве.
+5. Сохраняет ли совместная оптимизация этапа 2 полезную структуру непрерывного латентного представления и какая из контрольных точек `best.pt` или `latest.pt` лучше на полной оценке фрагментов и статей?
 
-Until these evaluations are supplied, this two-stage method remains a documented and implemented экспериментal strategy, not an established improvement.
+Пока эти оценки не выполнены, данный двухэтапный метод остаётся описанной и реализованной экспериментальной стратегией, а не подтверждённым улучшением.
 
 
