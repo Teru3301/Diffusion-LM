@@ -3905,12 +3905,12 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 
 В этом разделе собраны все предоставленные пользователем результаты диагностики проблемы аномально большого L1 residual/codebook в запуске EXP-2:
 
-- Run: \`runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final\`.
-- Кодовая ветка эксперимента: \`dev/ncm-stage1-gaussian-ablation\`.
-- Проверенный commit кодовой ветки: \`82af706e39085c43fccdb79c9fc1de5cb27e3082\`.
-- Checkpoints: \`best.pt\` на global step 29 000 и \`latest.pt\` на global step 30 000.
+- Run: `runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final`.
+- Кодовая ветка эксперимента: `dev/ncm-stage1-gaussian-ablation`.
+- Проверенный commit кодовой ветки: `82af706e39085c43fccdb79c9fc1de5cb27e3082`.
+- Checkpoints: `best.pt` на global step 29 000 и `latest.pt` на global step 30 000.
 - Full validation: 6 771 sequences, 802 310 valid tokens, 424 batches, batch size 16.
-- Dataset: \`data/ncm-wikipedia-ru-128\`.
+- Dataset: `data/ncm-wikipedia-ru-128`.
 - Evaluation: CUDA, BF16 autocast.
 - Исследуемая конфигурация: context 128, embed dimension 384, уровни (1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128), codebook size 4 096 на каждом уровне, learned L1 sampling и cascade включены, cascade base 4, ResidualPhi ratio 0.5.
 
@@ -3920,17 +3920,17 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 
 При hierarchy L1=1 и context=128 learned L1 cascade факторизует stride 128 на четыре стадии:
 
-\`128 -> 32 -> 8 -> 2 -> 1\`.
+`128 -> 32 -> 8 -> 2 -> 1`.
 
-Каждая downsampling-стадия — обучаемый \`Conv1d(384, 384)\` с kernel size и stride, равными соответствующему фактору. Инициализация является average-pooling-подобной: диагональные kernel weights равны \`1/stride\`, остальные веса и bias равны нулю. После инициализации параметры обучаются совместно с остальными параметрами quantizer.
+Каждая downsampling-стадия — обучаемый `Conv1d(384, 384)` с kernel size и stride, равными соответствующему фактору. Инициализация является average-pooling-подобной: диагональные kernel weights равны `1/stride`, остальные веса и bias равны нулю. После инициализации параметры обучаются совместно с остальными параметрами quantizer.
 
-L1 использует специальный learned upsampling cascade из четырёх \`ConvTranspose1d\` стадий. Для L2–L12 используется обычный area downsampling и linear upsampling. Таким образом, аномалия L1 локализуется в отдельном learned path, которого нет у остальных уровней.
+L1 использует специальный learned upsampling cascade из четырёх `ConvTranspose1d` стадий. Для L2–L12 используется обычный area downsampling и linear upsampling. Таким образом, аномалия L1 локализуется в отдельном learned path, которого нет у остальных уровней.
 
-L1 contribution после upsampling проходит через \`ResidualPhi\`:
+L1 contribution после upsampling проходит через `ResidualPhi`:
 
-\`Phi(x) = (1 - ratio) * x + ratio * Conv1d(x)\`.
+`Phi(x) = (1 - ratio) * x + ratio * Conv1d(x)`.
 
-В EXP-2 \`ratio = 0.5\`. Реализация: \`cdlm/ncm_tokenizer/quantizer.py\`, функции \`_make_learned_l1_downsample\`, \`_make_learned_l1_upsample\`, класс \`ResidualPhi\` и методы \`_downsample\` / \`_level_contribution\`.
+В EXP-2 `ratio = 0.5`. Реализация: `cdlm/ncm_tokenizer/quantizer.py`, функции `_make_learned_l1_downsample`, `_make_learned_l1_upsample`, класс `ResidualPhi` и методы `_downsample` / `_level_contribution`.
 
 ### 13.33.2. Full-validation reconstruction: исходные checkpoints
 
@@ -3964,7 +3964,7 @@ The L1 CE is high and L1 exact-sequence accuracy is zero, but L1 is not mathemat
 
 ### 13.33.3. Per-level residual-flow diagnostics
 
-The user ran \`scripts/diagnose_ncm_residual_flow.py\` on all 6 771 validation sequences for both checkpoints, with 8 192 rank samples. The script measures residual inputs and the changes contributed by each level.
+The user ran `scripts/diagnose_ncm_residual_flow.py` on all 6 771 validation sequences for both checkpoints, with 8 192 rank samples. The script measures residual inputs and the changes contributed by each level.
 
 **BEST — step 29 000**
 
@@ -4123,13 +4123,13 @@ A dedicated full-validation diagnostic measured the actual convolution output an
 | Central-kernel off-diagonal RMS | 0.001452 | 0.001319 |
 | Side-kernel RMS (left/right taps) | 0.001443 | 0.001301 |
 
-The convolution is therefore very close to \`-Identity\` on the observed validation activations: its central diagonal is approximately -1, off-diagonal and side-tap weights are very small, and its output is almost perfectly anti-correlated with the upsampled input. With ratio 0.5 the two terms nearly cancel, leaving roughly 5.1–5.2% of the upsample RMS.
+The convolution is therefore very close to `-Identity` on the observed validation activations: its central diagonal is approximately -1, off-diagonal and side-tap weights are very small, and its output is almost perfectly anti-correlated with the upsampled input. With ratio 0.5 the two terms nearly cancel, leaving roughly 5.1–5.2% of the upsample RMS.
 
 This is strong direct evidence for learned cancellation, not merely an inference from parameter RMS. It does **not** by itself establish why this solution was selected by optimization or whether every input outside this validation distribution behaves identically.
 
 ### 13.33.7. Counterfactual A — bypass ResidualPhi
 
-A full-validation inference-only test set \`phi.ratio = 0.0\` for L1, thereby returning the upsampled code vectors unchanged. No weights were modified or saved.
+A full-validation inference-only test set `phi.ratio = 0.0` for L1, thereby returning the upsampled code vectors unchanged. No weights were modified or saved.
 
 **Aggregate results**
 
@@ -4161,7 +4161,7 @@ Bypass therefore catastrophically degrades not only L1 but all cumulative prefix
 
 ### 13.33.8. Counterfactual B — replace ResidualPhi with a scaled identity
 
-A second full-validation inference-only test replaced the L1 ResidualPhi forward function with \`scale * x\`, using the observed per-checkpoint RMS ratios:
+A second full-validation inference-only test replaced the L1 ResidualPhi forward function with `scale * x`, using the observed per-checkpoint RMS ratios:
 
 - BEST: scale = 0.0522775969.
 - LATEST: scale = 0.0512615804.
@@ -4263,7 +4263,7 @@ Before changing the training architecture, retain the original EXP-2 checkpoints
 
 1. **Downsampling conditioning:** quantify per-layer operator/spectral gain, channel-wise output RMS and gradient norms; inspect how the cascade weights evolve during Stage 2.
 2. **Parameterization stability:** test a minimally invasive bounded-gain or normalized downsampling parameterization, keeping the rest of the recipe fixed.
-3. **ResidualPhi role:** preserve the learned transform initially; do not simply set \`ratio=0\` or replace it with a scalar attenuation. If changing its parameterization, compare prefix reconstruction and final L12 metrics.
+3. **ResidualPhi role:** preserve the learned transform initially; do not simply set `ratio=0` or replace it with a scalar attenuation. If changing its parameterization, compare prefix reconstruction and final L12 metrics.
 4. **Matched retraining:** change one factor at a time, retain identical data, seed, calibration, optimizer, schedule and evaluation split, and report all 12 prefix metrics plus final reconstruction.
 5. **Downstream validation:** evaluate the final Z12 with the intended downstream model before concluding that reducing L1 internal scale is beneficial.
 
@@ -4277,49 +4277,49 @@ No implementation decision has been made yet. The evidence supports investigatin
 
 Following the L1 diagnostics in §13.33, implement the first controlled architecture intervention: add the two normalization options already present in the upstream HazyResearch NCM learned L1 cascade, while preserving the learned down/up convolutions and the trained ResidualPhi transform.
 
-- Code branch: \`dev/ncm-exp2-l1-cascade-norm\`.
-- Base code branch / commit: \`dev/ncm-stage1-gaussian-ablation\` at \`82af706e39085c43fccdb79c9fc1de5cb27e3082\`.
-- Implementation commit: \`89756b880b3c6c069021f8af47677372792f2272\`.
-- CI trigger commit: \`80e394057d05d771d87a68363e48ee1fd116bfdf\`.
-- Upstream reference: \`HazyResearch/ncm\`, \`models/quant.py\`, source commit \`d1acbf2acbac25a790b6c178a9aad1a7e32580a4\`.
-- Reference helpers: \`_cascade_norm(D) = GroupNorm(8, D, affine=False)\`, \`_make_cascaded_down_l1(... inter_norm, final_norm)\`, and \`_make_cascaded_up_l1(... inter_norm)\`.
+- Code branch: `dev/ncm-exp2-l1-cascade-norm`.
+- Base code branch / commit: `dev/ncm-stage1-gaussian-ablation` at `82af706e39085c43fccdb79c9fc1de5cb27e3082`.
+- Implementation commit: `89756b880b3c6c069021f8af47677372792f2272`.
+- CI trigger commit: `80e394057d05d771d87a68363e48ee1fd116bfdf`.
+- Upstream reference: `HazyResearch/ncm`, `models/quant.py`, source commit `d1acbf2acbac25a790b6c178a9aad1a7e32580a4`.
+- Reference helpers: `_cascade_norm(D) = GroupNorm(8, D, affine=False)`, `_make_cascaded_down_l1(... inter_norm, final_norm)`, and `_make_cascaded_up_l1(... inter_norm)`.
 
 ### Exact normalization semantics
 
-For the cascade strides \`[4, 4, 4, 2]\` in the D384 / context-128 / L1=1 configuration:
+For the cascade strides `[4, 4, 4, 2]` in the D384 / context-128 / L1=1 configuration:
 
-- **Intermediate downsample normalization:** insert \`GroupNorm(8, 384, affine=False)\` before each downsampling Conv1d stage after the first.
-- **Final downsample normalization:** insert one \`GroupNorm(8, 384, affine=False)\` after the last downsampling Conv1d and before L1 codebook assignment.
-- **Intermediate upsample normalization:** insert \`GroupNorm(8, 384, affine=False)\` before each ConvTranspose1d stage after the first.
+- **Intermediate downsample normalization:** insert `GroupNorm(8, 384, affine=False)` before each downsampling Conv1d stage after the first.
+- **Final downsample normalization:** insert one `GroupNorm(8, 384, affine=False)` after the last downsampling Conv1d and before L1 codebook assignment.
+- **Intermediate upsample normalization:** insert `GroupNorm(8, 384, affine=False)` before each ConvTranspose1d stage after the first.
 - No normalization is inserted before the first downsampling or first upsampling layer.
 - No normalization is inserted after the last upsampling layer.
 - The convolutional weights retain their existing average-pooling / repeat-expansion initialization.
 - Both options affect only the learned multi-stage cascade. With the cascade disabled they are not inserted, matching upstream option semantics.
 
-The implementation names the settings \`learned_l1_cascade_norm\` and \`learned_l1_cascade_norm_final\`. The general \`NCMTokenizerConfig\` defaults both to false to preserve existing configurations; the two-stage EXP trainer defaults both to true for this new run. CLI overrides \`--no-learned-l1-cascade-norm\` and \`--no-learned-l1-cascade-norm-final\` are available.
+The implementation names the settings `learned_l1_cascade_norm` and `learned_l1_cascade_norm_final`. The general `NCMTokenizerConfig` defaults both to false to preserve existing configurations; the two-stage EXP trainer defaults both to true for this new run. CLI overrides `--no-learned-l1-cascade-norm` and `--no-learned-l1-cascade-norm-final` are available.
 
 ### Compatibility
 
-1. GroupNorm uses \`affine=False\`, so it introduces no trainable parameters or persistent buffers. The normalized and unnormalized quantizer state dicts retain identical key sets; existing model weights do not need a state-dict migration.
-2. Old Stage-1 checkpoints predate the two config fields. The Stage-2 transfer check now ignores only these two quantizer-only normalization fields and still strictly compares all remaining config values before copying Encoder/Decoder state dicts.
-3. The normalization flags are recorded in \`config.json\` and Stage-2 checkpoint metadata.
+1. GroupNorm uses `affine=False`, so it introduces no trainable parameters or persistent buffers. However, interleaving GroupNorm modules inside `nn.Sequential` changes the numeric child indices of later Conv/ConvTranspose layers, and therefore changes their state-dict key names when normalization is toggled. Existing Stage-2 checkpoints must be instantiated from their own saved config: old EXP-2 checkpoints use both flags false, while the new normalized run uses both flags true. Do not strict-load Stage-2 weights across these two different layouts.
+2. Old Stage-1 checkpoints predate the two config fields. The Stage-2 transfer check ignores only these two quantizer-only normalization fields and still strictly compares all remaining config values before copying Encoder/Decoder state dicts. This is safe because Stage 1 contains only Encoder/Decoder weights, not the Stage-2 quantizer.
+3. The normalization flags are recorded in `config.json` and Stage-2 checkpoint metadata.
 4. ResidualPhi architecture and ratio 0.5 are unchanged. No inference-time bypass or scalar replacement is used.
 5. The Stage-1 Encoder/Decoder weights from EXP-2 may be reused because they are structurally identical and the new normalization affects only the Stage-2 quantizer.
 
 ### Files changed
 
-- \`cdlm/ncm_tokenizer/config.py\`: two config fields and GroupNorm dimension validation.
-- \`cdlm/ncm_tokenizer/quantizer.py\`: upstream-compatible cascade norm module and insertion points.
-- \`cdlm/ncm_tokenizer/model.py\`: pass config fields into the quantizer.
-- \`scripts/train_ncm_tokenizer.py\`: propagate optional fields through config construction.
-- \`scripts/train_ncm_two_stage.py\`: enable both flags by default for this trainer, serialize them, and permit legacy Stage-1 transfer.
-- \`tests/test_ncm_tokenizer.py\`: check module order, normalization properties, normalized output scale, and unchanged state-dict keys.
-- \`tests/test_ncm_two_stage_training.py\`: check old Stage-1 checkpoint transfer and trainer defaults/overrides.
-- \`.github/workflows/ncm-tokenizer-checks.yml\`: include the new branch in push and pull-request filters.
+- `cdlm/ncm_tokenizer/config.py`: two config fields and GroupNorm dimension validation.
+- `cdlm/ncm_tokenizer/quantizer.py`: upstream-compatible cascade norm module and insertion points.
+- `cdlm/ncm_tokenizer/model.py`: pass config fields into the quantizer.
+- `scripts/train_ncm_tokenizer.py`: propagate optional fields through config construction.
+- `scripts/train_ncm_two_stage.py`: enable both flags by default for this trainer, serialize them, and permit legacy Stage-1 transfer.
+- `tests/test_ncm_tokenizer.py`: check module order, normalization properties, normalized output scale, and absence of GroupNorm state tensors.
+- `tests/test_ncm_two_stage_training.py`: check old Stage-1 checkpoint transfer and trainer defaults/overrides.
+- `.github/workflows/ncm-tokenizer-checks.yml`: include the new branch in push and pull-request filters.
 
 ### Tests and verification
 
-GitHub Actions workflow \`NCM tokenizer checks\`, job \`cpu-tests\`, was triggered for commit \`80e394057d05d771d87a68363e48ee1fd116bfdf\`. It runs Python compileall over \`cdlm\`, \`scripts\`, and \`tests\`, followed by the full pytest suite. **At the time this section was written, the workflow was in progress; record its final result after completion.**
+GitHub Actions workflow `NCM tokenizer checks`, job `cpu-tests`, was triggered for commit `80e394057d05d771d87a68363e48ee1fd116bfdf`. `compileall` passed and pytest reported 79 passed / 1 failed. The only failure was an over-strict test assertion that expected identical `state_dict` key names across sequential layouts; the inserted parameter-free GroupNorm modules correctly shift numeric child indices. This test assertion was corrected in follow-up code commit `f1622cb16867c602ffda2641e4d04a78b51a86fc`; the follow-up CI run must be checked before declaring the suite green.
 
 No GPU training, k-means calibration on the user's machine, full validation evaluation, or article-level evaluation has been run by the assistant. Those remain user-local steps.
 
@@ -4327,7 +4327,7 @@ No GPU training, k-means calibration on the user's machine, full validation eval
 
 Reuse the original EXP-2 Stage-1 best checkpoint, create a new run directory, and start Stage 2 from a fresh model / fresh codebooks / fresh optimizer:
 
-\`\`\`bash
+```bash
 source .venv/bin/activate
 
 OLD_RUN=runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final
@@ -4348,11 +4348,11 @@ python scripts/train_ncm_two_stage.py \\
   --learned-l1-cascade-base 4 \\
   --learned-l1-cascade-norm \\
   --learned-l1-cascade-norm-final
-\`\`\`
+```
 
-This intentionally skips Stage 1 and reuses its checkpoint; it does **not** resume or fine-tune the old Stage-2 checkpoint. Stage 2 performs fresh sequential k-means initialization using the normalized L1 downsampling path and then trains for 30,000 optimizer steps. The new \`NEW_RUN\` directory must not already contain artifacts from a different run.
+This intentionally skips Stage 1 and reuses its checkpoint; it does **not** resume or fine-tune the old Stage-2 checkpoint. Stage 2 performs fresh sequential k-means initialization using the normalized L1 downsampling path and then trains for 30,000 optimizer steps. The new `NEW_RUN` directory must not already contain artifacts from a different run.
 
-After training, evaluate \`$NEW_RUN/stage2/checkpoints/best.pt\` and \`latest.pt\` on the complete validation split (\`--max-batches 0\`) with \`scripts/evaluate_ncm_reconstruction.py\` and run \`scripts/diagnose_ncm_residual_flow.py\`. Compare against both original EXP-2 checkpoints using the same full split and diagnostic definitions. Keep all original EXP-2 checkpoints immutable.
+After training, evaluate `$NEW_RUN/stage2/checkpoints/best.pt` and `latest.pt` on the complete validation split (`--max-batches 0`) with `scripts/evaluate_ncm_reconstruction.py` and run `scripts/diagnose_ncm_residual_flow.py`. Compare against both original EXP-2 checkpoints using the same full split and diagnostic definitions. Keep all original EXP-2 checkpoints immutable.
 
 ### Success criteria and interpretation
 
@@ -4361,7 +4361,7 @@ Primary comparisons against original EXP-2:
 - L1 downsample output and L1 codebook RMS should be ordinary-scale rather than hundreds of thousands.
 - L1 reconstruction CE and early-prefix reconstruction should improve relative to the original EXP-2 values.
 - Final L12 CE, token accuracy and exact-sequence accuracy must not materially regress from approximately 0.075 / 98.4% / 20–21% on the full validation split.
-- Inspect ResidualPhi geometry after retraining; do not assume its current near-\`-Identity\` solution must remain or must disappear.
+- Inspect ResidualPhi geometry after retraining; do not assume its current near-`-Identity` solution must remain or must disappear.
 - Continue to report all 12 prefix metrics, codebook diagnostics and final Gaussian moments.
 
 This is the first controlled normalization experiment, not yet a proven fix. If it stabilizes internal L1 scale but harms final reconstruction, investigate the down/up operator gains and ResidualPhi interaction separately rather than combining multiple architectural changes in one run.
