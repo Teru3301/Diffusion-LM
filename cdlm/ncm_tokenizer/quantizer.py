@@ -264,12 +264,32 @@ def _plan_l1_cascade_strides(total_stride: int, base: int) -> list[int]:
     return strides or [1]
 
 
+def _make_l1_cascade_norm(embed_dim: int) -> nn.GroupNorm:
+    """Match upstream NCM cascade normalization (8 groups, no affine params)."""
+    if embed_dim % 8 != 0 or embed_dim // 8 < 2:
+        raise ValueError(
+            "L1 cascade GroupNorm requires embed_dim divisible by 8 and at least 16"
+        )
+    return nn.GroupNorm(8, embed_dim, affine=False)
+
+
 def _make_learned_l1_downsample(
-    embed_dim: int, strides: list[int]
+    embed_dim: int,
+    strides: list[int],
+    *,
+    inter_norm: bool = False,
+    final_norm: bool = False,
 ) -> nn.Sequential:
-    """Build average-pooling-initialized learned strided Conv1d stages."""
+    """Build the upstream NCM learned downsampling cascade.
+
+    When enabled, GroupNorm is inserted before every Conv1d stage after the
+    first; an optional final GroupNorm normalizes the one-vector output before
+    it is passed to the L1 codebook.
+    """
     layers: list[nn.Module] = []
-    for stride in strides:
+    for stage_index, stride in enumerate(strides):
+        if inter_norm and stage_index > 0:
+            layers.append(_make_l1_cascade_norm(embed_dim))
         layer = nn.Conv1d(
             embed_dim, embed_dim, kernel_size=stride, stride=stride, bias=True
         )
@@ -279,15 +299,22 @@ def _make_learned_l1_downsample(
             layer.weight[channels, channels, :] = 1.0 / stride
             layer.bias.zero_()
         layers.append(layer)
+    if final_norm:
+        layers.append(_make_l1_cascade_norm(embed_dim))
     return nn.Sequential(*layers)
 
 
 def _make_learned_l1_upsample(
-    embed_dim: int, strides: list[int]
+    embed_dim: int,
+    strides: list[int],
+    *,
+    inter_norm: bool = False,
 ) -> nn.Sequential:
-    """Build repeat-expansion-initialized learned ConvTranspose1d stages."""
+    """Build the upstream NCM repeat-expansion cascade with optional GroupNorm."""
     layers: list[nn.Module] = []
-    for stride in reversed(strides):
+    for stage_index, stride in enumerate(reversed(strides)):
+        if inter_norm and stage_index > 0:
+            layers.append(_make_l1_cascade_norm(embed_dim))
         layer = nn.ConvTranspose1d(
             embed_dim, embed_dim, kernel_size=stride, stride=stride, bias=True
         )
@@ -325,6 +352,8 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         learned_l1_sampling: bool = False,
         learned_l1_cascade: bool = False,
         learned_l1_cascade_base: int = 4,
+        learned_l1_cascade_norm: bool = False,
+        learned_l1_cascade_norm_final: bool = False,
     ) -> None:
         super().__init__()
         if len(levels) != len(codebook_sizes):
@@ -339,6 +368,8 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
         self.learned_l1_sampling = bool(learned_l1_sampling)
         self.learned_l1_cascade = bool(learned_l1_cascade)
         self.learned_l1_cascade_base = int(learned_l1_cascade_base)
+        self.learned_l1_cascade_norm = bool(learned_l1_cascade_norm)
+        self.learned_l1_cascade_norm_final = bool(learned_l1_cascade_norm_final)
         if self.learned_l1_cascade_base < 2:
             raise ValueError("learned_l1_cascade_base must be at least 2")
         if self.learned_l1_sampling:
@@ -356,11 +387,20 @@ class MultiscaleResidualVectorQuantizer(nn.Module):
                 if self.learned_l1_cascade
                 else [total_stride]
             )
+            # Match the original NCM option semantics: normalization is only
+            # inserted when the multi-stage cascade is enabled.
+            inter_norm = self.learned_l1_cascade and self.learned_l1_cascade_norm
+            final_norm = (
+                self.learned_l1_cascade and self.learned_l1_cascade_norm_final
+            )
             self.learned_down_l1 = _make_learned_l1_downsample(
-                self.embed_dim, strides
+                self.embed_dim,
+                strides,
+                inter_norm=inter_norm,
+                final_norm=final_norm,
             )
             self.learned_up_l1 = _make_learned_l1_upsample(
-                self.embed_dim, strides
+                self.embed_dim, strides, inter_norm=inter_norm
             )
         else:
             self.learned_down_l1 = None

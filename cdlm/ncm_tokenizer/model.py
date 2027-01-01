@@ -250,6 +250,8 @@ class NCMTokenizer(nn.Module):
             learned_l1_sampling=self.config.learned_l1_sampling,
             learned_l1_cascade=self.config.learned_l1_cascade,
             learned_l1_cascade_base=self.config.learned_l1_cascade_base,
+            learned_l1_cascade_norm=self.config.learned_l1_cascade_norm,
+            learned_l1_cascade_norm_final=self.config.learned_l1_cascade_norm_final,
         )
         self.decoder = Decoder(self.config)
 

@@ -406,6 +406,63 @@ def test_legacy_config_without_learned_l1_fields_remains_compatible() -> None:
     assert restored.learned_l1_sampling is False
     assert restored.learned_l1_cascade is False
     assert restored.learned_l1_cascade_base == 4
+    assert restored.learned_l1_cascade_norm is False
+    assert restored.learned_l1_cascade_norm_final is False
+
+
+def test_learned_l1_cascade_groupnorm_matches_upstream_layout_and_state_dict() -> None:
+    common = dict(
+        levels=(1, 2, 4, 8),
+        codebook_sizes=(16, 16, 16, 16),
+        embed_dim=32,
+        quant_resi_ratio=0.0,
+        learned_l1_sampling=True,
+        learned_l1_cascade=True,
+        learned_l1_cascade_base=2,
+    )
+    plain = MultiscaleResidualVectorQuantizer(**common)
+    normalized = MultiscaleResidualVectorQuantizer(
+        **common,
+        learned_l1_cascade_norm=True,
+        learned_l1_cascade_norm_final=True,
+    )
+
+    down = list(normalized.learned_down_l1.children())
+    up = list(normalized.learned_up_l1.children())
+
+    assert [type(layer) for layer in down] == [
+        torch.nn.Conv1d,
+        torch.nn.GroupNorm,
+        torch.nn.Conv1d,
+        torch.nn.GroupNorm,
+        torch.nn.Conv1d,
+        torch.nn.GroupNorm,
+    ]
+    assert [type(layer) for layer in up] == [
+        torch.nn.ConvTranspose1d,
+        torch.nn.GroupNorm,
+        torch.nn.ConvTranspose1d,
+        torch.nn.GroupNorm,
+        torch.nn.ConvTranspose1d,
+    ]
+    norms = [layer for layer in (*down, *up) if isinstance(layer, torch.nn.GroupNorm)]
+    assert all(norm.num_groups == 8 for norm in norms)
+    assert all(norm.num_channels == 32 for norm in norms)
+    assert all(norm.affine is False for norm in norms)
+    assert set(plain.state_dict()) == set(normalized.state_dict())
+
+    features = torch.randn(2, 8, 32)
+    coarse = normalized._downsample(features, target_length=1)
+    assert coarse.shape == (2, 1, 32)
+    torch.testing.assert_close(
+        coarse.float().square().mean().sqrt(),
+        torch.tensor(1.0),
+        atol=1e-5,
+        rtol=1e-5,
+    )
+    expanded = normalized._level_contribution(coarse, level_index=0)
+    assert expanded.shape == features.shape
+    assert torch.isfinite(expanded).all()
 
 
 def test_training_cli_derives_128_level_schedule_from_context(monkeypatch) -> None:

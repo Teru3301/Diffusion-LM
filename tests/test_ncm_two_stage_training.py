@@ -90,6 +90,34 @@ def test_stage1_weights_transfer_strictly_into_stage2_tokenizer() -> None:
         torch.testing.assert_close(target.decoder.state_dict()[name], value)
 
 
+def test_legacy_stage1_checkpoint_transfers_to_normalized_stage2_quantizer() -> None:
+    source_config = tiny_config()
+    target_config = tiny_config(
+        learned_l1_cascade_norm=True,
+        learned_l1_cascade_norm_final=True,
+    )
+    source = ContinuousAutoencoder(source_config)
+    target = NCMTokenizer(target_config)
+    legacy_config = source_config.to_dict()
+    legacy_config.pop("learned_l1_cascade_norm")
+    legacy_config.pop("learned_l1_cascade_norm_final")
+    checkpoint = {
+        "stage": "continuous",
+        "config": legacy_config,
+        "encoder": source.encoder.state_dict(),
+        "decoder": source.decoder.state_dict(),
+    }
+
+    transfer_continuous_weights(checkpoint, target)
+
+    for name, value in source.encoder.state_dict().items():
+        torch.testing.assert_close(target.encoder.state_dict()[name], value)
+    for name, value in source.decoder.state_dict().items():
+        torch.testing.assert_close(target.decoder.state_dict()[name], value)
+    assert target.config.learned_l1_cascade_norm is True
+    assert target.config.learned_l1_cascade_norm_final is True
+
+
 def test_stage1_transfer_rejects_mismatched_configuration() -> None:
     source_config = tiny_config()
     target_config = tiny_config(embed_dim=64, n_heads=4, pre_quant_groupnorm=8)
@@ -126,6 +154,19 @@ def test_d384_defaults_retain_the_ncm128_experiment_shape() -> None:
     assert args.gaussian_final_weight == 0.0
     assert args.gaussian_residual_weight == 0.0
     assert args.gaussian_ramp_steps == 2_000
+    assert args.learned_l1_cascade_norm is True
+    assert args.learned_l1_cascade_norm_final is True
+    args_without_both_norms = parse_args([
+        "--no-learned-l1-cascade-norm",
+        "--no-learned-l1-cascade-norm-final",
+    ])
+    from scripts.train_ncm_tokenizer import make_config
+    norm_config = make_config(args, vocab_size=97, pad_id=0)
+    assert norm_config.learned_l1_cascade_norm is True
+    assert norm_config.learned_l1_cascade_norm_final is True
+    plain_config = make_config(args_without_both_norms, vocab_size=97, pad_id=0)
+    assert plain_config.learned_l1_cascade_norm is False
+    assert plain_config.learned_l1_cascade_norm_final is False
     assert args.stage1_checkpoint is None
     assert not args.stage1_only
     assert not args.stage1_gaussian_diagnostics

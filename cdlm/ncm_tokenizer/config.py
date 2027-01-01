@@ -56,6 +56,8 @@ class NCMTokenizerConfig:
     learned_l1_sampling: bool = False
     learned_l1_cascade: bool = False
     learned_l1_cascade_base: int = 4
+    learned_l1_cascade_norm: bool = False
+    learned_l1_cascade_norm_final: bool = False
     fine_drop_prob: float = 0.5
     fine_drop_min_keep: int = 1
     pad_token_id: int = 0
@@ -92,6 +94,13 @@ class NCMTokenizerConfig:
         if self.learned_l1_cascade and not self.learned_l1_sampling:
             raise ValueError(
                 "learned_l1_cascade requires learned_l1_sampling"
+            )
+        if (
+            self.learned_l1_cascade_norm or self.learned_l1_cascade_norm_final
+        ) and (self.embed_dim % 8 != 0 or self.embed_dim // 8 < 2):
+            raise ValueError(
+                "learned L1 cascade GroupNorm requires embed_dim divisible by 8 "
+                "and at least 16"
             )
         if not 0.0 <= self.commitment_cost:
             raise ValueError("commitment_cost cannot be negative")

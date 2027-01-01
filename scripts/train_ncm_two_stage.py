@@ -199,6 +199,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.set_defaults(learned_l1_cascade=True)
     parser.add_argument("--learned-l1-cascade-base", type=int, default=4)
+    parser.add_argument(
+        "--learned-l1-cascade-norm",
+        dest="learned_l1_cascade_norm",
+        action="store_true",
+        help="Insert upstream-compatible GroupNorm(8, D, affine=False) between L1 cascade stages.",
+    )
+    parser.add_argument(
+        "--no-learned-l1-cascade-norm",
+        dest="learned_l1_cascade_norm",
+        action="store_false",
+    )
+    parser.set_defaults(learned_l1_cascade_norm=True)
+    parser.add_argument(
+        "--learned-l1-cascade-norm-final",
+        dest="learned_l1_cascade_norm_final",
+        action="store_true",
+        help="Apply upstream-compatible GroupNorm(8, D, affine=False) after final L1 downsampling.",
+    )
+    parser.add_argument(
+        "--no-learned-l1-cascade-norm-final",
+        dest="learned_l1_cascade_norm_final",
+        action="store_false",
+    )
+    parser.set_defaults(learned_l1_cascade_norm_final=True)
 
     parser.add_argument("--stage1-steps", type=int, default=15_000)
     parser.add_argument("--stage2-steps", type=int, default=30_000)
@@ -362,9 +386,18 @@ def transfer_continuous_weights(
 ) -> None:
     """Load Stage-1 Encoder/Decoder weights into the quantized Stage-2 model."""
     saved_config = continuous_config_from_checkpoint(checkpoint)
-    if saved_config != model.config:
+    saved_values = saved_config.to_dict()
+    target_values = model.config.to_dict()
+    # These are quantizer-only, parameter-free GroupNorm options. They do not
+    # alter the Stage-1 Encoder/Decoder architecture, so an older continuous
+    # checkpoint may be transferred into a newly normalized Stage-2 quantizer.
+    for key in ("learned_l1_cascade_norm", "learned_l1_cascade_norm_final"):
+        saved_values.pop(key, None)
+        target_values.pop(key, None)
+    if saved_values != target_values:
         raise ValueError(
-            "Stage-1 checkpoint configuration differs from Stage-2 configuration"
+            "Stage-1 checkpoint configuration differs from Stage-2 configuration "
+            "outside the quantizer-only L1 cascade normalization options"
         )
     if "encoder" not in checkpoint or "decoder" not in checkpoint:
         raise ValueError("Stage-1 checkpoint must contain encoder and decoder weights")
@@ -511,6 +544,8 @@ def save_stage2_checkpoint(
             "kmeans_init_batches": args.kmeans_init_batches,
             "stage1_checkpoint": str(stage1_checkpoint),
             "final_prefix_ce_weight": args.final_prefix_ce_weight,
+            "learned_l1_cascade_norm": model.config.learned_l1_cascade_norm,
+            "learned_l1_cascade_norm_final": model.config.learned_l1_cascade_norm_final,
             "gaussian_final_weight": getattr(args, "gaussian_final_weight", 0.0),
             "gaussian_residual_weight": getattr(args, "gaussian_residual_weight", 0.0),
             "gaussian_ramp_steps": getattr(args, "gaussian_ramp_steps", 2_000),
@@ -1189,6 +1224,13 @@ def main(argv: list[str] | None = None) -> int:
                         "ramp_steps": args.gaussian_ramp_steps,
                         "final_target": "N(0, I) moment matching on the cumulative L12 output",
                         "residual_target": "per-level zero-mean/isotropic covariance while preserving each level's current average variance",
+                    },
+                    "learned_l1_cascade_normalization": {
+                        "intermediate": config.learned_l1_cascade_norm,
+                        "final_downsample": config.learned_l1_cascade_norm_final,
+                        "groups": 8,
+                        "affine": false,
+                        "reference": "HazyResearch/ncm models/quant.py cascade normalization",
                     },
                 },
             },

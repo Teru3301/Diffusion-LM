@@ -314,6 +314,10 @@ def make_config(args: argparse.Namespace, vocab_size: int, pad_id: int) -> NCMTo
         learned_l1_sampling=args.learned_l1_sampling,
         learned_l1_cascade=args.learned_l1_cascade,
         learned_l1_cascade_base=args.learned_l1_cascade_base,
+        learned_l1_cascade_norm=bool(getattr(args, "learned_l1_cascade_norm", False)),
+        learned_l1_cascade_norm_final=bool(
+            getattr(args, "learned_l1_cascade_norm_final", False)
+        ),
         fine_drop_prob=args.fine_drop_prob,
         fine_drop_min_keep=args.fine_drop_min_keep,
         pad_token_id=pad_id,
