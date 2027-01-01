@@ -47,7 +47,7 @@
 - 8 bits на один subspace index;
 - при context length 128 — 128 coefficient rows × 8 indices × 8 bits = **8,192 nominal bits per sequence**.
 
-Это одинаковый номинальный bitrate для всех трёх Fourier режимов. Для ориентира: записанная NCM-128-D384 конфигурация имеет 641 indices с 4096-entry кодовая книгаs, то есть 7,692 nominal bits/sequence. Fourier PQ использует примерно на 6.5% больше nominal index bits; поэтому прямое сравнение с NCM нужно трактовать как близкое по bitrate, но не абсолютно rate-сопоставимый. Основное причинное сравнение трёх Fourier вариантов остаётся rate-сопоставимый.
+Это одинаковый номинальный bitrate для всех трёх Fourier режимов. Для ориентира: записанная NCM-128-D384 конфигурация имеет 641 indices с 4096-entry кодовые книги, то есть 7,692 nominal bits/sequence. Fourier PQ использует примерно на 6.5% больше nominal index bits; поэтому прямое сравнение с NCM нужно трактовать как близкое по bitrate, но не абсолютно rate-сопоставимый. Основное причинное сравнение трёх Fourier вариантов остаётся rate-сопоставимый.
 
 Padding semantics:
 
@@ -59,12 +59,12 @@ Padding semantics:
 Добавлены:
 
 - `cdlm/ncm_tokenizer/fourier.py` — real Fourier basis, обратимое преобразование, PQ quantizer и FourierТокенизатор;
-- `scripts/train_fourier_tokenizer.py` — k-means++ initialization, совместное Stage-2 обучение Энкодер/Декодер с EMA PQ, реконструкция CE, commitment loss и одинаковым Gaussian final-output regularizer;
+- `scripts/train_fourier_tokenizer.py` — k-means++ initialization, совместное Stage-2 обучение энкодер/декодер с EMA PQ, реконструкция CE, потери привязки и одинаковым Gaussian final-output regularizer;
 - `scripts/evaluate_fourier_tokenizer.py` — отдельная полная evaluation;
 - `tests/test_fourier_tokenizer.py` — orthonormality, inverse round-trip, три режима, gradients, encode/decode consistency и padding masks;
 - `.github/workflows/ncm-tokenizer-checks.yml` — CPU compileall/pytest для новой ветки.
 
-Stage-1 continuous контрольная точка используется как одинаковая начальная точка во всех трёх запусках. Энкодер и Декодер переносятся строго; PQ кодовая книгаs заново калибруются k-means++ по Fourier coefficients train split. Затем Энкодер и Декодер совместно обучаются через straight-through quantization; кодовая книгаs обновляются EMA.
+Stage-1 continuous контрольная точка используется как одинаковая начальная точка во всех трёх запусках. энкодер и декодер переносятся строго; PQ кодовые книги заново калибруются k-means++ по Fourier coefficients train split. Затем энкодер и декодер совместно обучаются через straight-through quantization; кодовые книги обновляются EMA.
 
 ### Сопоставимый протокол эксперимента
 
@@ -76,9 +76,9 @@ Stage-1 continuous контрольная точка используется к
 - embedding dimension: 384;
 - seed: 42;
 - physical batch: 16;
-- gradient accumulation: 2 (nominal effective batch 32);
+- накопление градиента: 2 (nominal effective batch 32);
 - Stage-2 optimizer: AdamW, LR 3e-4, weight decay 0.01, betas 0.9/0.999;
-- 30,000 optimizer steps; cosine расписание горизонт 30,000; warmup 2,000; LR floor 3e-5;
+- 30,000 шаги оптимизатора; cosine расписание горизонт 30,000; warmup 2,000; LR floor 3e-5;
 - PQ: 8 subspaces × 256 codes;
 - Значения `EMA decay`, `epsilon` и `restart threshold` берутся из той же конфигурации Stage 1, если явно не переопределены;
 - Последовательная инициализация k-means++: 512 обучающих пакетов, не более 8 192 векторов на подпространство, 10 итераций;
@@ -86,7 +86,7 @@ Stage-1 continuous контрольная точка используется к
 - Гауссовская регуляризация восстановленного непрерывного латента: вес 0.1, линейное нарастание в течение 2 000 шагов;
 - быстрая валидация: 32 batches each 1,000 steps; контрольная точка selection by validation CE.
 
-Only `--mode` differs between the three runs. Do not change data, контрольная точка, seed, optimizer, quantizer, loss weights, or обучение budget between variants. Use a distinct run directory for each эксперимент; never overwrite existing контрольная точкаs.
+Only `--mode` differs between the three runs. Do not change data, контрольная точка, seed, optimizer, quantizer, loss weights, or обучение budget between variants. Use a distinct каталог запуска for each эксперимент; never overwrite existing контрольные точки.
 
 Commands (activate `.venv` in every new terminal):
 
@@ -152,7 +152,7 @@ python scripts/evaluate_fourier_tokenizer.py \\
   --checkpoint runs/fourier-sequence/stage2/checkpoints/best.pt \\
   --data-dir data/ncm-wikipedia-ru-128 --split validation \\
   --batch-size 16 --max-batches 0 --device cuda --amp bf16 \\
-  --output runs/fourier-sequence/full-validation-best.json
+  --output runs/fourier-sequence/полная валидация-best.json
 ```
 
 Repeat the same command for `fourier-channels` and `fourier-both`, changing only the контрольная точка/output paths. The current валидационная выборка has 6,771 sequences and 802,310 valid tokens (424 batches at batch size 16).
@@ -165,7 +165,7 @@ Compare the three Fourier variants on the same complete валидационна
 2. full quantization relative RMSE;
 3. число использованных кодов, перплексия и эффективная доля использования в каждом из восьми подпространств PQ;
 4. Gaussian moments of the reconstructed `Z_hat`;
-5. stability of the обучение curve and consistency between best and latest контрольная точкаs.
+5. stability of the обучение curve and consistency between best and latest контрольные точки.
 
 Не выбирайте вариант только по использованию кодовой книги, перплексии или быстрой валидации. Главный критерий — качество реконструкции; статистика кодовых книг, искажение квантования и гауссовские моменты помогают объяснить наблюдаемое поведение. Перед объявлением победителя также необходимо посмотреть примеры декодированного текста.
 
@@ -180,9 +180,9 @@ Compare the three Fourier variants on the same complete валидационна
 
 ### Статус и происхождение результатов
 
-**Эксперименты завершены пользователем локально; результаты записаны по предоставленному терминальному выводу.** Это три полных validation evaluation для единого сопоставимый Fourier-протокола из §13.44. Assistant не запускал GPU обучение/evaluation и не имеет прямого доступа к локальным контрольная точкаs/dataset.
+**Эксперименты завершены пользователем локально; результаты записаны по предоставленному терминальному выводу.** Это три полных validation evaluation для единого сопоставимый Fourier-протокола из §13.44. Assistant не запускал GPU обучение/evaluation и не имеет прямого доступа к локальным контрольные точки/dataset.
 
-Все три запуска использовали один Stage-1 контрольная точка, один dataset, `seed 42`, CUDA BF16, batch 16 × gradient accumulation 2, 30,000 optimizer steps, AdamW (LR 3e-4, floor 3e-5, weight decay 0.01), PQ 8 × 256 и Gaussian final regularizer 0.1 с ramp 2,000 шагов. Полная validation оценка выполнена на 424 batches, 6,771 sequences и 802,310 valid tokens. Best контрольная точкаs: `sequence` — step 30,000; `channels` — step 30,000; `both` — step 28,000.
+Все три запуска использовали один Stage-1 контрольная точка, один dataset, `seed 42`, CUDA BF16, batch 16 × накопление градиента 2, 30,000 шаги оптимизатора, AdamW (LR 3e-4, floor 3e-5, weight decay 0.01), PQ 8 × 256 и Gaussian final regularizer 0.1 с ramp 2,000 шагов. Полная validation оценка выполнена на 424 batches, 6,771 sequences и 802,310 valid tokens. Best контрольные точки: `sequence` — step 30,000; `channels` — step 30,000; `both` — step 28,000.
 
 ### Сводные результаты
 
