@@ -1476,7 +1476,7 @@ GitHub Actions на текущем HEAD `5ee51f3b370f590c86295d49f564f3d5f972df7
 **Не запускать новые GPU runs, не заменять контрольные контрольная точка и не менять текущий dataset автоматически.** Все перечисленные эксперименты требуют отдельных run directories и пользовательского запуска на GPU. Результаты записывать после получения фактических логов и полная валидация JSON.
 
 
-## 13.19. Два scratch-пилота на 15k шагов: сопоставление при одинаковых условиях (2026-12-31)
+## 13.19. Два пилотных запуска с нуля на 15k шагов: сопоставление при одинаковых условиях (2026-12-31)
 
 Пользователь решил ограничить оба следующих запуск обученияs 15 000 optimizer steps из-за высокой стоимости полного обучения. Оба эксперимента запускаются **с нуля**, без resume, с одинаковыми batch/EMA/K-means/optimizer/data/расписаниеr settings.
 
@@ -1715,7 +1715,7 @@ python scripts/train_ncm_токенизатор.py \
 
 **Статус:** A и B завершены; полная валидация по 3 654 sequences выполнен пользователем. Следующий запланированный run — C. Не заявлять, что GPU обучение/evaluation выполнялись ассистентом.
 
-## 13.21. Эксперимент C: Learned L1 без auxiliary CE — полная валидация (2026-12-31)
+## 13.21. Эксперимент C: обучаемый L1 без дополнительного CE — полная валидация (2026-12-31)
 
 Пользователь выполнил третий scratch run C и полная валидация на локальной CUDA машине. Обучение и evaluation не выполнялись ассистентом.
 
@@ -2169,7 +2169,7 @@ GitHub Actions run 53013233453 for HEAD `c3f2c7bda5ff95927d044ed0def5bb22e587311
 - context length 128; 12-level расписание `(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)`;
 - 12 кодовая книгаs по 4096 entries; Learned L1 sampling и cascade base 4;
 - physical batch 16, gradient accumulation 2, effective batch 32;
-- Adam betas 0.9 / 0.999; `legacy_nested_dropout`; `final_prefix_ce_weight=1.0`;
+- Коэффициенты Adam — 0.9 / 0.999; `legacy_nested_dropout`; `final_prefix_ce_weight=1.0`;
 - 30 000 optimizer steps и 959 888 examples seen;
 - final logged LR одинаковый: 0.0002868950826686939.
 
@@ -2540,7 +2540,7 @@ Validation диагностика для Stage 1 используют глоба
 
 Диагностики должны быть рассчитаны на достаточно большой и одинаковой выборке. Показатели кодовая книга usage на 512 validation sequences нельзя трактовать как полную статистику назначений на обучение corpus.
 
-### Этап 1 — основная Gaussian-регуляризация финального выхода в Stage 2
+### Этап 1 — основная гауссовская регуляризация финального выхода на этапе 2
 
 Первая проверка должна применять Gaussian-регуляризацию **к фактическому финальному \(Z_{12}\) после завершения всех 12 уровней**, то есть к тому самому тензору, который будет получать следующая модель. Не заменять его регуляризацией только Stage-1 энкодер latents или residual-входа L12.
 
@@ -2559,7 +2559,7 @@ L = L_{\text{реконструкция}} + L_{\text{commitment}}
 
 Это matching первых/вторых моментов, а не гарантия полного Gaussian distribution. Коэффициент \(\lambda_{\text{final}}\) должен быть слабым на старте и постепенно увеличиваться (ramp-up). До выбора коэффициента измерить масштабы loss и соответствующих gradient contributions. Не допускать, чтобы Gaussian-приоритет вытеснил реконструкция целевая функция.
 
-### Этап 2 — Gaussian-приближение residual-векторов L1–L12 как дополнительная цель
+### Этап 2 — приближение распределений остаточных векторов L1–L12 к гауссовским как дополнительная цель
 
 После проверки варианта с финальным \(Z_{12}\) добавить отдельную абляцию с Gaussian-подобной регуляризацией residual-входов \(r_l\):
 
@@ -2616,7 +2616,7 @@ L_{\text{residual}}=\sum_{l=1}^{12}\lambda_l L_{\text{Gaussian}}(r_l).
 **Текущий статус:** Stage-2 Gaussian moment regularization реализован в `dev/ncm-stage2-gaussian-output`; Stage-1 continuous-latent moment ablations реализованы отдельно в `dev/ncm-stage1-gaussian-ablation`. Stage 1 формирует геометрию энкодер latents до VQ; Stage 2 отдельно формирует финальный кумулятивный выход \(Z_{12}\) и опционально residual-векторы. Stage-2 CPU CI run #75 завершился success. Stage-1 CPU CI run #76 завершился success; GPU обучение и сравнительное downstream evaluation ещё не проводились. Эмпирическое преимущество Gaussian shaping не установлено.
 
 
-## 13.29. Согласованный план двух Gaussian-shaping экспериментов NCM-128-D384 (2027-01-01)
+## 13.29. Согласованный план двух экспериментов по гауссовской регуляризации NCM-128-D384 (2027-01-01)
 
 ### Решение пользователя
 
@@ -2688,7 +2688,7 @@ test -f data/ncm-wikipedia-ru-128/metadata.json
 source .venv/bin/activate
 ```
 
-### Команда EXP-2 — Stage 1 mean + variance, Stage 2 final Gaussian
+### Команда EXP-2 — среднее и дисперсия на этапе 1, гауссовская регуляризация финального представления на этапе 2
 
 Перед запуском задать S1_MEAN_WEIGHT, S1_VARIANCE_WEIGHT и S2_FINAL_WEIGHT как подобранные положительные значения. S1_CORRELATION_WEIGHT для этого прогона фиксирован в нуле.
 
@@ -2715,7 +2715,7 @@ python scripts/train_ncm_two_stage.py \
   --gaussian-ramp-steps 2000
 ```
 
-### Команда EXP-3 — Stage 1 decorrelation, Stage 2 final Gaussian
+### Команда EXP-3 — декорреляция на этапе 1, гауссовская регуляризация финального представления на этапе 2
 
 Перед запуском задать S1_CORRELATION_WEIGHT как подобранное положительное значение. Mean и variance на Stage 1 фиксированы в нуле. Использовать **тот же** S2_FINAL_WEIGHT, что и в EXP-2.
 
@@ -2780,7 +2780,7 @@ python scripts/evaluate_ncm_articles.py \
 **Статус:** решение о двух конфигурациях зафиксировано; код уже содержит необходимые Stage-1 и Stage-2 флаги. Численные lambda остаются открытыми до калибровки. GPU-запуски этих двух конфигураций ещё не выполнены, поэтому сравнительный результат пока отсутствует.
 
 
-## 13.30. Первые результаты двухстадийного Gaussian NCM — EXP-2 (2027-01-01)
+## 13.30. Первые результаты двухэтапного NCM с гауссовской регуляризацией — EXP-2 (2027-01-01)
 
 ### Статус запуска и источники
 
@@ -2807,7 +2807,7 @@ python scripts/evaluate_ncm_articles.py \
 
 Ramp-up завершён к концу каждой стадии (`gaussian_ramp_factor = 1.0`). На Stage 1 correlation-компонент присутствует в диагностическом логе, но выключен из целевая функция. На Stage 2 residual Gaussian loss остаётся нулевым; регуляризуется только финальный Z12.
 
-### Этап 1 — непрерывный автоэнкодер
+### Этап 1 — автоэнкодер с непрерывным представлением
 
 Validation на последнем шаге 15,000:
 
@@ -2852,7 +2852,7 @@ Gaussian диагностика на последней проверке (step 3
 
 За Stage 2 обработано 960,000 примеров и 113,884,437 valid tokens.
 
-### Диагностика кодовых книг на последней validation-проверке
+### Диагностика кодовых книг при последней проверке на валидационной выборке
 
 Размер каждого кодовая книга — 4,096 entries. Число использованных entries и доля utilization по уровням:
 
@@ -3036,7 +3036,7 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 **Итог:** EXP-3 обучен на полном запланированном бюджете. Результаты по уровням реконструкция и диагностика кодовых книг внесены в этот раздел. До получения отсутствующих базовый вариант/EXP-2 журналов выводы по каждому из 12 уровней для всех трёх двухстадийных экспериментов остаются неполными.
 
 
-## 13.32. Сравнение одноэтапного NCM-128-D384 с двухэтапными Gaussian-запусками (2027-01-01)
+## 13.32. Сравнение одноэтапного NCM-128-D384 с двухэтапными запусками гауссовской регуляризации (2027-01-01)
 
 ### Назначение сравнения
 
@@ -3621,29 +3621,29 @@ This is the first controlled normalization эксперимент, not yet a pro
 
 
 
-## 13.35. Результаты обучения этапа 2 EXP-2 с нормализацией L1 (2027-01-01)
+## 13.35. Результаты обучения этапа 2 EXP-2 с нормализованным L1 (2027-01-01)
 
 ### Происхождение запуска и конфигурация
 
 The normalized L1-cascade ablation completed successfully on the user's GPU. Stage 1 was reused from the original EXP-2 контрольная точка; only Stage 2 was trained from scratch.
 
 - Code branch: `dev/ncm-exp2-l1-cascade-norm`.
-- Code revision at launch: `f8378204f74ac8567a92d70d850041e159cc8a5b` (includes the Python `False` metadata serialization fix).
+- Ревизия кода на момент запуска: `f8378204f74ac8567a92d70d850041e159cc8a5b` (включает исправление сериализации метаданных Python `False`).
 - Run directory: `runs/ncm-gaussian-exp2-l1norm-stage2-final`.
-- Reused Stage-1 BEST: `runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt`.
+- Повторно использована лучшая контрольная точка этапа 1: `runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt`.
 - Dataset: `data/ncm-wikipedia-ru-128`, context 128.
 - Model: D384, 8 attention heads, levels `(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)`, 12 кодовая книгаs, 4096 entries per book.
 - Runtime: CUDA, BF16 autocast enabled.
-- Seed: 42; batch size 16; gradient accumulation 2; effective batch size 32.
+- Seed: 42; размер пакета 16; накопление градиента 2; эффективный размер пакета 32.
 - Stage 2: 30,000 optimizer steps; reported peak LR \(3.0\times 10^{-4}\), terminal LR approximately \(2.87\times 10^{-4}\).
-- Gaussian regularization: final weight 0.1, residual weight 0.0, ramp 2,000 steps.
-- L1 cascade: learned sampling and cascade base 4, both `learned_l1_cascade_norm=true` and `learned_l1_cascade_norm_final=true`.
+- Гауссовская регуляризация: итоговый вес 0.1, вес остатка 0.0, плавное нарастание в течение 2 000 шагов.
+- Каскад L1: обучаемое семплирование, базовый коэффициент каскада 4; параметры `learned_l1_cascade_norm=true` и `learned_l1_cascade_norm_final=true`.
 - K-means initialization: 512 calibration batches, 8,192 vectors per level, кодовая книга size 4,096 (10 iterations by trainer default).
 - Stage 1 was not retrained. The Stage-2 model, кодовая книгаs and optimizer were newly initialized; the original Stage-2 EXP-2 контрольная точка was not resumed.
 
 ### RMS после калибровки K-means
 
-The initial residual vectors presented to K-means were at ordinary scale across all levels:
+Начальные остаточные векторы, передаваемые в K-means, имели обычный масштаб на всех уровнях:
 
 | Level | Calibration vectors | Initial residual RMS |
 |---:|---:|---:|
@@ -3788,14 +3788,14 @@ The реконструкция evaluator processes the complete валидаци
 
 ### Интерпретация на этом этапе
 
-1. **Initialization scale:** the k-means residual RMS values are all approximately 0.48–1.00, indicating the new normalization prevents the initial L1 path from entering the old extreme-scale regime.
+1. **Масштаб инициализации:** RMS остатков для K-means составляет примерно 0.48–1.00 на всех уровнях. Это указывает на то, что новая нормализация не позволяет начальному пути L1 переходить в прежний режим экстремальных масштабов.
 2. **Learning curve:** the periodic 512-sequence subset improves from CE 1.69763 at step 1,000 to 0.06193 at step 30,000; точность токенов reaches 98.65%, and subset точность совпадения всей последовательности reaches 25.59%.
 3. **Not yet a full success claim:** full 6,771-sequence evaluation and post-обучение кодовая книга/поток остатка диагностика have not yet been supplied. The key next checks are trained L1 input/кодовая книга RMS, кодовая книга utilization/perplexity, all 12 префикс metrics, всей выборки L12 quality, and Gaussian output moments.
 4. Preserve both original EXP-2 контрольная точкаs and the normalized run's BEST/LATEST artifacts. Do not compare subset обучение validations against old полная валидация metrics.
 
 
 
-## 13.36. GroupNorm в каскаде L1 — полная валидация и диагностика кодовых книг (2027-01-01)
+## 13.36. GroupNorm в каскаде L1 — полная проверка и диагностика кодовых книг (2027-01-01)
 
 ### Происхождение и полнота данных запуска
 
@@ -3951,7 +3951,7 @@ Before changing architecture or starting another full запуск обучен�
 Do not change optimizer, EMA decay, restart threshold, GroupNorm placement, ResidualPhi or кодовая книга initialization together. Use the stage-wise диагностический to select one narrowly controlled follow-up эксперимент.
 
 
-## 13.37. Поэтапная диагностика каскада L1 — схлопывание ранга и признаки мёртвых кодов EMA (2027-01-01)
+## 13.37. Поэтапная диагностика каскада L1 — схлопывание ранга и признаки неработающих кодов EMA (2027-01-01)
 
 ### Входные данные и границы анализа
 
@@ -3977,7 +3977,7 @@ The энкодер representations are therefore very similar in scale and эф�
 
 ### Каскад понижения разрешения: расхождение ранга начинается на второй свёртке
 
-The per-stage activation objects in each JSON report contain split-wide accumulated statistics. The table below uses those global activation RMS/effective-rank values and computes the aggregate RMS gain as current-stage RMS divided by the preceding stage RMS.
+Объекты активаций для каждого этапа в JSON-отчётах содержат статистику, накопленную по всей выборке. В таблице ниже используются глобальные значения RMS и эффективного ранга активаций; суммарное усиление RMS вычисляется как отношение RMS текущего этапа к RMS предыдущего этапа.
 
 **Original EXP-2 BEST — no GroupNorm**
 
@@ -4069,10 +4069,10 @@ The ResidualPhi RMS/cosine values in the supplied JSON are arithmetic averages o
 The combined evidence gives a more precise picture:
 
 1. Энкодер output statistics are nearly unchanged.
-2. The learned downsampling path fails to recover/expand feature rank after its first operation; the sharp divergence versus the original run appears at the second Conv1d (length 8).
+2. Обучаемый путь понижения разрешения не восстанавливает и не увеличивает ранг признаков после первой операции; резкое расхождение с исходным запуском появляется на второй Conv1d (длина 8).
 3. The final L1 vector has эффективный ранг only 16.98 / 384.
 4. The кодовая книга then has эффективный ранг 14.28 / 384 and 3,986 dead/near-zero entries, coincident with underflowed EMA counts.
-5. The upsampling path further compresses the representation before the final contribution; ResidualPhi is no longer operating in the old near-cancellation regime.
+5. Путь повышения разрешения дополнительно сжимает представление перед формированием итогового вклада; ResidualPhi больше не работает в прежнем режиме почти полной компенсации.
 
 This is stronger evidence than the earlier provisional diagnosis based only on low кодовая книга perplexity. It supports the working hypothesis that the learned inter-stage normalization setup changes the residual geometry, producing a low-rank L1 distribution that is poorly served by the current 4,096-entry EMA кодовая книга with dead-code restart disabled. It does not yet isolate the causal contribution of each GroupNorm placement.
 
@@ -4095,7 +4095,7 @@ Keep the reused Stage-1 контрольная точка, data, seed, k-means c
 
 Code changes:
 - f6a27608c35219d318d3312ab8709fdaefba15ab — aggregate stage and ResidualPhi metrics globally.
-- ab7ecb48cdabeb7cabaef07dce74c4d4a3fb9d02 — add regression test for aggregation and deduplication.
-- b5b5a67735009456c84c2af6e914856868dbbcab — correct the regression test's aggregate RMS expectation.
+- `ab7ecb48cdabeb7cabaef07dce74c4d4a3fb9d02` — добавлен регрессионный тест агрегации и устранения дубликатов.
+- `b5b5a67735009456c84c2af6e914856868dbbcab` — исправлено ожидаемое агрегированное значение RMS в регрессионном тесте.
 
-The latest code commit b5b5a67735009456c84c2af6e914856868dbbcab passed the complete GitHub Actions workflow: compileall succeeded and 84 tests passed in 3.18 seconds.
+Последний коммит кода `b5b5a67735009456c84c2af6e914856868dbbcab` прошёл полный рабочий процесс GitHub Actions: compileall завершился успешно, все 84 теста прошли за 3.18 секунды.
