@@ -15,6 +15,8 @@
 | **Вейвлет-разложение / Haar** | Проверки Haar, квантование частотных полос, адаптация декодера и архивирование направления. | [experiments/WAVELET.md](experiments/WAVELET.md) |
 | **Fourier** | Варианты Sequence / Channels / Both, общий протокол, полная валидация и предварительный лидер Channels. | [experiments/FOURIER.md](experiments/FOURIER.md) |
 
+| **Streaming Recurrent Memory Merge** | План A–D; contiguous reconstruction, overlap, gap/infilling и recurrent accumulation. На текущем этапе реализуется только A. | [experiments/MERGE.md](experiments/MERGE.md) |
+
 ## Пока без отдельных экспериментальных журналов
 
 Для NCM-декодера, диффузионного декодера, семантического слияния и циклического уточнения завершённых экспериментов пока не записано. Их статус — в [карте архитектуры](ARCHITECTURE_MAP.md). По мере появления экспериментов для каждого блока будет создан отдельный журнал.
