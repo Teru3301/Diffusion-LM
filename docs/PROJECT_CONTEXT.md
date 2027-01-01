@@ -5027,22 +5027,22 @@ Regression tests cover both the commitment coefficient and schedule default/over
 Recommended fresh run (do not reuse a non-empty run directory):
 
 ```bash
-python scripts/train_wavelet_stage2.py \\
-  --stage1-checkpoint runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \\
-  --data-dir data/ncm-wikipedia-ru-128 \\
-  --run-dir runs/wavelet-haar-d384-stage2-corrected \\
-  --wavelet-levels 3 \\
-  --codebook-size 4096 \\
-  --batch-size 16 \\
-  --grad-accum-steps 2 \\
-  --steps 30000 \\
-  --schedule-steps 30000 \\
-  --warmup-steps 2000 \\
-  --eval-steps 1000 \\
-  --eval-batches 32 \\
-  --kmeans-init-batches 512 \\
-  --kmeans-max-vectors 8192 \\
-  --gaussian-final-weight 0.1 \\
+python scripts/train_wavelet_stage2.py \
+  --stage1-checkpoint runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --run-dir runs/wavelet-haar-d384-stage2-corrected \
+  --wavelet-levels 3 \
+  --codebook-size 4096 \
+  --batch-size 16 \
+  --grad-accum-steps 2 \
+  --steps 30000 \
+  --schedule-steps 30000 \
+  --warmup-steps 2000 \
+  --eval-steps 1000 \
+  --eval-batches 32 \
+  --kmeans-init-batches 512 \
+  --kmeans-max-vectors 8192 \
+  --gaussian-final-weight 0.1 \
   --gaussian-ramp-steps 2000
 ```
 
