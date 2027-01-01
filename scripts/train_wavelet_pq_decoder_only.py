@@ -375,6 +375,10 @@ def save_checkpoint(
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
+    safe_training_args = {
+        key: str(value) if isinstance(value, Path) else value
+        for key, value in vars(args).items()
+    }
     torch.save(
         {
             "stage": "wavelet_product_quantized_decoder_adaptation",
@@ -400,7 +404,7 @@ def save_checkpoint(
             "seed": int(args.seed),
             "stage1_checkpoint": str(args.stage1_checkpoint),
             "data_metadata": data_metadata,
-            "training_args": vars(args),
+            "training_args": safe_training_args,
         },
         temporary,
     )
