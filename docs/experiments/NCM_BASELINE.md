@@ -116,7 +116,7 @@ source .venv/bin/activate
 python -m pytest -q
 python scripts/prepare_ncm_data.py \
   --max-articles 20000 \
-  --токенизатор-articles 20000 \
+  --tokenizer-articles 20000 \
   --vocab-size 16000 \
   --sequence-length 256
 ~~~
@@ -468,7 +468,7 @@ runs/ncm-russian-tokenizer-384d-4096/
 
 ~~~bash
 source .venv/bin/activate
-python scripts/evaluate_ncm_реконструкция.py \
+python scripts/evaluate_ncm_reconstruction.py \
   --checkpoint runs/ncm-russian-tokenizer-kmeans-5000/checkpoints/best.pt \
   --data-dir data/ncm-wikipedia-ru \
   --split validation \
@@ -476,7 +476,7 @@ python scripts/evaluate_ncm_реконструкция.py \
   --max-batches 0 \
   --device auto \
   --amp bf16 \
-  --output runs/ncm-russian-tokenizer-kmeans-5000/полная валидация.json
+  --output runs/ncm-russian-tokenizer-kmeans-5000/full-validation.json
 ~~~
 
 Для текущих 3 654 validation chunks и batch size 2 это 1 827 batches. Сохранить JSON и реконструкции/метрики как базовый вариант; только после разбора полного result переходить к длительному resume run. Для планируемого run используются `--max-steps 85000` как общий total-step limit, `--warmup-steps 1000` и `--min-learning-rate 3e-5`; это не 85 000 дополнительных шагов от контрольная точка.
@@ -492,7 +492,7 @@ python scripts/evaluate_ncm_реконструкция.py \
 - 802 310 валидных non-PAD tokens;
 - 1 827 batches, batch size 2;
 - device CUDA, BF16 autocast включён;
-- агрегатный JSON сохранён пользователем: `runs/ncm-russian-tokenizer-kmeans-5000/полная валидация.json`.
+- агрегатный JSON сохранён пользователем: `runs/ncm-russian-tokenizer-kmeans-5000/full-validation.json`.
 
 Итоговый L12:
 - CE = 4.2694905;
@@ -591,17 +591,17 @@ Masked диагностика кодовых книг:
 
 ~~~bash
 source .venv/bin/activate
-python scripts/evaluate_ncm_реконструкция.py \
+python scripts/evaluate_ncm_reconstruction.py \
   --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/best.pt \
   --data-dir data/ncm-wikipedia-ru --split validation \
   --batch-size 2 --max-batches 0 --device auto --amp bf16 \
-  --output runs/ncm-russian-tokenizer-kmeans-85000/полная валидация-best.json
+  --output runs/ncm-russian-tokenizer-kmeans-85000/full-validation-best.json
 
-python scripts/evaluate_ncm_реконструкция.py \
+python scripts/evaluate_ncm_reconstruction.py \
   --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/latest.pt \
   --data-dir data/ncm-wikipedia-ru --split validation \
   --batch-size 2 --max-batches 0 --device auto --amp bf16 \
-  --output runs/ncm-russian-tokenizer-kmeans-85000/полная валидация-latest.json
+  --output runs/ncm-russian-tokenizer-kmeans-85000/full-validation-latest.json
 ~~~
 
 Ожидаемый объём полного validation по предыдущему базовый вариант: 3 654 sequences, 802 310 valid tokens, 1 827 batches при batch size 2. Сравнить всей выборки CE, точность токенов, точность совпадения всей последовательности, по уровням metrics и masked кодовая книга usage для обоих контрольная точка. Если обучение ещё продолжается, запускать evaluator только после того, как соответствующий контрольная точка сохранён и доступен для чтения; не прерывать обучение только ради быстрая валидация результата.
@@ -691,17 +691,17 @@ L01 still has only 64 assignments in this быстрая валидация subs
 
 ~~~bash
 source .venv/bin/activate
-python scripts/evaluate_ncm_реконструкция.py \
+python scripts/evaluate_ncm_reconstruction.py \
   --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/best.pt \
   --data-dir data/ncm-wikipedia-ru --split validation \
   --batch-size 2 --max-batches 0 --device auto --amp bf16 \
-  --output runs/ncm-russian-tokenizer-kmeans-85000/полная валидация-best.json
+  --output runs/ncm-russian-tokenizer-kmeans-85000/full-validation-best.json
 
-python scripts/evaluate_ncm_реконструкция.py \
+python scripts/evaluate_ncm_reconstruction.py \
   --checkpoint runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/latest.pt \
   --data-dir data/ncm-wikipedia-ru --split validation \
   --batch-size 2 --max-batches 0 --device auto --amp bf16 \
-  --output runs/ncm-russian-tokenizer-kmeans-85000/полная валидация-latest.json
+  --output runs/ncm-russian-tokenizer-kmeans-85000/full-validation-latest.json
 ~~~
 
 Ожидаемый объём: 3 654 sequences, 802 310 valid tokens, 1 827 batches при batch size 2. Для обоих контрольные точки сохранить и сравнить final CE, на уровне токенов accuracy, точность совпадения всей последовательности, по уровням CE/accuracy и masked кодовая книга usage/perplexity. Также зафиксировать global step каждого контрольная точка из metadata, особенно для `best.pt`, поскольку обучение log сообщает running-best быстрая валидация CE 0.25053883661, но не показывает в данном фрагменте step, на котором этот best был достигнут.
@@ -880,7 +880,7 @@ python scripts/evaluate_ncm_reconstruction.py \
   --checkpoint runs/ncm-russian-tokenizer-legacy-uniform-mix20-100k/checkpoints/latest.pt \
   --data-dir data/ncm-wikipedia-ru --split validation \
   --batch-size 2 --max-batches 0 --device auto --amp bf16 \
-  --output runs/ncm-russian-tokenizer-legacy-uniform-mix20-100k/полная валидация-latest.json
+  --output runs/ncm-russian-tokenizer-legacy-uniform-mix20-100k/full-validation-latest.json
 ```
 
 Перед отдельной оценкой `best.pt` проверить его metadata (`global_step`, `best_validation_loss`) и сравнить с `latest.pt`; если оба указывают на step 100 000, достаточно одного полного evaluation. Для корректного выбора между legacy, uniform и mixed нужны только сравнимые полная валидация метрики на одном и том же split: по уровням CE/accuracy, final точность токенов, точность совпадения всей последовательности, mean префикс CE и masked кодовая книга usage/perplexity.
@@ -985,10 +985,10 @@ Mixed 80/20 не превзошёл legacy control по главным фина�
 
 Изменения:
 - NCMТокенизаторConfig.кодовая книга_sizes теперь по умолчанию (4096,) * 12;
-- scripts/train_ncm_tokenizer.py --кодовая книга-size по умолчанию 4096; параметр остаётся переопределяемым;
+- scripts/train_ncm_tokenizer.py --codebook-size по умолчанию 4096; параметр остаётся переопределяемым;
 - остальные настройки сохранены для контролируемого capacity-сравнения: BPE 16k, context 256, embed dim 256, уровни (1,16,32,48,64,80,104,128,152,184,216,256), EMA decay 0.99, commitment 0.25, quant-resi ratio 0.5, fine-drop 0.5 и legacy префикс sampling;
 - K-means calibration переработана для ограниченного GPU memory: признаки энкодера/residuals хранятся на CPU в FP16, выборка для каждого уровня ограничена и приблизительно сбалансирована по calibration batches, остатки обновляются in-place; это не хранит весь набор остаточные векторы на GPU;
-- CLI проверяет, что при включённой K-means инициализации --kmeans-max-vectors >= --кодовая книга-size и batch_size * kmeans_init_batches >= кодовая книга_size;
+- CLI проверяет, что при включённой K-means инициализации --kmeans-max-vectors >= --codebook-size и batch_size * kmeans_init_batches >= кодовая книга_size;
 - unit tests расширены проверкой нового default и раннего отказа при заведомо недостаточном числе calibration sequences;
 - GitHub Actions workflow добавил новую feature-ветку в branch filters.
 
@@ -1007,11 +1007,11 @@ python scripts/train_ncm_tokenizer.py \
   --warmup-steps 1000 --min-learning-rate 3e-5 \
   --eval-steps 1000 --save-steps 1000 --log-steps 100 \
   --eval-batches 32 --seed 42 \
-  --кодовая книга-size 4096 \
+  --codebook-size 4096 \
   --kmeans-init-batches 4096 --kmeans-iters 10 \
   --kmeans-max-vectors 8192 \
-  --префикс-sampling-strategy legacy_nested_dropout \
-  --run-dir runs/ncm-russian-tokenizer-кодовая книга4096-100k
+  --prefix-sampling-strategy legacy_nested_dropout \
+  --run-dir runs/ncm-russian-tokenizer-codebook4096-100k
 ~~~
 
 После обучения обязательна полная validation на том же split (3654 sequences / 802310 valid tokens), не quick eval:
@@ -1019,11 +1019,11 @@ python scripts/train_ncm_tokenizer.py \
 ~~~bash
 source .venv/bin/activate
 
-python scripts/evaluate_ncm_реконструкция.py \
-  --checkpoint runs/ncm-russian-tokenizer-кодовая книга4096-100k/checkpoints/best.pt \
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-codebook4096-100k/checkpoints/best.pt \
   --data-dir data/ncm-wikipedia-ru --split validation \
   --batch-size 2 --max-batches 0 --device auto --amp bf16 \
-  --output runs/ncm-russian-tokenizer-кодовая книга4096-100k/полная валидация-best.json
+  --output runs/ncm-russian-tokenizer-codebook4096-100k/full-validation-best.json
 ~~~
 
 Сравнивать с legacy 512 базовый вариант по L12 точность токенов/CE, точность совпадения всей последовательности, всем по уровням метрикам и masked кодовая книга usage/perplexity. Не объявлять улучшение по быстрая валидация. Checkpoints, локальные данные и evaluation JSON в Git не коммитить.
@@ -1077,17 +1077,17 @@ Quick-validation динамика (L12): step 1k 47.8279%, 10k 87.495%, 20k 91.8
 ~~~bash
 source .venv/bin/activate
 
-python scripts/evaluate_ncm_реконструкция.py \
-  --checkpoint runs/ncm-russian-tokenizer-кодовая книга4096-100k/checkpoints/best.pt \
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-codebook4096-100k/checkpoints/best.pt \
   --data-dir data/ncm-wikipedia-ru --split validation \
   --batch-size 2 --max-batches 0 --device auto --amp bf16 \
-  --output runs/ncm-russian-tokenizer-кодовая книга4096-100k/полная валидация-best.json
+  --output runs/ncm-russian-tokenizer-codebook4096-100k/full-validation-best.json
 
-python scripts/evaluate_ncm_реконструкция.py \
-  --checkpoint runs/ncm-russian-tokenizer-кодовая книга4096-100k/checkpoints/latest.pt \
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-codebook4096-100k/checkpoints/latest.pt \
   --data-dir data/ncm-wikipedia-ru --split validation \
   --batch-size 2 --max-batches 0 --device auto --amp bf16 \
-  --output runs/ncm-russian-tokenizer-кодовая книга4096-100k/полная валидация-latest.json
+  --output runs/ncm-russian-tokenizer-codebook4096-100k/full-validation-latest.json
 ~~~
 
 Обе оценки завершились на полном валидационная выборка: 3 654 sequences, 802 310 valid tokens, 1 827 batches, CUDA и BF16 autocast. `best.pt` соответствует global step 98 000; `latest.pt` — step 100 000.
@@ -1401,8 +1401,8 @@ The L11→L12 token-accuracy gap narrowed from approximately 21.95 p.p. in the p
 Пути локальных артефактов пользователя:
 - `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/checkpoints/best.pt`;
 - `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/checkpoints/latest.pt`;
-- `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/полная валидация-best.json`;
-- `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/полная валидация-latest.json`.
+- `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/full-validation-best.json`;
+- `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/full-validation-latest.json`.
 
 GPU обучение и полная валидация были выполнены пользователем локально; ассистент анализирует предоставленные результаты и не заявляет о самостоятельном запуске GPU evaluation.
 
@@ -1512,7 +1512,7 @@ GitHub Actions на текущем HEAD `5ee51f3b370f590c86295d49f564f3d5f972df7
 
 Train split содержит 68 767 chunks. При batch16 и drop-last DataLoader содержит 4 297 microbatches; при accumulation2 получается около 2 149 шаги оптимизатора/epoch. epochs=10 даёт примерно 21 490 planned steps, а run cap останавливает обучение на 15 000.
 
-**Почему расписаниеr горизонт отделён от run cap:** предыдущий Learned-L1 обучение был запланирован на 100k steps. Если короткий run автоматически менял бы cosine горизонт на 15k, LR на step15k уже упал бы к floor, и сравнение с исторической точкой было бы некорректным. В экспериментальной ветке добавлен --расписание-steps 100000, чтобы остановить обучение на 15k, но сохранить тот же 100k LR curve. Старое поведение не меняется, если параметр оставить равным 0.
+**Почему расписаниеr горизонт отделён от run cap:** предыдущий Learned-L1 обучение был запланирован на 100k steps. Если короткий run автоматически менял бы cosine горизонт на 15k, LR на step15k уже упал бы к floor, и сравнение с исторической точкой было бы некорректным. В экспериментальной ветке добавлен --schedule-steps 100000, чтобы остановить обучение на 15k, но сохранить тот же 100k LR curve. Старое поведение не меняется, если параметр оставить равным 0.
 
 ### Эксперимент A — контрольный вариант без обучаемого L1
 
@@ -1527,13 +1527,13 @@ python scripts/train_ncm_tokenizer.py \
   --run-dir runs/ncm-russian-tokenizer-no-learned-l1-batch16-15k \
   --device auto --amp bf16 \
   --batch-size 16 --grad-accum-steps 2 \
-  --epochs 10 --max-steps 15000 --расписание-steps 100000 \
+  --epochs 10 --max-steps 15000 --schedule-steps 100000 \
   --learning-rate 3e-4 --weight-decay 0.01 \
   --adam-beta1 0.9 --adam-beta2 0.999 \
   --warmup-steps 1000 --min-learning-rate 3e-5 \
-  --ema-decay 0.9801 --кодовая книга-size 4096 \
+  --ema-decay 0.9801 --codebook-size 4096 \
   --kmeans-init-batches 512 --kmeans-iters 10 --kmeans-max-vectors 8192 \
-  --префикс-sampling-strategy legacy_nested_dropout \
+  --prefix-sampling-strategy legacy_nested_dropout \
   --fine-drop-prob 0.5 --fine-drop-min-keep 1 \
   --eval-steps 1000 --save-steps 1000 --eval-batches 32 \
   --seed 42 --final-префикс-ce-weight 0
@@ -1546,21 +1546,21 @@ python scripts/train_ncm_tokenizer.py \
 - --final-префикс-ce-weight 1.
 - QK-Norm remains disabled; embed_dim256 / 8 heads / декодер1 are held constant.
 
-Run directory: runs/ncm-russian-tokenizer-learned-l1-префиксce1-batch16-15k/.
+Run directory: runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-15k/.
 
 ~~~bash
 python scripts/train_ncm_tokenizer.py \
-  --run-dir runs/ncm-russian-tokenizer-learned-l1-префиксce1-batch16-15k \
+  --run-dir runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-15k \
   --device auto --amp bf16 \
   --batch-size 16 --grad-accum-steps 2 \
-  --epochs 10 --max-steps 15000 --расписание-steps 100000 \
+  --epochs 10 --max-steps 15000 --schedule-steps 100000 \
   --learning-rate 3e-4 --weight-decay 0.01 \
   --adam-beta1 0.9 --adam-beta2 0.999 \
   --warmup-steps 1000 --min-learning-rate 3e-5 \
-  --ema-decay 0.9801 --кодовая книга-size 4096 \
+  --ema-decay 0.9801 --codebook-size 4096 \
   --learned-l1-sampling --learned-l1-cascade --learned-l1-cascade-base 4 \
   --kmeans-init-batches 512 --kmeans-iters 10 --kmeans-max-vectors 8192 \
-  --префикс-sampling-strategy legacy_nested_dropout \
+  --prefix-sampling-strategy legacy_nested_dropout \
   --fine-drop-prob 0.5 --fine-drop-min-keep 1 \
   --eval-steps 1000 --save-steps 1000 --eval-batches 32 \
   --seed 42 --final-префикс-ce-weight 1
@@ -1578,7 +1578,7 @@ B выполняет дополнительный декодер forward для 
 
 Primary early сравнение: L12 CE, L12 точность токенов, точность совпадения всей последовательности и mean префикс CE на одинаковой подвыборка валидации 512 sequences / 108 967 tokens, в первую очередь на step15k. Также сохранять validation points 1k–15k для кривой обучения. Не выбирать результат по одной точке: проверить стабильность последних 3–5 validation events.
 
-После завершения каждого run выполнить полная валидация для контрольные точки/latest.pt на всех 3 654 sequences / 802 310 valid tokens, используя scripts/evaluate_ncm_реконструкция.py, batch size16, --max-batches 0. Отдельно можно оценить best.pt, но для сравнения ровно step15k использовать latest.pt, поскольку он сохраняет состояние на global step15 000. Сопоставление с исторической anchor-точкой на step15 043 остаётся quick-subset сравнение: исторический полная валидация контрольная точка на этом шаге не зафиксирован.
+После завершения каждого run выполнить полная валидация для контрольные точки/latest.pt на всех 3 654 sequences / 802 310 valid tokens, используя scripts/evaluate_ncm_reconstruction.py, batch size16, --max-batches 0. Отдельно можно оценить best.pt, но для сравнения ровно step15k использовать latest.pt, поскольку он сохраняет состояние на global step15 000. Сопоставление с исторической anchor-точкой на step15 043 остаётся quick-subset сравнение: исторический полная валидация контрольная точка на этом шаге не зафиксирован.
 
 После экспериментов обновить этот раздел фактическими результатами, run metadata, examples_seen, valid_tokens_seen, по уровням metrics и полная валидация JSON. Никаких GPU запусков от имени ассистента не заявлять; выполнять команды на локальной CUDA машине пользователя. Не перезаписывать исходный Learned-L1 run и его контрольные точки.
 
@@ -1702,14 +1702,14 @@ python scripts/train_ncm_tokenizer.py \
   --run-dir runs/ncm-russian-tokenizer-learned-l1-no-auxce-batch16-15k \
   --device auto --amp bf16 \
   --batch-size 16 --grad-accum-steps 2 \
-  --epochs 10 --max-steps 15000 --расписание-steps 100000 \
+  --epochs 10 --max-steps 15000 --schedule-steps 100000 \
   --learning-rate 3e-4 --weight-decay 0.01 \
   --adam-beta1 0.9 --adam-beta2 0.999 \
   --warmup-steps 1000 --min-learning-rate 3e-5 \
-  --ema-decay 0.9801 --кодовая книга-size 4096 \
+  --ema-decay 0.9801 --codebook-size 4096 \
   --learned-l1-sampling --learned-l1-cascade --learned-l1-cascade-base 4 \
   --kmeans-init-batches 512 --kmeans-iters 10 --kmeans-max-vectors 8192 \
-  --префикс-sampling-strategy legacy_nested_dropout \
+  --prefix-sampling-strategy legacy_nested_dropout \
   --fine-drop-prob 0.5 --fine-drop-min-keep 1 \
   --eval-steps 1000 --save-steps 1000 --eval-batches 32 \
   --seed 42 --final-префикс-ce-weight 0
@@ -2127,7 +2127,7 @@ python scripts/evaluate_ncm_reconstruction.py \
   --data-dir data/ncm-wikipedia-ru-128 \
   --split validation --batch-size 16 --max-batches 0 \
   --device auto --amp bf16 \
-  --output runs/ncm-russian-tokenizer-128-learned-l1-prefixce1-batch16-30k/полная валидация.json
+  --output runs/ncm-russian-tokenizer-128-learned-l1-prefixce1-batch16-30k/full-validation.json
 ```
 
 На уровне статей сравнение: run evaluator for both B/15k and NCM-128 against the *same* `data/ncm-wikipedia-ru-128` metadata/токенизатор. The evaluator uses each контрольная точка's own context length and verifies its stored data metadata.
