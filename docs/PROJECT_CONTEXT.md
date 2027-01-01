@@ -4382,17 +4382,17 @@ This is the first controlled normalization experiment, not yet a proven fix. If 
 
 The normalized L1-cascade ablation completed successfully on the user's GPU. Stage 1 was reused from the original EXP-2 checkpoint; only Stage 2 was trained from scratch.
 
-- Code branch: \`dev/ncm-exp2-l1-cascade-norm\`.
-- Code revision at launch: \`f8378204f74ac8567a92d70d850041e159cc8a5b\` (includes the Python \`False\` metadata serialization fix).
-- Run directory: \`runs/ncm-gaussian-exp2-l1norm-stage2-final\`.
-- Reused Stage-1 BEST: \`runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt\`.
-- Dataset: \`data/ncm-wikipedia-ru-128\`, context 128.
-- Model: D384, 8 attention heads, levels \`(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)\`, 12 codebooks, 4096 entries per book.
+- Code branch: `dev/ncm-exp2-l1-cascade-norm`.
+- Code revision at launch: `f8378204f74ac8567a92d70d850041e159cc8a5b` (includes the Python `False` metadata serialization fix).
+- Run directory: `runs/ncm-gaussian-exp2-l1norm-stage2-final`.
+- Reused Stage-1 BEST: `runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt`.
+- Dataset: `data/ncm-wikipedia-ru-128`, context 128.
+- Model: D384, 8 attention heads, levels `(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)`, 12 codebooks, 4096 entries per book.
 - Runtime: CUDA, BF16 autocast enabled.
 - Seed: 42; batch size 16; gradient accumulation 2; effective batch size 32.
-- Stage 2: 30,000 optimizer steps; reported peak LR \(3.0\\times 10^{-4}\), terminal LR approximately \(2.87\\times 10^{-4}\).
+- Stage 2: 30,000 optimizer steps; reported peak LR \(3.0\times 10^{-4}\), terminal LR approximately \(2.87\times 10^{-4}\).
 - Gaussian regularization: final weight 0.1, residual weight 0.0, ramp 2,000 steps.
-- L1 cascade: learned sampling and cascade base 4, both \`learned_l1_cascade_norm=true\` and \`learned_l1_cascade_norm_final=true\`.
+- L1 cascade: learned sampling and cascade base 4, both `learned_l1_cascade_norm=true` and `learned_l1_cascade_norm_final=true`.
 - K-means initialization: 512 calibration batches, 8,192 vectors per level, codebook size 4,096 (10 iterations by trainer default).
 - Stage 1 was not retrained. The Stage-2 model, codebooks and optimizer were newly initialized; the original Stage-2 EXP-2 checkpoint was not resumed.
 
@@ -4461,15 +4461,16 @@ Trainer's completion summary:
 - Final subset exact-sequence accuracy at step 30,000: **25.59%**.
 - Because validation was only 32 batches, these values are not yet comparable to the prior EXP-2 full-validation figures (BEST CE 0.0759059647 / token accuracy 98.4095% / exact sequence accuracy 21.2229%; LATEST CE 0.0749973072 / 98.4042% / 20.51396%). Run full validation on all checkpoints before drawing a final comparison.
 
-The new run wrote \`stage2/checkpoints/best.pt\` and \`stage2/checkpoints/latest.pt\`. The logged final CE is lower than every earlier 1k checkpoint in the reported subset, so the final step 30,000 is expected to be the BEST checkpoint; verify the saved \`global_step\` from the checkpoints during evaluation rather than assuming.
+The new run wrote `stage2/checkpoints/best.pt` and `stage2/checkpoints/latest.pt`. The logged final CE is lower than every earlier 1k checkpoint in the reported subset, so the final step 30,000 is expected to be the BEST checkpoint; verify the saved `global_step` from the checkpoints during evaluation rather than assuming.
 
 ### Post-training diagnostic commands
 
 Run the following from the main repository directory on the same branch. These commands do not modify checkpoints.
 
-\`\`\`bash
+```bash
 cd ~/Diffusion-LM
 source .venv/bin/activate
+set -o pipefail
 
 OLD=runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final
 NEW=runs/ncm-gaussian-exp2-l1norm-stage2-final
@@ -4477,61 +4478,68 @@ DIAG="$NEW/diagnostics"
 mkdir -p "$DIAG"
 
 # Full validation reconstruction: original EXP-2 BEST/LATEST and normalized BEST/LATEST.
-for ITEM in \\
-  "old-best:$OLD/stage2/checkpoints/best.pt" \\
-  "old-latest:$OLD/stage2/checkpoints/latest.pt" \\
-  "l1norm-best:$NEW/stage2/checkpoints/best.pt" \\
+for ITEM in \
+  "old-best:$OLD/stage2/checkpoints/best.pt" \
+  "old-latest:$OLD/stage2/checkpoints/latest.pt" \
+  "l1norm-best:$NEW/stage2/checkpoints/best.pt" \
   "l1norm-latest:$NEW/stage2/checkpoints/latest.pt"
 do
   TAG="\${ITEM%%:*}"
   CKPT="\${ITEM#*:}"
-  python scripts/evaluate_ncm_reconstruction.py \\
-    --checkpoint "$CKPT" \\
-    --data-dir data/ncm-wikipedia-ru-128 \\
-    --split validation \\
-    --batch-size 16 \\
-    --max-batches 0 \\
-    --device cuda \\
-    --amp bf16 \\
+  python scripts/evaluate_ncm_reconstruction.py \
+    --checkpoint "$CKPT" \
+    --data-dir data/ncm-wikipedia-ru-128 \
+    --split validation \
+    --batch-size 16 \
+    --max-batches 0 \
+    --device cuda \
+    --amp bf16 \
     --output "$DIAG/reconstruction-$TAG-full.json" || exit 1
 done
 
 # Per-level residual/contribution RMS, residual reduction, cosine and codebook geometry.
-python scripts/diagnose_ncm_residual_flow.py \\
-  --checkpoint "$OLD/stage2/checkpoints/best.pt" \\
-  --checkpoint "$OLD/stage2/checkpoints/latest.pt" \\
-  --checkpoint "$NEW/stage2/checkpoints/best.pt" \\
-  --checkpoint "$NEW/stage2/checkpoints/latest.pt" \\
-  --data-dir data/ncm-wikipedia-ru-128 \\
-  --split validation \\
-  --device cuda \\
-  --batch-size 16 \\
-  --max-batches 0 \\
-  --rank-samples 8192 \\
-  --output-dir "$DIAG/residual-flow" || exit 1
+# Separate output directories avoid best.pt/latest.pt filename collisions across runs.
+for ITEM in \
+  "old-best:$OLD/stage2/checkpoints/best.pt" \
+  "old-latest:$OLD/stage2/checkpoints/latest.pt" \
+  "l1norm-best:$NEW/stage2/checkpoints/best.pt" \
+  "l1norm-latest:$NEW/stage2/checkpoints/latest.pt"
+do
+  TAG="${ITEM%%:*}"
+  CKPT="${ITEM#*:}"
+  python scripts/diagnose_ncm_residual_flow.py \
+    --checkpoint "$CKPT" \
+    --data-dir data/ncm-wikipedia-ru-128 \
+    --split validation \
+    --device cuda \
+    --batch-size 16 \
+    --max-batches 0 \
+    --rank-samples 8192 \
+    --output-dir "$DIAG/residual-flow-$TAG" || exit 1
+done
 
 # Codebook assignment usage/perplexity, per-level input and codebook RMS.
 # Same seed and same 64-batch shuffled train sample for every checkpoint.
-for ITEM in \\
-  "old-best:$OLD/stage2/checkpoints/best.pt" \\
-  "old-latest:$OLD/stage2/checkpoints/latest.pt" \\
-  "l1norm-best:$NEW/stage2/checkpoints/best.pt" \\
+for ITEM in \
+  "old-best:$OLD/stage2/checkpoints/best.pt" \
+  "old-latest:$OLD/stage2/checkpoints/latest.pt" \
+  "l1norm-best:$NEW/stage2/checkpoints/best.pt" \
   "l1norm-latest:$NEW/stage2/checkpoints/latest.pt"
 do
   TAG="\${ITEM%%:*}"
   CKPT="\${ITEM#*:}"
-  python scripts/diagnose_ncm_tokenizer.py \\
-    --checkpoint "$CKPT" \\
-    --data-dir data/ncm-wikipedia-ru-128 \\
-    --device cuda \\
-    --batch-size 16 \\
-    --batches 64 \\
-    --seed 42 \\
+  python scripts/diagnose_ncm_tokenizer.py \
+    --checkpoint "$CKPT" \
+    --data-dir data/ncm-wikipedia-ru-128 \
+    --device cuda \
+    --batch-size 16 \
+    --batches 64 \
+    --seed 42 \
     | tee "$DIAG/tokenizer-$TAG.txt" || exit 1
 done
-\`\`\`
+```
 
-The reconstruction evaluator processes the complete validation split (\`--max-batches 0\`) and records checkpoint \`global_step\`, final CE, all prefix metrics, token accuracy and exact-sequence accuracy. The residual-flow script also processes all validation batches and saves one JSON per checkpoint. The tokenizer diagnostic uses the same deterministic 64-batch shuffled training subset per checkpoint and prints codebook usage/perplexity, input RMS and codebook geometry. The last diagnostic is a representative codebook sample, not the complete training set.
+The reconstruction evaluator processes the complete validation split (`--max-batches 0`) and records checkpoint `global_step`, final CE, all prefix metrics, token accuracy and exact-sequence accuracy. The residual-flow script also processes all validation batches and saves one JSON per checkpoint. The tokenizer diagnostic uses the same deterministic 64-batch shuffled training subset per checkpoint and prints codebook usage/perplexity, input RMS and codebook geometry. The last diagnostic is a representative codebook sample, not the complete training set.
 
 ### Interpretation at this stage
 
