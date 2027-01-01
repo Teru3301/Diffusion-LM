@@ -33,6 +33,7 @@ class ActivationStats:
         self.max_abs = 0.0
         self.channel_squares = torch.zeros(width, dtype=torch.float64)
         self.samples: list[Tensor] = []
+        self.rank_samples: list[Tensor] = []
 
     def add(self, values: Tensor) -> None:
         if values.numel() == 0:
@@ -48,6 +49,16 @@ class ActivationStats:
         self.sum_squares += float(values64.square().sum().item())
         self.max_abs = max(self.max_abs, float(values.abs().max().item()))
         self.channel_squares += values64.square().sum(dim=0).cpu()
+
+        rank_take = min(256, values.shape[0])
+        if rank_take:
+            rank_indices = torch.randperm(values.shape[0], device=values.device)[:rank_take]
+            self.rank_samples.append(values[rank_indices].cpu())
+            rank_total = sum(item.shape[0] for item in self.rank_samples)
+            if rank_total > 8192:
+                joined_rank = torch.cat(self.rank_samples, dim=0)
+                keep_rank = torch.randperm(joined_rank.shape[0])[:8192]
+                self.rank_samples = [joined_rank[keep_rank]]
 
         flat = values.abs().reshape(-1)
         take = min(2048, flat.numel())
@@ -74,6 +85,9 @@ class ActivationStats:
             "mean": mean,
             "std": math.sqrt(variance),
             "rms": rms,
+            "effective_rank_sampled": effective_rank(torch.cat(self.rank_samples, dim=0))
+            if self.rank_samples else 0.0,
+            "rank_sample_vectors": sum(item.shape[0] for item in self.rank_samples),
             "p50_abs_sampled": float(torch.quantile(sampled, 0.50).item()) if sampled.numel() else 0.0,
             "p99_abs_sampled": float(torch.quantile(sampled, 0.99).item()) if sampled.numel() else 0.0,
             "max_abs": self.max_abs,
@@ -264,6 +278,7 @@ def analyze_checkpoint(args: argparse.Namespace, checkpoint_path: Path, label: s
         raise SystemExit(f"{checkpoint_path} does not contain a learned L1 sampler.")
 
     down_input_stats = ActivationStats(config.embed_dim)
+    downsample_output_stats = ActivationStats(config.embed_dim)
     up_input_stats = ActivationStats(config.embed_dim)
     activation_stats: dict[str, ActivationStats] = {}
     for direction, cascade in (
@@ -330,7 +345,7 @@ def analyze_checkpoint(args: argparse.Namespace, checkpoint_path: Path, label: s
                 )
 
             level_valid = quantizer._resize_valid_mask(valid_mask, config.levels[0])
-            vectors = downsampled[level_valid].float()
+            downsample_output_stats.add(downsampled[level_valid])
             flat = downsampled.reshape(-1, config.embed_dim).float()
             indices = quantizer.codebooks[0]._distances(flat).argmin(dim=-1)
             indices = indices.view(input_ids.shape[0], config.levels[0])
@@ -349,7 +364,7 @@ def analyze_checkpoint(args: argparse.Namespace, checkpoint_path: Path, label: s
                 upsampled = update_cascade_stats(
                     quantizer.learned_up_l1,
                     quantized,
-                    level_valid,
+                    valid_mask,
                     quantizer,
                     "up",
                     activation_stats,
@@ -417,10 +432,7 @@ def analyze_checkpoint(args: argparse.Namespace, checkpoint_path: Path, label: s
             }
             for layer in down_layers
         ],
-        "l1_downsample_output": matrix_stats(
-            # Replayed below from the saved codebook assignment distribution.
-            embedding.new_zeros((0, config.embed_dim))
-        ),
+        "l1_downsample_output": downsample_output_stats.finalize(),
         "codebook": codebook_snapshot(book, validation_counts),
         "upsample_input": up_input_stats.finalize(),
         "upsample_stages": [
