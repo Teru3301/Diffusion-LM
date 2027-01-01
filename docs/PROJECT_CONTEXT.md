@@ -3533,3 +3533,120 @@ python scripts/evaluate_ncm_articles.py \
 - Итоговая проверка: оба полных chunk-level и article-level evaluation outputs. Сохранить исходные best.pt, latest.pt, config.json, metrics.jsonl и evaluation JSON для обоих вариантов.
 
 **Статус:** решение о двух конфигурациях зафиксировано; код уже содержит необходимые Stage-1 и Stage-2 флаги. Численные lambda остаются открытыми до калибровки. GPU-запуски этих двух конфигураций ещё не выполнены, поэтому сравнительный результат пока отсутствует.
+
+
+## 13.30. Первые результаты двухстадийного Gaussian NCM — EXP-2 (2027-01-01)
+
+### Статус запуска и источники
+
+**EXP-2 (Stage 1 centering + variance; Stage 2 final Z12 Gaussian regularization) выполнен на всех запланированных optimizer steps.**
+
+- Run directory по протоколу: `runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final`.
+- Stage 1: 15,000 / 15,000 шагов, фаза `continuous`.
+- Stage 2: 30,000 / 30,000 шагов, фаза `quantized`.
+- Validation в обоих логах: 60,154 токена и 512 последовательностей.
+- Переданные пользователем логи: `metrics(20270101-010732).jsonl` (Stage 1, 616 записей) и `metrics(20270101-010736).jsonl` (Stage 2, 1,231 записей).
+- Сводные результаты ниже внесены в этот канонический документ. Сами JSONL, checkpoint-файлы и прочие run artifacts не добавлялись в Git; их следует сохранять в соответствующих локальных run directories.
+
+### Фактические коэффициенты и objective
+
+Разложение train loss в логах согласуется со следующей фактически использованной конфигурацией:
+
+| Компонент | Вес |
+|---|---:|
+| Stage 1 mean | 0.05 |
+| Stage 1 variance | 0.05 |
+| Stage 1 correlation | 0.0 |
+| Stage 2 final cumulative output Z12 | 0.1 |
+| Stage 2 residual vectors | 0.0 |
+
+Ramp-up завершён к концу каждой стадии (`gaussian_ramp_factor = 1.0`). На Stage 1 correlation-компонент присутствует в диагностическом логе, но выключен из objective. На Stage 2 residual Gaussian loss остаётся нулевым; регуляризуется только финальный Z12.
+
+### Stage 1 — continuous autoencoder
+
+Validation на последнем шаге 15,000:
+
+| Метрика | Значение |
+|---|---:|
+| Validation CE | 0.0000012957 |
+| Token accuracy | 100.00% |
+| Exact-sequence accuracy | 100.00% (512 / 512) |
+| Latent mean RMS | 0.0084623 |
+| Средняя latent variance | 1.0223491 |
+| Mean moment component | 0.00007161 |
+| Variance moment component | 0.00056101 |
+| Correlation diagnostic (не включён в loss) | 0.00299770 |
+| Суммарный диагностический moment loss | 0.00363032 |
+
+За Stage 1 обработано 480,000 примеров и 56,948,556 valid tokens. По validation-метрикам Stage 1 достигает практически идеальной реконструкции на данном split; среднее латентов близко к нулю, средняя дисперсия — к target variance 1.
+
+### Stage 2 — quantized NCM
+
+Сравнение последнего validation и лучшего наблюдавшегося validation-checkpoint среди записанных проверок:
+
+| Метрика | Step 29,000 (лучшее наблюдаемое) | Step 30,000 (последняя проверка) |
+|---|---:|---:|
+| Final L12 CE | **0.0669232** | 0.0695989 |
+| Final L12 token accuracy | **98.5637%** | 98.5205% |
+| Final L12 exact-sequence accuracy | **25.1953%** (129 / 512) | 20.3125% (104 / 512) |
+| Mean prefix CE | 3.7906694 | **3.7765222** |
+| Mean prefix token accuracy | 42.2510% | **42.2819%** |
+
+Step 29,000 — лучший из validation steps, записанных с интервалом 1,000 шагов, по final CE и final exact-sequence accuracy. Это характеристика метрик в логе; фактическое наличие сохранённого checkpoint для этого шага необходимо подтвердить по локальным artifacts. Не следует автоматически считать, что он сохранён как `best.pt`.
+
+Gaussian diagnostics на последней проверке (step 30,000):
+
+| Метрика Z12 | Значение |
+|---|---:|
+| Mean RMS | 0.0328819 |
+| Mean component | 0.00108122 |
+| Средняя variance | 0.9536071 (target 1.0) |
+| Variance component | 0.00347568 |
+| Correlation component | 0.00396728 |
+| Суммарный moment loss | 0.00852417 |
+
+За Stage 2 обработано 960,000 примеров и 113,884,437 valid tokens.
+
+### Codebook diagnostics на последней validation-проверке
+
+Размер каждого codebook — 4,096 entries. Число использованных entries и доля utilization по уровням:
+
+| Уровень | Used entries | Utilization |
+|---:|---:|---:|
+| L1 | 238 | 5.81% |
+| L2 | 294 | 7.18% |
+| L3 | 476 | 11.62% |
+| L4 | 798 | 19.48% |
+| L5 | 1,475 | 36.01% |
+| L6 | 1,902 | 46.44% |
+| L7 | 2,162 | 52.78% |
+| L8 | 2,388 | 58.30% |
+| L9 | 1,946 | 47.51% |
+| L10 | 1,927 | 47.05% |
+| L11 | 1,877 | 45.83% |
+| L12 | 2,952 | 72.07% |
+
+Использование кодбуков неоднородно между уровнями. Эти значения являются диагностикой, а не самостоятельной целевой метрикой; codebook utilization не доказывает ни качество реконструкции, ни Gaussianity распределения.
+
+### Промежуточный вывод и незавершённые проверки
+
+1. Stage 1 достиг 100% token и exact-sequence accuracy на данном validation split.
+2. Stage 2 достиг 98.52% final token accuracy на последнем шаге; exact-sequence accuracy составила 20.31%. Лучшие наблюдавшиеся final CE и exact-sequence accuracy были на step 29,000.
+3. На Stage 2 средняя variance финального Z12 приблизилась к 1.0, а mean RMS составил 0.0329. Это подтверждает улучшение контролируемых моментов относительно начала обучения, но **не доказывает, что полное эмпирическое распределение стало Gaussian**.
+4. Эти два лога сами по себе не доказывают преимущество над baseline без Gaussian regularization и не дают downstream-оценки.
+
+**Остаётся выполнить:** полные `evaluate_ncm_reconstruction.py` и `evaluate_ncm_articles.py` оценки на validation split для выбранного checkpoint; проверить локальное наличие checkpoint на step 29,000 и сравнить его с финальным checkpoint. Результаты этих evaluation-команд пока не представлены в приложенных JSONL и не считаются выполненными.
+
+### Обязательное продолжение фиксации — EXP-3
+
+**TODO: когда пользователь пришлёт результаты следующего эксперимента EXP-3 (Stage 1 decorrelation; Stage 2 тот же final Z12 objective), обязательно дополнить этот раздел результатами EXP-3 в этом же файле `docs/PROJECT_CONTEXT.md`.**
+
+При фиксации EXP-3:
+- записать фактические веса, run/config metadata, число шагов, token exposure и validation sample;
+- внести Stage 1 validation CE/token/exact-sequence accuracy и Gaussian diagnostics;
+- внести Stage 2 final L12 CE/token/exact-sequence accuracy, prefix metrics и Z12 moment diagnostics;
+- добавить per-level codebook utilization/perplexity;
+- зафиксировать полные chunk-level и article-level evaluation outputs, когда они будут доступны;
+- обновить сравнительную таблицу EXP-2 vs EXP-3 и сформулировать вывод только после проверки одинаковости dataset revision/splits, seed, training recipe и evaluation protocol.
+
+До получения EXP-3 не объявлять победителя между двумя вариантами и не менять задним числом зафиксированные метрики EXP-2.
