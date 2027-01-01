@@ -50,7 +50,7 @@
 - Импорты зависимостей проходили: numpy 2.6.0, einops 0.8.2, tokenizers 1.0.1, datasets 5.2.0.
 - Виртуальное окружение и проверка CUDA ранее успешно проходили.
 
-Практические следствия: учитывать ограничение 8 GB VRAM и 16 GB RAM; предлагать реалистичные batch/sequence sizes, gradient accumulation, mixed precision и checkpointing только по необходимости. Не считать перечисленные версии актуальными без свежей проверки.
+Практические следствия: учитывать ограничение 8 GB VRAM и 16 GB RAM; предлагать реалистичные batch/sequence sizes, накопление градиента, mixed precision и checkpointing только по необходимости. Не считать перечисленные версии актуальными без свежей проверки.
 
 ## 7. Ранее известное состояние репозитория (может устареть)
 
@@ -64,7 +64,7 @@
 
 - Transformer encoder/decoder;
 - Perceiver Resampler с уровнями latent length 16, 32, 64, 256;
-- Multiscale Residual VQ: EMA codebooks, residual quantization, commitment loss, restart неиспользуемых кодов;
+- Multiscale Residual VQ: EMA codebooks, residual quantization, потери привязки, restart неиспользуемых кодов;
 - BPE tokenizer;
 - обучающий контур: AdamW, прогрев и cosine decay, накопление градиента, bf16, TensorBoard, сохранение и возобновление контрольных точек.
 
@@ -224,7 +224,7 @@ bfloat16: OK
 
 Подробные экспериментальные протоколы, конфигурации, команды запуска, диагностика, метрики, отрицательные результаты и история реализации вынесены в отдельный документ: **[docs/EXPERIMENT_LOG.md — журнал экспериментов](EXPERIMENT_LOG.md)**.
 
-Журнал сохраняет исходную нумерацию и исторический порядок записей. В него перенесены ранний протокол NCM Balanced Prefix Training (§3.2.7), а также прежние разделы 11–13 с историей реализации Encoder/NCM tokenizer, обучающих запусков, Gaussian shaping, L1 diagnostics, Wavelet и Fourier исследований.
+Журнал сохраняет исходную нумерацию и исторический порядок записей. В него перенесены ранний протокол NCM Balanced Prefix Training (§3.2.7), а также прежние разделы 11–13 с историей реализации Encoder/NCM tokenizer, обучающих запусков, гауссовская регуляризация, L1 diagnostics, Wavelet и Fourier исследований.
 
 ### 11.1. Краткий актуальный срез
 
