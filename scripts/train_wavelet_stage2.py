@@ -168,7 +168,10 @@ def initialize_wavelet_codebooks(
     model.eval()
     samples_by_band: list[list[Tensor]] = [[] for _ in range(model.num_bands)]
     batches_seen = 0
-    per_batch_budget = max(1, math.ceil(max_vectors / max_batches))
+    calibration_batches = min(max_batches, len(loader))
+    if calibration_batches <= 0:
+        raise RuntimeError("Training loader has no batches for codebook calibration")
+    per_batch_budget = max(1, math.ceil(max_vectors / calibration_batches))
 
     for batch_index, input_ids in enumerate(loader):
         if batch_index >= max_batches:
@@ -575,6 +578,7 @@ def train_stage2(
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     set_seed(args.seed)
+    args.stage1_checkpoint = args.stage1_checkpoint.expanduser()
     if not args.stage1_checkpoint.is_file():
         raise SystemExit(f"Stage-1 checkpoint not found: {args.stage1_checkpoint}")
     metadata_path = args.data_dir / "metadata.json"
@@ -654,6 +658,11 @@ def main(argv: list[str] | None = None) -> int:
     if len(train_loader) == 0 or len(validation_loader) == 0:
         raise SystemExit("Training and validation splits must each contain a batch.")
 
+    if args.run_dir.exists() and any(args.run_dir.iterdir()):
+        raise SystemExit(
+            f"Run directory is not empty: {args.run_dir}. "
+            "Choose a fresh run directory to preserve previous artifacts."
+        )
     args.run_dir.mkdir(parents=True, exist_ok=True)
     (args.run_dir / "config.json").write_text(
         json.dumps(
