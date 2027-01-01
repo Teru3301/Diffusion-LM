@@ -4354,6 +4354,14 @@ This intentionally skips Stage 1 and reuses its checkpoint; it does **not** resu
 
 After training, evaluate `$NEW_RUN/stage2/checkpoints/best.pt` and `latest.pt` on the complete validation split (`--max-batches 0`) with `scripts/evaluate_ncm_reconstruction.py` and run `scripts/diagnose_ncm_residual_flow.py`. Compare against both original EXP-2 checkpoints using the same full split and diagnostic definitions. Keep all original EXP-2 checkpoints immutable.
 
+### Launch-time metadata bug fix (2027-01-01)
+
+The first user launch failed before Stage 1/Stage 2 work began while constructing `config.json`: the Python metadata dictionary used JSON's lowercase literal `false` for the `affine` field, causing `NameError: name 'false' is not defined`. Fixed in code commit `f8378204f74ac8567a92d70d850041e159cc8a5b` by using Python `False`; `json.dumps` serializes it to JSON `false` as intended.
+
+Execution order shows `args.run_dir.mkdir(...)` happens before config serialization, while stage checkpoint loading / k-means / training happen after it. Since the failure happened during argument evaluation for `Path.write_text(json.dumps(...))`, `config.json` was not written and training did not start. The only expected residue is the newly-created empty run root. Use `rmdir` (which refuses to delete a non-empty directory) before retrying; do not recursively delete it.
+
+The fix commit triggered CI run `53155849888`; at the time of this documentation update, the `cpu-tests` job was queued/in progress. The preceding full test run on parent code commit `5b32efe973cbff73e27dc4aa796ac23701616951` passed: compileall and **80 pytest tests**.
+
 ### Success criteria and interpretation
 
 Primary comparisons against original EXP-2:
