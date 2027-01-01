@@ -4374,3 +4374,169 @@ Primary comparisons against original EXP-2:
 
 This is the first controlled normalization experiment, not yet a proven fix. If it stabilizes internal L1 scale but harms final reconstruction, investigate the down/up operator gains and ResidualPhi interaction separately rather than combining multiple architectural changes in one run.
 
+
+
+## 13.35. EXP-2 L1-normalized Stage-2 training results (2027-01-01)
+
+### Run provenance and configuration
+
+The normalized L1-cascade ablation completed successfully on the user's GPU. Stage 1 was reused from the original EXP-2 checkpoint; only Stage 2 was trained from scratch.
+
+- Code branch: \`dev/ncm-exp2-l1-cascade-norm\`.
+- Code revision at launch: \`f8378204f74ac8567a92d70d850041e159cc8a5b\` (includes the Python \`False\` metadata serialization fix).
+- Run directory: \`runs/ncm-gaussian-exp2-l1norm-stage2-final\`.
+- Reused Stage-1 BEST: \`runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt\`.
+- Dataset: \`data/ncm-wikipedia-ru-128\`, context 128.
+- Model: D384, 8 attention heads, levels \`(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)\`, 12 codebooks, 4096 entries per book.
+- Runtime: CUDA, BF16 autocast enabled.
+- Seed: 42; batch size 16; gradient accumulation 2; effective batch size 32.
+- Stage 2: 30,000 optimizer steps; reported peak LR \(3.0\\times 10^{-4}\), terminal LR approximately \(2.87\\times 10^{-4}\).
+- Gaussian regularization: final weight 0.1, residual weight 0.0, ramp 2,000 steps.
+- L1 cascade: learned sampling and cascade base 4, both \`learned_l1_cascade_norm=true\` and \`learned_l1_cascade_norm_final=true\`.
+- K-means initialization: 512 calibration batches, 8,192 vectors per level, codebook size 4,096 (10 iterations by trainer default).
+- Stage 1 was not retrained. The Stage-2 model, codebooks and optimizer were newly initialized; the original Stage-2 EXP-2 checkpoint was not resumed.
+
+### K-means calibration RMS
+
+The initial residual vectors presented to K-means were at ordinary scale across all levels:
+
+| Level | Calibration vectors | Initial residual RMS |
+|---:|---:|---:|
+| L1 | 8,192 | 1.0000 |
+| L2 | 8,192 | 0.5701 |
+| L3 | 8,192 | 0.4939 |
+| L4 | 8,192 | 0.4818 |
+| L5 | 8,192 | 0.5289 |
+| L6 | 8,192 | 0.5041 |
+| L7 | 8,192 | 0.5348 |
+| L8 | 8,192 | 0.6690 |
+| L9 | 8,192 | 0.5761 |
+| L10 | 8,192 | 0.5887 |
+| L11 | 8,192 | 0.5957 |
+| L12 | 8,192 | 0.8917 |
+
+This is a major contrast with the original unnormalized EXP-2's trained L1 cascade / codebook scales measured in the \(10^5\) range. It confirms that the normalized path starts calibration at a sensible scale. These are **initialization-time residual RMS values**, not post-training activation or codebook RMS measurements; post-training diagnostics remain required.
+
+### Periodic validation trajectory
+
+The trainer defaults to evaluating 32 validation batches every 1,000 steps. With batch size 16 and the validation loader in deterministic order, the numbers below describe the first 512 validation sequences, not the complete 6,771-sequence / 424-batch validation split used by the earlier full evaluation. Treat this table as a training-curve subset only.
+
+| Step | Final CE | Final token accuracy | Mean 12-prefix token accuracy | Exact sequence accuracy |
+|---:|---:|---:|---:|---:|
+| 1,000 | 1.69763 | 81.70% | 29.41% | 0.78% |
+| 2,000 | 0.71772 | 90.65% | 35.97% | 1.56% |
+| 3,000 | 0.47558 | 93.06% | 36.72% | 2.15% |
+| 4,000 | 0.32871 | 94.69% | 38.11% | 3.32% |
+| 5,000 | 0.27865 | 95.37% | 38.22% | 2.73% |
+| 6,000 | 0.24425 | 95.80% | 38.60% | 4.49% |
+| 7,000 | 0.20533 | 96.34% | 38.96% | 6.25% |
+| 8,000 | 0.19678 | 96.47% | 37.40% | 6.05% |
+| 9,000 | 0.16057 | 96.99% | 39.59% | 7.23% |
+| 10,000 | 0.14927 | 97.22% | 39.73% | 7.81% |
+| 11,000 | 0.14142 | 97.29% | 40.10% | 7.42% |
+| 12,000 | 0.12824 | 97.53% | 40.13% | 9.96% |
+| 13,000 | 0.12134 | 97.67% | 40.60% | 11.52% |
+| 14,000 | 0.11989 | 97.59% | 40.68% | 9.96% |
+| 15,000 | 0.11289 | 97.72% | 40.89% | 12.50% |
+| 16,000 | 0.10914 | 97.83% | 41.18% | 12.50% |
+| 17,000 | 0.10454 | 97.91% | 41.26% | 13.09% |
+| 18,000 | 0.09606 | 98.10% | 41.45% | 16.60% |
+| 19,000 | 0.09838 | 98.08% | 41.70% | 16.41% |
+| 20,000 | 0.09802 | 98.05% | 41.60% | 14.06% |
+| 21,000 | 0.09197 | 98.07% | 41.85% | 17.58% |
+| 22,000 | 0.08228 | 98.37% | 42.11% | 19.53% |
+| 23,000 | 0.07762 | 98.39% | 42.55% | 21.09% |
+| 24,000 | 0.07705 | 98.40% | 42.83% | 22.27% |
+| 25,000 | 0.07425 | 98.46% | 42.98% | 21.68% |
+| 26,000 | 0.07516 | 98.47% | 43.14% | 22.66% |
+| 27,000 | 0.06499 | 98.62% | 43.22% | 25.98% |
+| 28,000 | 0.06658 | 98.56% | 43.50% | 23.44% |
+| 29,000 | 0.06358 | 98.59% | 43.43% | 24.80% |
+| 30,000 | 0.06193 | 98.65% | 43.75% | 25.59% |
+
+Trainer's completion summary:
+- Best Stage-2 subset validation CE: **0.061932**.
+- Final token accuracy on that subset: **98.6468%**.
+- Mean prefix token accuracy: **43.7535%**.
+- Final subset exact-sequence accuracy at step 30,000: **25.59%**.
+- Because validation was only 32 batches, these values are not yet comparable to the prior EXP-2 full-validation figures (BEST CE 0.0759059647 / token accuracy 98.4095% / exact sequence accuracy 21.2229%; LATEST CE 0.0749973072 / 98.4042% / 20.51396%). Run full validation on all checkpoints before drawing a final comparison.
+
+The new run wrote \`stage2/checkpoints/best.pt\` and \`stage2/checkpoints/latest.pt\`. The logged final CE is lower than every earlier 1k checkpoint in the reported subset, so the final step 30,000 is expected to be the BEST checkpoint; verify the saved \`global_step\` from the checkpoints during evaluation rather than assuming.
+
+### Post-training diagnostic commands
+
+Run the following from the main repository directory on the same branch. These commands do not modify checkpoints.
+
+\`\`\`bash
+cd ~/Diffusion-LM
+source .venv/bin/activate
+
+OLD=runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final
+NEW=runs/ncm-gaussian-exp2-l1norm-stage2-final
+DIAG="$NEW/diagnostics"
+mkdir -p "$DIAG"
+
+# Full validation reconstruction: original EXP-2 BEST/LATEST and normalized BEST/LATEST.
+for ITEM in \\
+  "old-best:$OLD/stage2/checkpoints/best.pt" \\
+  "old-latest:$OLD/stage2/checkpoints/latest.pt" \\
+  "l1norm-best:$NEW/stage2/checkpoints/best.pt" \\
+  "l1norm-latest:$NEW/stage2/checkpoints/latest.pt"
+do
+  TAG="\${ITEM%%:*}"
+  CKPT="\${ITEM#*:}"
+  python scripts/evaluate_ncm_reconstruction.py \\
+    --checkpoint "$CKPT" \\
+    --data-dir data/ncm-wikipedia-ru-128 \\
+    --split validation \\
+    --batch-size 16 \\
+    --max-batches 0 \\
+    --device cuda \\
+    --amp bf16 \\
+    --output "$DIAG/reconstruction-$TAG-full.json" || exit 1
+done
+
+# Per-level residual/contribution RMS, residual reduction, cosine and codebook geometry.
+python scripts/diagnose_ncm_residual_flow.py \\
+  --checkpoint "$OLD/stage2/checkpoints/best.pt" \\
+  --checkpoint "$OLD/stage2/checkpoints/latest.pt" \\
+  --checkpoint "$NEW/stage2/checkpoints/best.pt" \\
+  --checkpoint "$NEW/stage2/checkpoints/latest.pt" \\
+  --data-dir data/ncm-wikipedia-ru-128 \\
+  --split validation \\
+  --device cuda \\
+  --batch-size 16 \\
+  --max-batches 0 \\
+  --rank-samples 8192 \\
+  --output-dir "$DIAG/residual-flow" || exit 1
+
+# Codebook assignment usage/perplexity, per-level input and codebook RMS.
+# Same seed and same 64-batch shuffled train sample for every checkpoint.
+for ITEM in \\
+  "old-best:$OLD/stage2/checkpoints/best.pt" \\
+  "old-latest:$OLD/stage2/checkpoints/latest.pt" \\
+  "l1norm-best:$NEW/stage2/checkpoints/best.pt" \\
+  "l1norm-latest:$NEW/stage2/checkpoints/latest.pt"
+do
+  TAG="\${ITEM%%:*}"
+  CKPT="\${ITEM#*:}"
+  python scripts/diagnose_ncm_tokenizer.py \\
+    --checkpoint "$CKPT" \\
+    --data-dir data/ncm-wikipedia-ru-128 \\
+    --device cuda \\
+    --batch-size 16 \\
+    --batches 64 \\
+    --seed 42 \\
+    | tee "$DIAG/tokenizer-$TAG.txt" || exit 1
+done
+\`\`\`
+
+The reconstruction evaluator processes the complete validation split (\`--max-batches 0\`) and records checkpoint \`global_step\`, final CE, all prefix metrics, token accuracy and exact-sequence accuracy. The residual-flow script also processes all validation batches and saves one JSON per checkpoint. The tokenizer diagnostic uses the same deterministic 64-batch shuffled training subset per checkpoint and prints codebook usage/perplexity, input RMS and codebook geometry. The last diagnostic is a representative codebook sample, not the complete training set.
+
+### Interpretation at this stage
+
+1. **Initialization scale:** the k-means residual RMS values are all approximately 0.48–1.00, indicating the new normalization prevents the initial L1 path from entering the old extreme-scale regime.
+2. **Learning curve:** the periodic 512-sequence subset improves from CE 1.69763 at step 1,000 to 0.06193 at step 30,000; token accuracy reaches 98.65%, and subset exact-sequence accuracy reaches 25.59%.
+3. **Not yet a full success claim:** full 6,771-sequence evaluation and post-training codebook/residual-flow diagnostics have not yet been supplied. The key next checks are trained L1 input/codebook RMS, codebook utilization/perplexity, all 12 prefix metrics, full-split L12 quality, and Gaussian output moments.
+4. Preserve both original EXP-2 checkpoints and the normalized run's BEST/LATEST artifacts. Do not compare subset training validations against old full-validation metrics.
+
