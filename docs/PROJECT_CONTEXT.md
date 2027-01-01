@@ -4651,9 +4651,9 @@ A read-only script was added:
 
 - `scripts/diagnose_ncm_l1_cascade.py`
 - Code branch: `dev/ncm-exp2-l1-cascade-norm`.
-- Current code HEAD at this update: `5cb33eb1533ab6a17ac986e49f5513ffce7a2aeb`.
+- Current code HEAD at this update: `a6952a6b4cf2d475af59a89e9b3407b8d0db091a`.
 - Script addition: `c8b54eba286355e191735941147b9385f08ac1a4`.
-- Follow-up fixes: `52bce1654f9b444cdc198c270d63d877d03f3c85`, `5cb33eb1533ab6a17ac986e49f5513ffce7a2aeb`.
+- Follow-up fixes: `52bce1654f9b444cdc198c270d63d877d03f3c85`, `5cb33eb1533ab6a17ac986e49f5513ffce7a2aeb`, `a6cbaa673a7d086cb48316581ec62f1b37532060`, `a6952a6b4cf2d475af59a89e9b3407b8d0db091a`.
 - Tests: `tests/test_ncm_l1_cascade_diagnostics.py` (effective-rank bounds, rank-1 detection, activation-stat aggregation).
 
 The script loads checkpoints in evaluation/inference mode and does not update model parameters, codebooks, EMA state or checkpoints. It reports:
