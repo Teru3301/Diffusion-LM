@@ -5047,3 +5047,48 @@ python scripts/train_wavelet_stage2.py \
 ```
 
 The previous run and its checkpoints are preserved as the uncorrected baseline. No claim that these fixes improve validation metrics should be made until the corrected run has completed and has been evaluated on the same validation protocol.
+
+
+## 13.40. Frozen Haar Wavelet feasibility probe (2027-01-01)
+
+A fast diagnostic was added to separate the mathematical/value of the fixed Haar decomposition and independent VQ codebooks from Stage-2 gradient training.
+
+Script: `scripts/probe_frozen_wavelet.py` on `dev/wavelet-stage2`.
+
+Protocol:
+- Load the existing `stage='continuous'` Stage-1 checkpoint and freeze both Encoder and Decoder.
+- Calibrate one independent codebook per Haar coefficient band from the training split using K-means. This is data-dependent codebook initialization only; it performs no gradient updates.
+- Keep the model in eval mode. No optimizer is created, and EMA codebooks are not updated on validation.
+- Evaluate the unquantized Stage-1 Encoder→Decoder baseline and each quantized coarse-to-fine prefix on a bounded validation subset.
+- Report per-band coefficient RMS, quantization RMSE/relative RMSE, codebook usage/utilization/perplexity, plus the numerical Haar round-trip RMSE.
+- Output is a JSON report. The output path must not already exist.
+
+Quick defaults are deliberately smaller than the full Stage-2 training setup: 1024 entries per band, 128 K-means calibration batches, at most 2048 calibration vectors per band, 10 K-means iterations, and 32 validation batches. This is a feasibility probe, not the final 4096-entry tokenizer comparison. For a stronger diagnostic, increase calibration vectors or codebook size and/or run full validation with `--eval-batches 0`.
+
+Quick command:
+
+```bash
+python scripts/probe_frozen_wavelet.py \\
+  --stage1-checkpoint runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \\
+  --data-dir data/ncm-wikipedia-ru-128 \\
+  --output runs/frozen-wavelet-probe-1024/metrics.json \\
+  --device cuda \\
+  --amp bf16 \\
+  --wavelet-levels 3 \\
+  --codebook-size 1024 \\
+  --batch-size 16 \\
+  --kmeans-init-batches 128 \\
+  --kmeans-max-vectors 2048 \\
+  --kmeans-iters 10 \\
+  --eval-batches 32 \\
+  --seed 42
+```
+
+Interpretation:
+- Compare `baseline_unquantized.ce` with prefix 4 CE. This is the direct cost of wavelet-band quantization at the selected codebook rate.
+- Compare prefix 1/2/3/4 to see whether coarse-to-fine prefixes progressively contribute useful information.
+- Use relative quantization RMSE and codebook perplexity/utilization to spot poorly represented or underused bands.
+- `haar_roundtrip_rmse` should be close to numerical precision and is not a measure of lossy quantization quality.
+- A successful round trip alone does not establish semantic usefulness. Decide whether to proceed based on the frozen decoder's reconstruction metrics and the incremental value of each prefix.
+
+This probe does not replace Stage 2. A poor frozen result may be improved by adapting the decoder, but that is a separate ablation and should only be attempted after this baseline is recorded.
