@@ -7,6 +7,10 @@ from cdlm.ncm_tokenizer.wavelet import (
 )
 
 from scripts.train_wavelet_stage2 import combine_stage2_losses, parse_args
+from scripts.probe_frozen_wavelet import (
+    code_usage_metrics,
+    parse_args as parse_probe_args,
+)
 
 
 def test_haar_round_trip_is_exact_for_multiple_levels():
@@ -163,3 +167,21 @@ def test_stage2_loss_applies_commitment_cost_and_preserves_gradients():
     torch.testing.assert_close(reconstruction.grad, torch.tensor(1.0))
     torch.testing.assert_close(commitment.grad, torch.tensor(0.25))
     torch.testing.assert_close(gaussian.grad, torch.tensor(0.1))
+
+
+
+def test_frozen_wavelet_probe_uses_quick_calibration_defaults():
+    args = parse_probe_args([])
+    assert args.codebook_size == 1024
+    assert args.kmeans_init_batches == 128
+    assert args.kmeans_max_vectors == 2048
+    assert args.eval_batches == 32
+
+
+def test_frozen_wavelet_probe_code_usage_metrics():
+    counts = torch.tensor([3, 0, 1, 0], dtype=torch.long)
+    metrics = code_usage_metrics(counts, codebook_size=4)
+
+    assert metrics["used"] == 2.0
+    assert metrics["utilization"] == 0.5
+    assert 1.75 < metrics["perplexity"] < 1.76
