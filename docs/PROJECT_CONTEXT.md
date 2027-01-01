@@ -3897,3 +3897,375 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 6. Различия best CE могут отражать разные global steps и правила выбора checkpoint; для окончательного сравнения следует сохранить все four configs/checkpoint metadata и оценить их одним evaluator на одном full split.
 
 **Итог по текущим данным:** one-stage D384 лидирует по mean prefix CE и по опубликованным per-level CE на L1–L11; two-stage baseline лидирует по записанному final L12 CE; EXP-2 лидирует по exact-sequence accuracy и Stage-2 total moment loss; EXP-3 лидирует по минимально лучшей точечной token error rate и Stage-1 decorrelation diagnostic. Эти лидеры относятся к разным критериям и не дают единственного общего победителя.
+
+
+## 13.33. EXP-2: диагностика аномального L1 и роли ResidualPhi (2027-01-01)
+
+### Назначение и статус
+
+В этом разделе собраны все предоставленные пользователем результаты диагностики проблемы аномально большого L1 residual/codebook в запуске EXP-2:
+
+- Run: \`runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final\`.
+- Кодовая ветка эксперимента: \`dev/ncm-stage1-gaussian-ablation\`.
+- Проверенный commit кодовой ветки: \`82af706e39085c43fccdb79c9fc1de5cb27e3082\`.
+- Checkpoints: \`best.pt\` на global step 29 000 и \`latest.pt\` на global step 30 000.
+- Full validation: 6 771 sequences, 802 310 valid tokens, 424 batches, batch size 16.
+- Dataset: \`data/ncm-wikipedia-ru-128\`.
+- Evaluation: CUDA, BF16 autocast.
+- Исследуемая конфигурация: context 128, embed dimension 384, уровни (1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128), codebook size 4 096 на каждом уровне, learned L1 sampling и cascade включены, cascade base 4, ResidualPhi ratio 0.5.
+
+**Код и checkpoints не изменялись.** Все дополнительные проверки ниже были inference-only диагностическими вычислениями. Они не запускали optimizer, не обновляли EMA и не записывали изменения в checkpoint.
+
+### 13.33.1. Устройство L1-пути в текущей реализации
+
+При hierarchy L1=1 и context=128 learned L1 cascade факторизует stride 128 на четыре стадии:
+
+\`128 -> 32 -> 8 -> 2 -> 1\`.
+
+Каждая downsampling-стадия — обучаемый \`Conv1d(384, 384)\` с kernel size и stride, равными соответствующему фактору. Инициализация является average-pooling-подобной: диагональные kernel weights равны \`1/stride\`, остальные веса и bias равны нулю. После инициализации параметры обучаются совместно с остальными параметрами quantizer.
+
+L1 использует специальный learned upsampling cascade из четырёх \`ConvTranspose1d\` стадий. Для L2–L12 используется обычный area downsampling и linear upsampling. Таким образом, аномалия L1 локализуется в отдельном learned path, которого нет у остальных уровней.
+
+L1 contribution после upsampling проходит через \`ResidualPhi\`:
+
+\`Phi(x) = (1 - ratio) * x + ratio * Conv1d(x)\`.
+
+В EXP-2 \`ratio = 0.5\`. Реализация: \`cdlm/ncm_tokenizer/quantizer.py\`, функции \`_make_learned_l1_downsample\`, \`_make_learned_l1_upsample\`, класс \`ResidualPhi\` и методы \`_downsample\` / \`_level_contribution\`.
+
+### 13.33.2. Full-validation reconstruction: исходные checkpoints
+
+Оба checkpoint оценены одним evaluator на полном validation split. Это исходная, неизменённая модель с настоящим learned L1 ResidualPhi.
+
+| Level | BEST CE | BEST token acc. | BEST sequence acc. | LATEST CE | LATEST token acc. | LATEST sequence acc. |
+|---:|---:|---:|---:|---:|---:|---:|
+| L1 | 7.956155 | 4.1793% | 0.0000% | 7.941565 | 4.2178% | 0.0000% |
+| L2 | 7.284832 | 6.6687% | 0.0443% | 7.239752 | 6.7956% | 0.0295% |
+| L3 | 6.708702 | 11.3752% | 0.2068% | 6.662181 | 11.5774% | 0.1772% |
+| L4 | 5.911431 | 17.4826% | 0.2215% | 5.887648 | 17.5288% | 0.2363% |
+| L5 | 4.923823 | 25.0915% | 0.2511% | 4.907482 | 25.1458% | 0.2511% |
+| L6 | 4.093726 | 30.7956% | 0.2806% | 4.062526 | 30.9404% | 0.2806% |
+| L7 | 3.304369 | 38.7507% | 0.3101% | 3.273325 | 39.0689% | 0.3545% |
+| L8 | 2.282500 | 55.6983% | 0.3545% | 2.285584 | 55.8886% | 0.3988% |
+| L9 | 1.682414 | 63.8365% | 0.4135% | 1.678031 | 64.1336% | 0.4726% |
+| L10 | 1.180448 | 72.2344% | 0.5169% | 1.170053 | 72.5797% | 0.5908% |
+| L11 | 0.818672 | 79.5061% | 0.6941% | 0.813258 | 79.7183% | 0.6794% |
+| L12 | 0.075906 | 98.4095% | 21.2229% | 0.074997 | 98.4042% | 20.5140% |
+
+| Aggregate metric | BEST, step 29k | LATEST, step 30k |
+|---|---:|---:|
+| Validation tokens | 802 310 | 802 310 |
+| Evaluation sequences | 6 771 | 6 771 |
+| Final L12 CE | 0.07590596 | 0.07499731 |
+| Final L12 token accuracy | 98.4095% | 98.4042% |
+| Final L12 exact-sequence accuracy | 21.2229% | 20.5140% |
+| Mean prefix CE | 3.85191450 | 3.83303358 |
+
+The L1 CE is high and L1 exact-sequence accuracy is zero, but L1 is not mathematically absent: its learned, strongly transformed contribution affects the later cumulative prefixes. The inference interventions in §§13.33.7–13.33.8 show that later reconstruction is sensitive to the learned L1 transform even though the L1 contribution RMS is small.
+
+### 13.33.3. Per-level residual-flow diagnostics
+
+The user ran \`scripts/diagnose_ncm_residual_flow.py\` on all 6 771 validation sequences for both checkpoints, with 8 192 rank samples. The script measures residual inputs and the changes contributed by each level.
+
+**BEST — step 29 000**
+
+| Level | Input residual RMS | Residual after level RMS | Delta RMS | cos(R,d) | |d|/|R| | Energy gain | Codebook PPL | Used |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| L1 | 256557.2396 | 1.0359 | 0.0881 | 0.0438 | 0.0851 | 0.0002 | 239.7098 | 578 |
+| L2 | 0.2995 | 1.0358 | 0.0758 | 0.1180 | 0.0731 | 0.0119 | 78.4171 | 958 |
+| L3 | 0.3864 | 1.0296 | 0.0876 | 0.1359 | 0.0851 | 0.0159 | 175.5165 | 1570 |
+| L4 | 0.4253 | 1.0214 | 0.1251 | 0.1645 | 0.1225 | 0.0253 | 369.0566 | 2225 |
+| L5 | 0.4997 | 1.0084 | 0.1837 | 0.2058 | 0.1821 | 0.0418 | 785.5188 | 3000 |
+| L6 | 0.4643 | 0.9871 | 0.2069 | 0.2043 | 0.2096 | 0.0417 | 791.9322 | 3400 |
+| L7 | 0.4877 | 0.9663 | 0.2266 | 0.2270 | 0.2345 | 0.0515 | 712.8106 | 3746 |
+| L8 | 0.6261 | 0.9411 | 0.2702 | 0.3219 | 0.2872 | 0.1024 | 798.2679 | 3953 |
+| L9 | 0.5051 | 0.8916 | 0.2076 | 0.2427 | 0.2329 | 0.0588 | 378.0787 | 3740 |
+| L10 | 0.5037 | 0.8650 | 0.2007 | 0.2509 | 0.2320 | 0.0626 | 418.3841 | 3776 |
+| L11 | 0.5006 | 0.8375 | 0.1826 | 0.2368 | 0.2180 | 0.0557 | 410.6452 | 3658 |
+| L12 | 0.8138 | 0.8138 | 0.5486 | 0.5649 | 0.6741 | 0.3071 | 740.9265 | 4068 |
+
+**LATEST — step 30 000**
+
+| Level | Input residual RMS | Residual after level RMS | Delta RMS | cos(R,d) | |d|/|R| | Energy gain | Codebook PPL | Used |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| L1 | 320741.1014 | 1.0359 | 0.0853 | 0.0472 | 0.0823 | 0.0010 | 246.3102 | 629 |
+| L2 | 0.3000 | 1.0354 | 0.0757 | 0.1198 | 0.0731 | 0.0122 | 82.9883 | 1003 |
+| L3 | 0.3866 | 1.0291 | 0.0872 | 0.1372 | 0.0848 | 0.0161 | 177.2871 | 1601 |
+| L4 | 0.4253 | 1.0208 | 0.1251 | 0.1655 | 0.1226 | 0.0255 | 375.4518 | 2220 |
+| L5 | 0.4994 | 1.0077 | 0.1831 | 0.2059 | 0.1817 | 0.0418 | 762.5396 | 3057 |
+| L6 | 0.4641 | 0.9864 | 0.2063 | 0.2044 | 0.2091 | 0.0418 | 790.2234 | 3399 |
+| L7 | 0.4875 | 0.9656 | 0.2284 | 0.2290 | 0.2366 | 0.0524 | 720.8870 | 3744 |
+| L8 | 0.6252 | 0.9399 | 0.2695 | 0.3213 | 0.2868 | 0.1020 | 782.1244 | 3954 |
+| L9 | 0.5045 | 0.8907 | 0.2089 | 0.2440 | 0.2345 | 0.0594 | 375.9590 | 3748 |
+| L10 | 0.5028 | 0.8638 | 0.2031 | 0.2524 | 0.2351 | 0.0634 | 417.9676 | 3795 |
+| L11 | 0.4991 | 0.8360 | 0.1831 | 0.2364 | 0.2190 | 0.0556 | 414.7113 | 3690 |
+| L12 | 0.8124 | 0.8124 | 0.5456 | 0.5661 | 0.6716 | 0.3093 | 745.4553 | 4068 |
+
+The key discontinuity is isolated to L1: its downsampled residual RMS is roughly 2.6e5–3.2e5, while L2–L12 inputs are roughly 0.30–0.81. The L1 residual after subtracting its learned contribution is again approximately 1.036 RMS. This shows that the huge L1 input is transformed into an ordinary-scale contribution before the residual stream proceeds to L2.
+
+#### Length-bucket energy reduction
+
+Values are energy reduction by length buckets 001–032, 033–064, 065–096 and 097–128, respectively.
+
+| Level | BEST: 001–032 | BEST: 033–064 | BEST: 065–096 | BEST: 097–128 | LATEST: 001–032 | LATEST: 033–064 | LATEST: 065–096 | LATEST: 097–128 |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| L1 | 0.0176 | 0.0045 | 0.0023 | -0.0007 | 0.0178 | 0.0045 | 0.0030 | 0.0001 |
+| L2 | 0.0231 | 0.0175 | 0.0169 | 0.0111 | 0.0213 | 0.0177 | 0.0170 | 0.0114 |
+| L3 | 0.0253 | 0.0199 | 0.0200 | 0.0152 | 0.0264 | 0.0203 | 0.0198 | 0.0154 |
+| L4 | 0.0313 | 0.0292 | 0.0280 | 0.0248 | 0.0318 | 0.0281 | 0.0289 | 0.0251 |
+| L5 | 0.0430 | 0.0415 | 0.0447 | 0.0416 | 0.0438 | 0.0414 | 0.0438 | 0.0417 |
+| L6 | 0.0416 | 0.0440 | 0.0444 | 0.0415 | 0.0413 | 0.0443 | 0.0446 | 0.0416 |
+| L7 | 0.0475 | 0.0528 | 0.0542 | 0.0515 | 0.0471 | 0.0527 | 0.0547 | 0.0525 |
+| L8 | 0.0810 | 0.0990 | 0.1047 | 0.1032 | 0.0811 | 0.0994 | 0.1042 | 0.1028 |
+| L9 | 0.0543 | 0.0555 | 0.0560 | 0.0592 | 0.0526 | 0.0535 | 0.0555 | 0.0601 |
+| L10 | 0.0579 | 0.0598 | 0.0630 | 0.0629 | 0.0577 | 0.0601 | 0.0635 | 0.0637 |
+| L11 | 0.0539 | 0.0538 | 0.0579 | 0.0558 | 0.0537 | 0.0558 | 0.0589 | 0.0555 |
+| L12 | 0.3004 | 0.3729 | 0.3687 | 0.3025 | 0.3034 | 0.3686 | 0.3686 | 0.3049 |
+
+L1 energy reduction is very small in all length buckets (and slightly negative in BEST's longest bucket). The rest of the hierarchy shows materially larger changes, especially L12.
+
+### 13.33.4. Learned L1 parameter and codebook diagnostics
+
+All reported parameters are finite. The checkpoint inspection printed RMS and maximum absolute value for each learned sampling parameter.
+
+**Learned downsampling — BEST / LATEST**
+
+| Layer | BEST weight RMS | BEST weight max abs | BEST bias RMS | BEST bias max abs | LATEST weight RMS | LATEST weight max abs | LATEST bias RMS | LATEST bias max abs |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0.272383 | 1.42015 | 0.113288 | 0.295727 | 0.291817 | 1.52225 | 0.124854 | 0.329736 |
+| 1 | 0.329688 | 1.57871 | 0.0452743 | 0.139810 | 0.354806 | 1.65710 | 0.0469075 | 0.140837 |
+| 2 | 0.124939 | 1.10285 | 0.0396237 | 0.101996 | 0.131441 | 1.13649 | 0.0396150 | 0.102163 |
+| 3 | 0.0829941 | 1.14917 | 0.0477047 | 0.127684 | 0.0851437 | 1.14371 | 0.0475794 | 0.128110 |
+
+**Learned upsampling — BEST / LATEST**
+
+| Layer | BEST weight RMS | BEST weight max abs | BEST bias RMS | BEST bias max abs | LATEST weight RMS | LATEST weight max abs | LATEST bias RMS | LATEST bias max abs |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0.0123402 | 0.300521 | 0.0867592 | 0.200992 | 0.0119462 | 0.287481 | 0.0867335 | 0.200558 |
+| 1 | 0.00379418 | 0.0665313 | 0.0527951 | 0.161971 | 0.00361749 | 0.0643340 | 0.0532595 | 0.163695 |
+| 2 | 0.00277818 | 0.0558310 | 0.0404703 | 0.215473 | 0.00261059 | 0.0541303 | 0.0420631 | 0.234397 |
+| 3 | 0.00192625 | 0.0727127 | 0.0181705 | 0.0589597 | 0.00175517 | 0.0577671 | 0.0180268 | 0.0685908 |
+
+**Selected codebook embeddings**
+
+| Level | BEST embedding RMS | BEST max abs | LATEST embedding RMS | LATEST max abs |
+|---:|---:|---:|---:|---:|
+| L1 | 220269 | 1.43375e6 | 263830 | 1.88722e6 |
+| L2 | 0.271563 | 3.02747 | 0.269041 | 2.82751 |
+| L8 | 0.609390 | 7.22226 | 0.614550 | 8.99574 |
+| L12 | 0.792887 | 14.4676 | 0.781012 | 9.82452 |
+
+The full-validation evaluator's L1 codebook assignment diagnostics were: BEST used 577 entries / perplexity 239.6154; LATEST used 629 entries / perplexity 246.3917. The residual-flow script reported 578 / 239.7098 and 629 / 246.3102, respectively; small differences are due to separate diagnostic implementations/aggregation paths. L1 does not collapse to a single assigned entry, although its embedding scale is pathological relative to the other levels.
+
+**ResidualPhi parameters**
+
+| Parameter | BEST RMS | BEST max abs | LATEST RMS | LATEST max abs |
+|---|---:|---:|---:|---:|
+| conv.weight | 0.0295071 | 1.00452 | 0.0294951 | 1.00492 |
+| conv.bias | 0.0332720 | 0.115310 | 0.0333504 | 0.120029 |
+
+### 13.33.5. Intermediate L1 activation magnitudes
+
+The user instrumented the actual BEST and LATEST forward path, measuring valid activations after each operation.
+
+**BEST — step 29 000**
+
+| Stage | Shape for one sequence | RMS | p99 abs | Max abs |
+|---|---:|---:|---:|---:|
+| Encoder residual | 128 x 384 | 1.0499 | 2.8910 | 8.4486 |
+| Down layer 0 | 32 x 384 | 37.369 | 91.674 | 267.19 |
+| Down layer 1 | 8 x 384 | 3548.7 | 9193.6 | 21634 |
+| Down layer 2 | 2 x 384 | 63388 | 168310 | 302800 |
+| Down layer 3 / L1 down output | 1 x 384 | 264290 | 690070 | 1007500 |
+| L1 nearest code vectors | 1 x 384 | 92318 | 274040 | 551430 |
+| Up layer 0 | 2 x 384 | 8453.2 | 29137 | 69945 |
+| Up layer 1 | 8 x 384 | 696.94 | 2467.5 | 8343.6 |
+| Up layer 2 | 32 x 384 | 40.45 | 123.92 | 864.29 |
+| Up layer 3 / L1 up output | 128 x 384 | 1.7522 | 4.7897 | 72.679 |
+| After ResidualPhi | 128 x 384 | 0.089081 | 0.27349 | 1.1755 |
+
+**LATEST — step 30 000**
+
+| Stage | Shape for one sequence | RMS | p99 abs | Max abs |
+|---|---:|---:|---:|---:|
+| Encoder residual | 128 x 384 | 1.0499 | 2.8911 | 8.4554 |
+| Down layer 0 | 32 x 384 | 39.927 | 97.697 | 284.59 |
+| Down layer 1 | 8 x 384 | 4082.7 | 10582 | 24516 |
+| Down layer 2 | 2 x 384 | 76878 | 204150 | 359160 |
+| Down layer 3 / L1 down output | 1 x 384 | 329480 | 857550 | 1265800 |
+| L1 nearest code vectors | 1 x 384 | 101700 | 282470 | 643970 |
+| Up layer 0 | 2 x 384 | 8908.9 | 30376 | 61493 |
+| Up layer 1 | 8 x 384 | 696.98 | 2611.0 | 8267.3 |
+| Up layer 2 | 32 x 384 | 37.815 | 113.84 | 673.67 |
+| Up layer 3 / L1 up output | 128 x 384 | 1.4834 | 3.8019 | 43.372 |
+| After ResidualPhi | 128 x 384 | 0.075130 | 0.22580 | 0.86313 |
+
+**Correction to an earlier diagnostic printout:** an initial ad-hoc script computed downsample/codebook RMS with a denominator inconsistent with the number of valid L1 scalar values. The corrected values are those in the intermediate activation tables above and the residual-flow tables in §13.33.3: for BEST L1 downsample RMS is approximately 256 557, code-vector RMS approximately 92 318; for LATEST approximately 329 480 and 101 700. A later aggregate diagnostic that averaged the one L1 vector across batch/token dimensions printed 23 568.9 / 8 524.7 and 29 465.2 / 10 698.3; those are not directly comparable because its denominator counts the original sequence token positions. Prefer the per-L1-vector RMS from the instrumented path when comparing against L2–L12.
+
+### 13.33.6. ResidualPhi cancellation geometry
+
+A dedicated full-validation diagnostic measured the actual convolution output and its relation to the upsampled L1 code vectors.
+
+| Metric | BEST, step 29k | LATEST, step 30k |
+|---|---:|---:|
+| ratio | 0.5 | 0.5 |
+| Downsample output RMS (L1 positions) | 256557.2396 | 320741.1014 |
+| Codebook vector RMS (L1 positions) | 92318 (approximately) | 101700 (approximately) |
+| Upsample output RMS | 1.685356 | 1.663207 |
+| Conv output RMS | 1.685326 | 1.660277 |
+| ResidualPhi output RMS | 0.0881064 | 0.0852586 |
+| cosine(upsample, conv) | **-0.9945340** | **-0.9947368** |
+| relative RMS error of conv + identity | **0.1045552** | **0.1025232** |
+| ResidualPhi / upsample RMS ratio | **0.0522776** | **0.0512616** |
+| Central-kernel diagonal mean | **-1.000297** | **-1.000110** |
+| Central-kernel diagonal std | 0.002152 | 0.002175 |
+| Central-kernel diagonal min | -1.004517 | -1.004919 |
+| Central-kernel diagonal max | -0.982532 | -0.982473 |
+| Central-kernel off-diagonal RMS | 0.001452 | 0.001319 |
+| Side-kernel RMS (left/right taps) | 0.001443 | 0.001301 |
+
+The convolution is therefore very close to \`-Identity\` on the observed validation activations: its central diagonal is approximately -1, off-diagonal and side-tap weights are very small, and its output is almost perfectly anti-correlated with the upsampled input. With ratio 0.5 the two terms nearly cancel, leaving roughly 5.1–5.2% of the upsample RMS.
+
+This is strong direct evidence for learned cancellation, not merely an inference from parameter RMS. It does **not** by itself establish why this solution was selected by optimization or whether every input outside this validation distribution behaves identically.
+
+### 13.33.7. Counterfactual A — bypass ResidualPhi
+
+A full-validation inference-only test set \`phi.ratio = 0.0\` for L1, thereby returning the upsampled code vectors unchanged. No weights were modified or saved.
+
+**Aggregate results**
+
+| Metric | BEST original | BEST bypass | LATEST original | LATEST bypass |
+|---|---:|---:|---:|---:|
+| Final L12 CE | 0.075906 | 1.590524 | 0.074997 | 1.477091 |
+| Final token accuracy | 98.4095% | 76.7370% | 98.4042% | 77.9355% |
+| Final exact-sequence accuracy | 21.2229% | 0.2954% | 20.5140% | 0.3545% |
+| Mean prefix CE | 3.851915 | 7.682382 | 3.833034 | 7.578395 |
+
+**Per-level CE and token accuracy after bypass**
+
+| Level | BEST bypass CE | BEST bypass acc. | LATEST bypass CE | LATEST bypass acc. |
+|---:|---:|---:|---:|---:|
+| L1 | 11.929988 | 0.9751% | 11.912702 | 0.9458% |
+| L2 | 11.545015 | 1.3365% | 11.501203 | 1.3140% |
+| L3 | 11.100031 | 2.1437% | 11.047139 | 2.1294% |
+| L4 | 10.470728 | 3.6320% | 10.402913 | 3.6832% |
+| L5 | 9.507133 | 6.6416% | 9.419572 | 6.8424% |
+| L6 | 8.589483 | 9.6160% | 8.485474 | 9.9397% |
+| L7 | 7.583332 | 13.8131% | 7.446055 | 14.3832% |
+| L8 | 5.966642 | 26.0326% | 5.835185 | 26.9156% |
+| L9 | 5.274602 | 29.7892% | 5.123057 | 30.8626% |
+| L10 | 4.587061 | 34.8064% | 4.420734 | 36.0492% |
+| L11 | 4.044041 | 39.4674% | 3.869612 | 40.9652% |
+| L12 | 1.590524 | 76.7370% | 1.477091 | 77.9355% |
+
+Bypass therefore catastrophically degrades not only L1 but all cumulative prefixes and final reconstruction. This rejects the simplistic fix “turn ResidualPhi off”. The decoder and later hierarchy levels were trained with the transformed L1 contribution and do not tolerate this direct replacement at inference.
+
+### 13.33.8. Counterfactual B — replace ResidualPhi with a scaled identity
+
+A second full-validation inference-only test replaced the L1 ResidualPhi forward function with \`scale * x\`, using the observed per-checkpoint RMS ratios:
+
+- BEST: scale = 0.0522775969.
+- LATEST: scale = 0.0512615804.
+
+This preserves approximately the output amplitude of ResidualPhi while removing its learned cancellation geometry. No weights or checkpoints were modified. Per-level exact-sequence accuracy was not included in the output of this test; only final exact-sequence accuracy was reported.
+
+**Aggregate results**
+
+| Metric | BEST original | BEST scaled identity | LATEST original | LATEST scaled identity |
+|---|---:|---:|---:|---:|
+| Final L12 CE | 0.075906 | 0.075723 | 0.074997 | 0.074020 |
+| Final token accuracy | 98.4095% | 98.4163% | 98.4042% | 98.4218% |
+| Final exact-sequence accuracy | 21.2229% | 21.4001% | 20.5140% | 20.7355% |
+| Mean prefix CE | 3.851915 | 4.426537 | 3.833034 | 4.375801 |
+| L1 CE | 7.956155 | 12.602311 | 7.941565 | 12.451153 |
+| L1 token accuracy | 4.1793% | 0.0201% | 4.2178% | 0.0130% |
+
+**Per-level CE and token accuracy — BEST, scaled identity**
+
+| Level | CE | Token accuracy |
+|---:|---:|---:|
+| L1 | 12.602311 | 0.0201% |
+| L2 | 8.145657 | 4.4447% |
+| L3 | 7.147260 | 9.7877% |
+| L4 | 6.206673 | 15.5044% |
+| L5 | 5.147601 | 22.5321% |
+| L6 | 4.220614 | 28.4666% |
+| L7 | 3.395111 | 36.6319% |
+| L8 | 2.367930 | 53.9881% |
+| L9 | 1.739872 | 62.6022% |
+| L10 | 1.221464 | 71.4001% |
+| L11 | 0.848233 | 78.9135% |
+| L12 | 0.075723 | 98.4163% |
+
+**Per-level CE and token accuracy — LATEST, scaled identity**
+
+| Level | CE | Token accuracy |
+|---:|---:|---:|
+| L1 | 12.451153 | 0.0130% |
+| L2 | 8.009819 | 4.6605% |
+| L3 | 7.012209 | 9.8914% |
+| L4 | 6.130310 | 15.5941% |
+| L5 | 5.053482 | 23.0377% |
+| L6 | 4.172462 | 28.7481% |
+| L7 | 3.375519 | 36.7589% |
+| L8 | 2.399828 | 54.0276% |
+| L9 | 1.753280 | 62.7012% |
+| L10 | 1.225122 | 71.4580% |
+| L11 | 0.852411 | 78.9083% |
+| L12 | 0.074020 | 98.4218% |
+
+Differences versus the original checkpoint:
+
+| Delta (scaled identity minus original) | BEST | LATEST |
+|---|---:|---:|
+| Final CE | -0.00018343 | -0.00097739 |
+| Final token accuracy | +0.00686 percentage points | +0.01757 percentage points |
+| Final exact-sequence accuracy | +0.1772 percentage points | +0.2215 percentage points |
+| Mean prefix CE | +0.574623 | +0.542768 |
+| L1 CE | +4.646156 | +4.509587 |
+| L1 token accuracy | -4.1592 percentage points | -4.2049 percentage points |
+
+The scaled-identity counterfactual is particularly informative. Preserving the approximate RMS amplitude while removing the learned convolution geometry almost destroys L1 reconstruction and worsens every intermediate prefix. Yet final L12 CE and token accuracy remain almost unchanged (slightly improve in this inference-only comparison). Later levels can therefore compensate for a substantial change in the coarse prefix, while prefix quality itself depends on the learned ResidualPhi geometry.
+
+This test rejects a second simplistic fix: replacing ResidualPhi with a scalar attenuation chosen only to match its RMS.
+
+### 13.33.9. Consolidated interpretation
+
+The observations support the following conclusions, with the distinction between direct measurements and causal interpretation kept explicit.
+
+**Directly measured:**
+
+1. The input to L1 learned downsampling has ordinary encoder scale (RMS approximately 1.05), but the four learned downsampling layers amplify it to an L1 vector RMS of approximately 256 557 at BEST and 329 480 at LATEST.
+2. The L1 codebook inherits an enormous embedding scale (RMS 220 269 / 263 830), while L2, L8 and L12 codebooks remain at ordinary scale.
+3. Learned upsampling returns L1 vectors to RMS approximately 1.68 / 1.66.
+4. ResidualPhi convolution output is almost exactly anti-aligned with its input (cosine approximately -0.995); central diagonal weights are approximately -1 and other measured kernel components are small.
+5. The final ResidualPhi output is only approximately 5.1–5.2% of the upsampled RMS.
+6. Disabling ResidualPhi destroys reconstruction. Replacing it with a scalar scaled identity preserves final L12 reconstruction but severely degrades L1 and intermediate prefix reconstruction.
+
+**Interpretation:**
+
+- The learned downsampling cascade has developed an extreme-gain parameterization. The codebook scale is a consequence of the scale of the vectors it receives; codebook usage statistics do not indicate a simple single-entry collapse.
+- ResidualPhi has learned a near-cancellation transform on validation activations. It is not safe to treat this as a disposable scalar shrinkage operation: its learned direction/geometry is important for the coarse prefix and for the distribution expected by subsequent levels.
+- The model appears to use a large internal L1 scale followed by a highly specific upsampling-plus-cancellation transform to produce a small but geometrically useful contribution. This is a plausible learned compensation mechanism, but the present diagnostics do not establish the optimizer's causal path or prove that this behavior is uniquely optimal.
+- The high L1 CE alone does not demonstrate that L1 is unused. The counterfactual tests show that the learned L1 transform matters to the cumulative hierarchy, even though its contribution RMS is small.
+- The similar behavior of BEST and LATEST indicates that this is a stable learned property of the final EXP-2 checkpoints, not an isolated numerical spike at one save step.
+
+### 13.33.10. What is not established yet
+
+1. We have not proved whether the cascade's extreme gain is caused primarily by the reconstruction objective, commitment/straight-through gradients, EMA codebook adaptation, the learned upsampler, interaction with ResidualPhi, or their combination.
+2. We have not computed singular values/operator norms of each downsampling layer or isolated channel-wise gains and activation distributions at every training checkpoint.
+3. The inference-only substitutions were not fine-tuned. Their results describe compatibility of the existing decoder with altered L1 transforms, not the converged quality of a model trained with those alternative transforms.
+4. These experiments do not establish that the L1 scale itself harms downstream use of final Z12; no downstream model evaluation has been reported.
+5. No architecture/code fix has been implemented or tested as part of this diagnostic record.
+
+### 13.33.11. Next diagnostic/experiment direction
+
+Before changing the training architecture, retain the original EXP-2 checkpoints as immutable anchors. The next controlled study should separately address:
+
+1. **Downsampling conditioning:** quantify per-layer operator/spectral gain, channel-wise output RMS and gradient norms; inspect how the cascade weights evolve during Stage 2.
+2. **Parameterization stability:** test a minimally invasive bounded-gain or normalized downsampling parameterization, keeping the rest of the recipe fixed.
+3. **ResidualPhi role:** preserve the learned transform initially; do not simply set \`ratio=0\` or replace it with a scalar attenuation. If changing its parameterization, compare prefix reconstruction and final L12 metrics.
+4. **Matched retraining:** change one factor at a time, retain identical data, seed, calibration, optimizer, schedule and evaluation split, and report all 12 prefix metrics plus final reconstruction.
+5. **Downstream validation:** evaluate the final Z12 with the intended downstream model before concluding that reducing L1 internal scale is beneficial.
+
+No implementation decision has been made yet. The evidence supports investigating and stabilizing the learned L1 cascade while preserving the useful ResidualPhi geometry, not applying a blind inference-time bypass.
+
