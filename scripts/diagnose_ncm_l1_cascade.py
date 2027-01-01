@@ -279,6 +279,9 @@ def analyze_checkpoint(args: argparse.Namespace, checkpoint_path: Path, label: s
     model = NCMTokenizer(config).to(device)
     model.load_state_dict(checkpoint["model"], strict=True)
     model.eval()
+    torch.manual_seed(args.seed)
+    if device.type == "cuda":
+        torch.cuda.manual_seed_all(args.seed)
     quantizer = model.quantizer
     if quantizer.learned_down_l1 is None or quantizer.learned_up_l1 is None:
         raise SystemExit(f"{checkpoint_path} does not contain a learned L1 sampler.")
@@ -476,6 +479,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-batches", type=int, default=0, help="0 processes the complete split.")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--amp", choices=("none", "bf16"), default="bf16")
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output-dir", type=Path, default=None)
     args = parser.parse_args()
     if args.batch_size <= 0 or args.max_batches < 0:
