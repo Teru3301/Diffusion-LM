@@ -5008,3 +5008,42 @@ Evaluator сохраняет CE, token accuracy и exact-sequence accuracy дл�
 5. Устойчивость обучения и наличие dead/underflowed EMA entries.
 
 Не объявлять wavelet-вариант лучше NCM только по обратимости DWT или низкому moment loss. Решение зависит прежде всего от реконструкции и от качества интерфейсного представления для следующей модели. NCM baseline и его checkpoints сохраняются неизменными.
+
+
+## 13.39. Wavelet Stage 2 objective and schedule corrections (2027-01-01)
+
+A post-run review of the first 30k-step Haar Stage 2 experiment identified two training-configuration defects. The original run reached best validation CE 3.2558, but coarse-prefix reconstruction remained weak and the final accuracy degraded after its early plateau. Those metrics are diagnostic only and must not be interpreted as a controlled comparison with NCM.
+
+Corrections on `dev/wavelet-stage2`:
+
+1. **Commitment weighting.** `WaveletQuantizedAutoencoder.commitment_loss` remains the raw mean squared distance between valid encoder coefficients and their assigned EMA code vectors, averaged across bands. The trainer now applies `model.commitment_cost` when composing the total loss:
+   `CE + commitment_cost * commitment_loss + ramped_gaussian_weight * gaussian_loss`.
+   The value comes from the reused Stage-1 config (0.25 in the current checkpoint), unless explicitly overridden with `--commitment-cost`. The metrics log both the raw `train_commitment_loss` and its weighted contribution `train_weighted_commitment_loss`.
+
+2. **Learning-rate schedule horizon.** `--schedule-steps` now defaults to `--steps`, rather than a fixed 200,000 steps. An explicitly supplied larger horizon remains supported for experiments that intentionally want a slower LR decay. For a 30,000-step run, the default cosine schedule now spans 30,000 steps.
+
+Regression tests cover both the commitment coefficient and schedule default/override. The changes do not alter the Haar transform, coefficient ordering, codebooks, prefix sampling policy, Stage-1 checkpoint, or dataset.
+
+Recommended fresh run (do not reuse a non-empty run directory):
+
+```bash
+python scripts/train_wavelet_stage2.py \\
+  --stage1-checkpoint runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \\
+  --data-dir data/ncm-wikipedia-ru-128 \\
+  --run-dir runs/wavelet-haar-d384-stage2-corrected \\
+  --wavelet-levels 3 \\
+  --codebook-size 4096 \\
+  --batch-size 16 \\
+  --grad-accum-steps 2 \\
+  --steps 30000 \\
+  --schedule-steps 30000 \\
+  --warmup-steps 2000 \\
+  --eval-steps 1000 \\
+  --eval-batches 32 \\
+  --kmeans-init-batches 512 \\
+  --kmeans-max-vectors 8192 \\
+  --gaussian-final-weight 0.1 \\
+  --gaussian-ramp-steps 2000
+```
+
+The previous run and its checkpoints are preserved as the uncorrected baseline. No claim that these fixes improve validation metrics should be made until the corrected run has completed and has been evaluated on the same validation protocol.
