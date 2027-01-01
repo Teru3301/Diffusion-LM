@@ -5160,3 +5160,35 @@ python scripts/evaluate_wavelet_pq_decoder_only.py \
 ~~~
 
 CI validates CPU unit tests and Python compilation only. It does not execute this calibration/training workload or establish GPU memory/runtime behavior. No claim of successful training or improved reconstruction is made until the user's CUDA run completes.
+
+## 13.42. Full-validation results for Wavelet PQ decoder-only adaptation (2027-01-01)
+
+The user completed the 10,000-step decoder-only experiment using fixed Haar DWT, 8-way product quantization per band, and a frozen Stage-1 encoder/codebooks. The full validation evaluator (--max-batches 0) reported:
+
+- Continuous-latent control CE after decoder adaptation: 0.00011. The adapted decoder still reconstructs essentially perfectly when given the original unquantized Stage-1 encoder features.
+- Nominal Wavelet PQ payload: 8,192 index bits per 128-token sequence.
+- Prefix 1 (A3): CE 6.76097, token accuracy 13.04%, exact-sequence accuracy 0.12%.
+- Prefix 2 (A3 + D3): CE 5.98555, token accuracy 18.17%, exact-sequence accuracy 0.12%.
+- Prefix 3 (+ D2): CE 4.94965, token accuracy 27.65%, exact-sequence accuracy 0.12%.
+- Prefix 4 (+ D1): CE 3.78749, token accuracy 41.05%, exact-sequence accuracy 0.12%.
+- Mean of the four Wavelet prefix CEs: 5.370915.
+- Per-band relative quantization RMSE: A3 0.7022, D3 0.6946, D2 0.7084, D1 0.7218.
+- Mean subspace perplexity: A3 227.1, D3 226.3, D2 219.6, D1 194.6.
+- Mean subspace utilization: 98.8%, 97.8%, 98.9%, 99.5%, respectively.
+
+On the bounded training-time validation slice (32 batches), full-prefix CE improved from 6.50539 at step 0 to 3.74964 at step 10,000, token accuracy improved from 22.46% to 41.54%, and mean four-prefix CE improved from 8.59746 to 5.32025. Full validation confirms that the improvement generalizes to the entire validation split; it is not merely a small-slice artifact.
+
+### Interpretation
+
+1. **The PQ codebooks are not collapsing.** Nearly all subspace entries are used and average perplexity is close to the 256-entry capacity. The remaining large relative RMSE (~0.70) indicates substantial coefficient distortion despite good assignment utilization.
+2. **The quantized representation contains recoverable text information.** Decoder-only adaptation improves every prefix materially while the Encoder and all codebooks remain frozen.
+3. **The quantization interface remains the bottleneck.** The current decoder still achieves CE 0.00011 on continuous latents, but CE 3.78749 / 41.05% token accuracy on the full PQ representation. The difference is attributable to quantized-latent information loss and the representational mismatch introduced by fixed Haar + block PQ, not decoder forgetting.
+4. **Nominal bitrate is close to NCM.** For the D384/context-128 NCM configuration with levels (1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128), there are 641 discrete indices. With 4096-entry codebooks this is 641 × 12 = 7,692 nominal index bits per sequence. Wavelet PQ uses 8,192 bits, about 6.5% more. This makes the gap important, although it is not a perfectly controlled head-to-head: NCM uses 12 learned residual levels and full end-to-end Stage-2 optimization, while this Wavelet experiment freezes Encoder and codebooks and has four Haar bands.
+5. The recorded L1-normalized EXP-2 NCM full-validation result was final L12 CE 0.07154982, token accuracy 98.4776%, exact-sequence accuracy 22.5816%, and mean 12-prefix CE 3.69763199 on 6,771 validation sequences (§13.35). The Wavelet full-prefix CE and token accuracy are therefore far from replacement quality, even though its within-experiment learning curve is strong. Prefix-average values are not directly identical objectives (4 vs 12 prefixes).
+
+### Decision
+
+- Do not replace or alter the NCM path. Preserve all NCM checkpoints and configs.
+- Do not run another decoder-only extension with the same frozen Encoder/codebooks; the observed curve is already flattening and the main quantization distortion is unchanged.
+- If the project elects to allow exactly one final Wavelet feasibility experiment, the informative next ablation is to keep Haar fixed and the PQ bitrate unchanged, but unfreeze the Stage-1 Encoder together with the Decoder so the latent distribution can adapt to the PQ subspaces. Compare full validation against the same NCM baseline. If end-to-end adaptation cannot close most of the gap, archive fixed-Haar PQ as a failed alternative rather than trying more LR/codebook calibration variants.
+- The current result proves that fixed Haar + PQ has a learnable decoder interface and preserves some useful information; it does **not** prove competitive tokenizer quality or semantic coarse-to-fine organization.
