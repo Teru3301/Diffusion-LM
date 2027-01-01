@@ -436,6 +436,7 @@ def train(
     iterator = iter(train_loader)
     metrics_path = args.run_dir / "stage2" / "metrics.jsonl"
     checkpoint_dir = args.run_dir / "stage2" / "checkpoints"
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
     best_ce = math.inf
     best_metrics: dict[str, Any] = {}
 
@@ -618,13 +619,10 @@ def main(argv: list[str] | None = None) -> int:
     model.decoder.load_state_dict(checkpoint["decoder"], strict=True)
     del checkpoint
 
-    for parameter in model.encoder.parameters():
+    for parameter in model.parameters():
         parameter.requires_grad_(False)
     for parameter in model.decoder.parameters():
         parameter.requires_grad_(True)
-    for parameter in model.parameters():
-        if parameter not in set(model.decoder.parameters()):
-            parameter.requires_grad_(False)
 
     train_dataset = TokenChunkDataset(args.data_dir / "train.bin", sequence_length)
     validation_dataset = TokenChunkDataset(
