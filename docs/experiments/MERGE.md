@@ -87,3 +87,26 @@ Validation использует детерминированную внутре�
 5. обсудить результаты с пользователем и только после явного подтверждения включить следующий этап.
 
 Отрицательные результаты сохранять; не перескакивать к следующему режиму только потому, что код готов.
+
+
+## Реализационная запись — Stage A, первый кодовый прототип (2027-01-02)
+
+**Кодовая ветка:** `dev/merge-srm-stage-a`  
+**Текущий commit на момент записи:** `123bf524d79aef3b599d4fa214b20fcd763ba234`  
+**Базовая ветка:** `dev/fourier-representation-study`, исходный SHA `cb8ca7f27116f20ae3e0aed3794e0d3a7b80b648`.
+
+Добавлены:
+- SRM-inspired `StreamingRecurrentMemoryMerge` с фиксированными semi-orthogonal write projections, content/time addressing, диагональным retention, отдельным Householder tracking channel, trainable associative reads, self-attention и FFN;
+- fixed-size выход `[B,128,384]` для текущего Fourier Channels baseline;
+- замороженный tokenizer path: encoder, Fourier transform, EMA-PQ codebooks и диагностический text decoder;
+- differentiable PQ roundtrip для latents без обновления EMA codebooks;
+- sentence-level dataset builder с pinned Wikipedia revision, reuse BPE и article-level split;
+- contiguous-only pair generation, random train boundary и deterministic validation boundary;
+- Stage-A training/evaluation CLI с CE reconstruction, cosine latent-alignment и метриками exact/token accuracy;
+- unit tests для модели, порядка, масок, data pipeline и frozen tokenizer interfaces.
+
+**Важное уточнение SRM-адаптации:** фиксированный нулевой tracking state инвариантен при Householder transitions и не может отражать последовательность. В CDLM-прототипе используется фиксированный ненулевой единичный seed-вектор tracking state; последующие input-dependent reflections остаются отдельными от associative memory. Это осознанное отличие адаптации от нулевой инициализации общего hidden state в псевдокоде one-step BPTT исходной статьи; оно должно быть проверено в обучении.
+
+**Проверки:** Python compileall прошёл в первой CI-сборке. Первый pytest run выявил, что zero-initialized tracking state не изменяется под Householder reflections; исправление добавлено в commit `123bf524d79aef3b599d4fa214b20fcd763ba234`. На момент записи CI run для этого исправленного commit ещё выполняется. Предыдущие unit-test runs завершились с указанным падением теста порядка; их нельзя считать успешными. Обновлённый run нужно проверить по результату GitHub Actions.
+
+Локальные sentence-data preparation, GPU обучение и оценка на пользовательской машине не выполнялись. Merge Stage A не считается пройденным; обучение/валидацию должен запустить пользователь и предоставить результаты. Этапы B/C/D остаются выключенными.
