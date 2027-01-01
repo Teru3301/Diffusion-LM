@@ -1,6 +1,6 @@
 # Журнал экспериментов CDLM
 
-<badge>ЖУРНАЛ ИССЛЕДОВАНИЙ</badge>
+## ЖУРНАЛ ИССЛЕДОВАНИЙ — ПОДРОБНЫЙ АРХИВ
 
 > **Это архив экспериментов, а не текущая спецификация архитектуры.** В журналах фиксируются гипотезы, параметры запусков, изменения кода, диагностика, метрики, отрицательные результаты и решения о продолжении или закрытии исследовательских направлений.
 
@@ -11,9 +11,9 @@
 | Направление | Что хранится | Документ |
 |---|---|---|
 | **Энкодер** | Первый прототип, обучающий контур, исправления attention и диагностика энкодера. | [experiments/ENCODER.md](experiments/ENCODER.md) |
-| **NCM-токенизатор / остаточная иерархия** | Prefix sampling, VQ codebooks, learned L1, Gaussian shaping, GroupNorm, метрики и абляции. | [experiments/NCM_TOKENIZER.md](experiments/NCM_TOKENIZER.md) |
-| **Wavelet / Haar** | Проверки Haar, квантование частотных полос, адаптация декодера и архивирование направления. | [experiments/WAVELET.md](experiments/WAVELET.md) |
-| **Fourier** | Sequence / Channels / Both, общий протокол, полная валидация и предварительный лидер Channels. | [experiments/FOURIER.md](experiments/FOURIER.md) |
+| **NCM-токенизатор / остаточная иерархия** | Стратегии выбора префиксов, VQ-кодовые книги, обучаемый L1-уровень, согласование с гауссовским распределением, GroupNorm, метрики и абляции. | [experiments/NCM_TOKENIZER.md](experiments/NCM_TOKENIZER.md) |
+| **Вейвлет-разложение / Haar** | Проверки Haar, квантование частотных полос, адаптация декодера и архивирование направления. | [experiments/WAVELET.md](experiments/WAVELET.md) |
+| **Fourier** | Варианты Sequence / Channels / Both, общий протокол, полная валидация и предварительный лидер Channels. | [experiments/FOURIER.md](experiments/FOURIER.md) |
 
 ## Пока без отдельных экспериментальных журналов
 
