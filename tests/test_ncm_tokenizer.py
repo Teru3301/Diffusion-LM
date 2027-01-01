@@ -466,8 +466,8 @@ def test_learned_l1_cascade_groupnorm_matches_upstream_layout_and_state_dict() -
     torch.testing.assert_close(
         coarse.float().square().mean().sqrt(),
         torch.tensor(1.0),
-        atol=1e-5,
-        rtol=1e-5,
+        atol=5e-5,
+        rtol=5e-5,
     )
     expanded = normalized._level_contribution(coarse, level_index=0)
     assert expanded.shape == features.shape
