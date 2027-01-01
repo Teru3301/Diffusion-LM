@@ -77,11 +77,11 @@ python scripts/train_encoder.py \
 
 Код и тесты добавлены в ветку, но в среде ассистента не удалось клонировать GitHub-репозиторий из-за отсутствия сетевого DNS-доступа; поэтому локальный `pytest`, подготовка Wikipedia subset и GPU обучение **не запускались**. До получения пользовательских логов нельзя утверждать, что pipeline прошёл проверку в целевом окружении. Первый обязательный шаг — выполнить `python -m pytest -q`; затем подготовить корпус и провести короткий тренировочный запуск.
 
-### 11.5. Исправление совместимости токенизаторs (2026-12-29)
+### 11.5. Исправление совместимости библиотеки tokenizers (2026-12-29)
 
 Первый пользовательский запуск показал, что установленная версия `tokenizers 1.0.1` несовместима с используемым кодом обучения BPE: в ней отсутствуют `tokenizers.trainers` и `BpeTrainer`. Поэтому предыдущая попытка исправить импорт через `from tokenizers.trainers import BpeTrainer` не решила проблему.
 
-Уточнение по API: ветка `tokenizers 1.x` содержит breaking changes относительно прежнего Python API; документация Hugging Face для trainers указывает, что этот API относится к прежней поверхности и требует отдельной миграции. Версия `0.23.1` поддерживает Python 3.14 и сохраняет ожидаемый `tokenizers.trainers.BpeTrainer` API. Источники: [release notes 0.23.1](https://github.com/huggingface/токенизаторs/releases/tag/v0.23.1), [Python trainers API](https://huggingface.co/docs/токенизаторs/python/master/quicktour.html).
+Уточнение по API: ветка `tokenizers 1.x` содержит несовместимые изменения по сравнению с прежним Python API. В документации Hugging Face для trainers указано, что описанный интерфейс относится к предыдущей версии API и требует отдельной миграции. Версия `0.23.1` поддерживает Python 3.14 и сохраняет ожидаемый интерфейс `tokenizers.trainers.BpeTrainer`. Источники: [примечания к выпуску 0.23.1](https://github.com/huggingface/tokenizers/releases/tag/v0.23.1), [Python trainers API](https://huggingface.co/docs/tokenizers/python/master/quicktour.html).
 
 Исправление теперь делается на уровне зависимости, а не новым угадыванием пути импорта:
 - В `requirements.txt` ветки `dev/encoder-training` закреплён диапазон `tokenizers>=0.23.1,<1.0`.
