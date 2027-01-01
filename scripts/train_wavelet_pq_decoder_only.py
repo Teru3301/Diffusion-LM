@@ -353,7 +353,7 @@ def evaluate(
         "evaluation_tokens": total_tokens,
         "evaluation_sequences": total_sequences,
         "bits_per_sequence": model.bits_per_sequence,
-        "baseline_unquantized": _finalize_logits(
+        "continuous_latent_control": _finalize_logits(
             baseline, total_tokens, total_sequences
         ),
         "prefixes": prefixes,
