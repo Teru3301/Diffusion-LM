@@ -181,8 +181,6 @@ def update_logits_metrics(
         (predictions.eq(targets) & attention_mask).sum().item()
     )
     sums[f"{key}_exact"] += float(exact.sum().item())
-    sums["tokens"] += valid_tokens
-    sums["sequences"] += int(nonempty.sum().item())
 
 
 def code_usage_metrics(counts: torch.Tensor, codebook_size: int) -> dict[str, float]:
@@ -209,7 +207,6 @@ def evaluate(
     max_batches: int,
 ) -> dict[str, Any]:
     model.eval()
-    sums: dict[str, float] = {"tokens": 0.0, "sequences": 0.0}
     prefix_sums = [
         {"ce_sum": 0.0, "correct": 0.0, "exact": 0.0}
         for _ in range(model.num_bands)
