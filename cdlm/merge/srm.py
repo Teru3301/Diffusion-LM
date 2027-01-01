@@ -126,6 +126,9 @@ class StreamingRecurrentMemoryMerge(nn.Module):
             "tracking_axis",
             _semi_orthogonal(tracking_dim, embed_dim, generator=generator),
         )
+        tracking_initial = torch.randn(tracking_dim, generator=generator)
+        tracking_initial = F.normalize(tracking_initial, dim=0, eps=1e-6)
+        self.register_buffer("tracking_initial", tracking_initial)
         self.register_buffer(
             "clock_table",
             sinusoidal_clock(self.max_stream_length, clock_dim),
@@ -235,7 +238,12 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         if torch.any(memory_lengths + chunk_lengths > self.max_stream_length):
             raise ValueError("packed stream exceeds the configured maximum length")
         if tracking is None:
-            tracking = memory.new_zeros(batch, self.tracking_dim, dtype=torch.float32)
+            # A zero vector is invariant under every Householder reflection.
+            # Seed the CDLM tracking channel with a fixed unit vector so the
+            # input-dependent, order-sensitive transitions have state to act on.
+            tracking = self.tracking_initial.to(
+                device=memory.device, dtype=torch.float32
+            ).unsqueeze(0).expand(batch, -1)
         elif tracking.shape != (batch, self.tracking_dim):
             raise ValueError("tracking must have shape [B, tracking_dim]")
 
