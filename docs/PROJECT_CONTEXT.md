@@ -4484,8 +4484,8 @@ for ITEM in \
   "l1norm-best:$NEW/stage2/checkpoints/best.pt" \
   "l1norm-latest:$NEW/stage2/checkpoints/latest.pt"
 do
-  TAG="\${ITEM%%:*}"
-  CKPT="\${ITEM#*:}"
+  TAG="${ITEM%%:*}"
+  CKPT="${ITEM#*:}"
   python scripts/evaluate_ncm_reconstruction.py \
     --checkpoint "$CKPT" \
     --data-dir data/ncm-wikipedia-ru-128 \
@@ -4526,8 +4526,8 @@ for ITEM in \
   "l1norm-best:$NEW/stage2/checkpoints/best.pt" \
   "l1norm-latest:$NEW/stage2/checkpoints/latest.pt"
 do
-  TAG="\${ITEM%%:*}"
-  CKPT="\${ITEM#*:}"
+  TAG="${ITEM%%:*}"
+  CKPT="${ITEM#*:}"
   python scripts/diagnose_ncm_tokenizer.py \
     --checkpoint "$CKPT" \
     --data-dir data/ncm-wikipedia-ru-128 \
