@@ -437,12 +437,51 @@ def train(
     metrics_path = args.run_dir / "stage2" / "metrics.jsonl"
     checkpoint_dir = args.run_dir / "stage2" / "checkpoints"
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
-    best_ce = math.inf
+    best_score = math.inf
     best_metrics: dict[str, Any] = {}
 
     model.encoder.eval()
     for band in model.band_quantizers:
         band.eval()
+
+    # Record and preserve the true zero-step PQ baseline before changing Decoder.
+    initial = evaluate(
+        model,
+        validation_loader,
+        device=device,
+        amp_enabled=amp_enabled,
+        max_batches=args.eval_batches,
+    )
+    initial["mean_prefix_ce"] = sum(
+        item["ce"] for item in initial["prefixes"]
+    ) / model.num_bands
+    write_jsonl(
+        metrics_path,
+        {"event": "validation", "global_step": 0, **initial},
+    )
+    initial_prefix_text = " ".join(
+        f"p{i + 1}={item['ce']:.3f}/{item['token_accuracy']:.1%}"
+        for i, item in enumerate(initial["prefixes"])
+    )
+    print(
+        f"[wavelet PQ decoder-only] step 0/{args.steps} "
+        f"final_ce={initial['prefixes'][-1]['ce']:.5f} "
+        f"final_acc={initial['prefixes'][-1]['token_accuracy']:.2%} "
+        f"mean_prefix_ce={initial['mean_prefix_ce']:.5f}; {initial_prefix_text}"
+    )
+    best_score = initial["mean_prefix_ce"]
+    best_metrics = dict(initial)
+    save_checkpoint(
+        checkpoint_dir / "best.pt",
+        model=model,
+        optimizer=optimizer,
+        scheduler=scheduler,
+        step=0,
+        best_ce=best_score,
+        best_metrics=best_metrics,
+        data_metadata=data_metadata,
+        args=args,
+    )
 
     for step in range(1, args.steps + 1):
         model.decoder.train()
@@ -527,19 +566,8 @@ def train(
                 f"mean_prefix_ce={metrics['mean_prefix_ce']:.5f}; {prefix_text}"
             )
 
-            save_checkpoint(
-                checkpoint_dir / "latest.pt",
-                model=model,
-                optimizer=optimizer,
-                scheduler=scheduler,
-                step=step,
-                best_ce=best_ce,
-                best_metrics=best_metrics,
-                data_metadata=data_metadata,
-                args=args,
-            )
-            if metrics["prefixes"][-1]["ce"] < best_ce:
-                best_ce = metrics["prefixes"][-1]["ce"]
+            if metrics["mean_prefix_ce"] < best_score:
+                best_score = metrics["mean_prefix_ce"]
                 best_metrics = dict(metrics)
                 save_checkpoint(
                     checkpoint_dir / "best.pt",
@@ -547,14 +575,23 @@ def train(
                     optimizer=optimizer,
                     scheduler=scheduler,
                     step=step,
-                    best_ce=best_ce,
+                    best_ce=best_score,
                     best_metrics=best_metrics,
                     data_metadata=data_metadata,
                     args=args,
                 )
+            save_checkpoint(
+                checkpoint_dir / "latest.pt",
+                model=model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                step=step,
+                best_ce=best_score,
+                best_metrics=best_metrics,
+                data_metadata=data_metadata,
+                args=args,
+            )
 
-    if not best_metrics:
-        raise RuntimeError("Decoder-only adaptation did not produce validation metrics")
     return best_metrics
 
 
