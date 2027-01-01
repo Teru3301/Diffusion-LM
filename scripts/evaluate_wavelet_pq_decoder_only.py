@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     print(
-        f"baseline CE={metrics['baseline_unquantized']['ce']:.5f}; "
+        f"continuous-latent control CE={metrics['continuous_latent_control']['ce']:.5f}; "
         f"bits/sequence={metrics['bits_per_sequence']}"
     )
     for item in metrics["prefixes"]:
