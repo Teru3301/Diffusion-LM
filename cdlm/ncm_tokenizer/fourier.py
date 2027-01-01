@@ -113,6 +113,7 @@ class RealFourierTransform(nn.Module):
             work = self._irfft_real(work, dim=1, length=self.sequence_length)
         return work.to(original_dtype)
 
+
 @dataclass
 class FourierTokenizerOutput:
     logits: Tensor
@@ -251,6 +252,57 @@ class FourierTokenizer(nn.Module):
             return attention_mask
         # A sequence-frequency coefficient has global support over the chunk.
         return attention_mask.any(dim=1, keepdim=True).expand_as(attention_mask)
+
+    @torch.no_grad()
+    def encode_latents(
+        self,
+        input_ids: Tensor,
+        attention_mask: Tensor | None = None,
+    ) -> tuple[Tensor, Tensor]:
+        """Return PQ indices and dequantized latents without running the text decoder.
+
+        Intended for frozen-tokenizer consumers such as the Merge experiments.
+        Keep the tokenizer in evaluation mode so EMA codebooks cannot update.
+        """
+        was_training = self.training
+        try:
+            self.eval()
+            if input_ids.ndim != 2 or input_ids.shape[1] != self.config.context_length:
+                raise ValueError("input_ids must have shape [B, context_length]")
+            if input_ids.dtype != torch.long or input_ids.shape[0] == 0:
+                raise TypeError("input_ids must be a non-empty torch.long tensor")
+            valid_tokens = self._attention_mask(input_ids, attention_mask)
+            features = self.encoder(input_ids, ~valid_tokens)
+            coefficients = self.transform(features)
+            coefficient_mask = self.coefficient_valid_mask(valid_tokens)
+            quantized, indices, _ = self.quantizer(coefficients, coefficient_mask)
+            return indices, self.transform.inverse(quantized)
+        finally:
+            self.train(was_training)
+
+    def quantize_latents(
+        self,
+        latents: Tensor,
+        attention_mask: Tensor,
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Quantize merged continuous latents and return ST latents, indices, and loss.
+
+        The tokenizer must be in eval mode: this prevents updates to the frozen
+        EMA codebooks while preserving straight-through gradients to latents.
+        """
+        if self.training or self.quantizer.training:
+            raise RuntimeError("quantize_latents requires FourierTokenizer.eval()")
+        if latents.ndim != 3 or latents.shape[1:] != (
+            self.config.context_length, self.config.embed_dim
+        ):
+            raise ValueError("latents must have shape [B, context_length, embed_dim]")
+        valid_tokens = attention_mask.to(device=latents.device, dtype=torch.bool)
+        if valid_tokens.shape != latents.shape[:2]:
+            raise ValueError("attention_mask must match latent batch and length")
+        coefficients = self.transform(latents)
+        coefficient_mask = self.coefficient_valid_mask(valid_tokens)
+        quantized, indices, commitment = self.quantizer(coefficients, coefficient_mask)
+        return self.transform.inverse(quantized), indices, commitment
 
     def forward(self, input_ids: Tensor, attention_mask: Tensor | None = None):
         if input_ids.ndim != 2 or input_ids.shape[1] != self.config.context_length:

@@ -89,3 +89,33 @@ def test_empty_sample_is_excluded_from_frequency_codebook_updates():
     assert bool(output.coefficient_mask[0].all())
     assert not bool(output.coefficient_mask[1].any())
     assert torch.isfinite(output.logits).all()
+
+
+def test_fourier_encode_latents_matches_forward_without_decoder_dependency():
+    model = FourierTokenizer(tiny_config(), mode="channels", num_subspaces=4, codebook_size=8).eval()
+    ids = torch.tensor([[2, 3, 4, 5, 6, 7, 8, 9], [4, 5, 6, 7, 8, 0, 0, 0]])
+    mask = ids.ne(0)
+    with torch.no_grad():
+        direct = model(ids, mask)
+        indices, latents = model.encode_latents(ids, mask)
+    assert torch.equal(indices, direct.indices)
+    torch.testing.assert_close(latents, direct.z_hat, atol=1e-6, rtol=1e-6)
+
+
+def test_fourier_quantize_latents_has_straight_through_gradient_without_ema_updates():
+    model = FourierTokenizer(tiny_config(), mode="channels", num_subspaces=4, codebook_size=8).eval()
+    latents = torch.randn(2, 8, 16, requires_grad=True)
+    mask = torch.tensor([[True, True, True, True, True, True, True, True],
+                         [True, True, True, True, True, False, False, False]])
+    codebook_before = [
+        (book.embedding.clone(), book.ema_count.clone(), book.ema_sum.clone())
+        for book in model.quantizer.codebooks
+    ]
+    quantized, indices, commitment = model.quantize_latents(latents, mask)
+    (quantized.square().mean() + commitment).backward()
+    assert indices.shape == (2, 8, 4)
+    assert torch.isfinite(latents.grad).all()
+    for before, book in zip(codebook_before, model.quantizer.codebooks):
+        torch.testing.assert_close(before[0], book.embedding)
+        torch.testing.assert_close(before[1], book.ema_count)
+        torch.testing.assert_close(before[2], book.ema_sum)
