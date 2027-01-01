@@ -509,7 +509,7 @@ Masked диагностика кодовых книг:
 - L03: 204/512, perplexity 164.6253;
 - L04–L07: 357–455 codes used;
 - L08–L10: 490–506 codes used;
-- L11–L12: 512/512 codes used; L12 perplexity 283.1193, effective utilization 55.297%.
+- L11–L12: использованы все 512/512 кодов; перплексия L12 — 283.1193, эффективная доля использования — 55.297%;
 
 Интерпретация: основные иерархические levels не collapsed; coarse global L01 имеет существенно более низкую разнообразность и остаётся диагностируемым ограничением. Exact sequence accuracy ожидаемо намного ниже точность токенов и должна отслеживаться как отдельная метрика. Результат 52.8154% является всей выборки базовый вариант для этого контрольная точка, не целевым результатом и не основанием менять архитектуру до продолжительного controlled run.
 
@@ -530,7 +530,7 @@ Masked диагностика кодовых книг:
 
 **Последняя сообщённая точка обучения:** лог обучения дошёл до global step 47 300. Последняя доступная quick-validation точка в присланных логах — step 47 000; для step 47 300 отдельная validation-метрика не сообщалась.
 
-#### 13.12.1. Быстрая валидация (не полный split)
+#### 13.12.1. Быстрая валидация (не вся выборка)
 
 Все приведённые ниже validation значения получены на первых 64 validation sequences (32 batches × batch size 2), то есть на фиксированной небольшой подвыборке, а не на всём валидационная выборка. Для этой подвыборки в отчёте step 38 000 было 14 410 valid tokens. При последовательном использовании `shuffle=False` это те же первые примеры на каждом eval; метрики полезны как временной сигнал, но не как оценку на полном валидационная выборка без смещения.
 
@@ -1066,7 +1066,7 @@ Quick-validation динамика (L12): step 1k 47.8279%, 10k 87.495%, 20k 91.8
 
 **Обязательный следующий шаг:** выполнить всей выборки evaluation отдельно для `best.pt` и `latest.pt`. `best.pt` ожидаемо сохранён на step 98 000 по минимальному quick-validation CE, `latest.pt` — финальный step 100 000. Сравнить оба с legacy 512 базовый вариант на 3654 sequences / 802310 valid tokens. Только эти полная валидация результаты позволят утверждать, дало ли увеличение кодовая книга улучшение; quick-validation 95.385% нельзя непосредственно сравнивать с legacy всей выборки 94.4986%.
 
-#### 13.17.3. Полная валидация варианта с кодовой книгой на 4096 элементов: best и latest (2026-12-31)
+#### 13.17.3. Полная валидация варианта с кодовой книгой на 4096 элементов: лучшие и последние контрольные точки (2026-12-31)
 
 Пользователь выполнил отдельную полную evaluation для обоих контрольная точка через `scripts/evaluate_ncm_reconstruction.py`:
 
@@ -1858,7 +1858,7 @@ Recommended next контрольная точка: continue the same B recipe f
 
 **Статус:** B reached 30k; полная валидация confirms 99.0909% L12 точность токенов and 21.1549% точность совпадения всей последовательности. The 99.9% goal remains unachieved.
 
-## 13.23. Эксперимент D: QK-Norm включён, рецепт B, 15k — полная валидация (2026-12-31)
+## 13.23. Эксперимент D: QK-Norm включён, параметры варианта B, 15k — полная валидация (2026-12-31)
 
 Пользователь выполнил fresh scratch обучение D на локальной CUDA-машине с BF16 и отдельную полную реконструкция evaluation. Обучение и evaluation выполнялись пользователем, не ассистентом. Код, существующие B контрольная точкаs и данные не изменялись.
 
@@ -3346,7 +3346,7 @@ CE для L1 высок, а точность полного совпадения
 
 **Correction to an earlier диагностический printout:** an initial ad-hoc script computed downsample/кодовая книга RMS with a denominator inconsistent with the number of valid L1 scalar values. The corrected values are those in the intermediate activation tables above and the поток остатка tables in §13.33.3: for BEST L1 downsample RMS is approximately 256 557, code-vector RMS approximately 92 318; for LATEST approximately 329 480 and 101 700. A later aggregate диагностический that averaged the one L1 vector across batch/token dimensions printed 23 568.9 / 8 524.7 and 29 465.2 / 10 698.3; those are not directly comparable because its denominator counts the original sequence token positions. Prefer the per-L1-vector RMS from the instrumented path when comparing against L2–L12.
 
-### 13.33.6. Геометрия взаимной компенсации ResidualPhi
+### 13.33.6. Геометрия взаимной компенсации в ResidualPhi
 
 Отдельная диагностика на полной валидационной выборке измерила фактический выход свёртки и его связь с увеличенными в разрешении кодовыми векторами L1.
 
@@ -3564,7 +3564,7 @@ The реализация names the settings `learned_l1_cascade_norm` and `learn
 
 ### Тесты и проверка
 
-GitHub Actions workflow `NCM tokenizer checks`, job `cpu-tests`, was triggered for commit `80e394057d05d771d87a68363e48ee1fd116bfdf`. `compileall` passed and pytest reported 79 passed / 1 failed. The only failure was an over-strict test assertion that expected identical `state_dict` key names across sequential layouts; the inserted parameter-free GroupNorm modules correctly shift numeric child indices. This test assertion was corrected in follow-up code commit `f1622cb16867c602ffda2641e4d04a78b51a86fc`; the follow-up CI run must be checked before declaring the suite green. The follow-up CI run for commit `f1622cb16867c602ffda2641e4d04a78b51a86fc` also reached 79 passed / 1 failed; that remaining failure was only an overly tight unit-RMS tolerance (`0.9999786` vs. `1.0`, tolerance `1e-5`). The assertion was relaxed to `5e-5` in commit `5b32efe973cbff73e27dc4aa796ac23701616951`. Its new CI run (`53154862363`) had started and was still in dependency installation at the time of this update. That final run completed successfully for commit `5b32efe973cbff73e27dc4aa796ac23701616951`: `compileall` passed and the full pytest suite reported **80 passed in 4.02s** (GitHub Actions run #79).
+Рабочий процесс GitHub Actions `NCM tokenizer checks`, задание `cpu-tests`, был запущен для коммита `80e394057d05d771d87a68363e48ee1fd116bfdf`. `compileall` прошёл, pytest сообщил 79 успешных тестов и 1 ошибку. Единственная ошибка была вызвана чрезмерно строгой проверкой, ожидавшей одинаковые имена ключей `state_dict` для последовательных структур; вставленные модули GroupNorm без параметров закономерно сдвигают числовые индексы дочерних модулей. Проверка была исправлена в последующем коммите `f1622cb16867c602ffda2641e4d04a78b51a86fc`. Следующий запуск CI для него также дал 79 успешных тестов и 1 ошибку: оставшаяся проверка использовала слишком узкий допуск для единичного RMS (`0.9999786` вместо `1.0`, допуск `1e-5`). Допуск был расширен до `5e-5` в коммите `5b32efe973cbff73e27dc4aa796ac23701616951`. Новый запуск CI (`53154862363`) на момент промежуточной записи ещё устанавливал зависимости. Впоследствии этот запуск завершился успешно для коммита `5b32efe973cbff73e27dc4aa796ac23701616951`: `compileall` прошёл, полный набор pytest сообщил **80 успешных тестов за 4.02 с** (запуск GitHub Actions №79).
 
 No GPU обучение, k-means calibration on the user's machine, полная валидация evaluation, or на уровне статей evaluation has been run by the assistant. Those remain локальный пользовательский steps.
 
@@ -3635,7 +3635,7 @@ The normalized L1-cascade ablation completed successfully on the user's GPU. Sta
 - Model: D384, 8 attention heads, levels `(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)`, 12 кодовая книгаs, 4096 entries per book.
 - Runtime: CUDA, BF16 autocast enabled.
 - Seed: 42; размер пакета 16; накопление градиента 2; эффективный размер пакета 32.
-- Stage 2: 30,000 optimizer steps; reported peak LR \(3.0\times 10^{-4}\), terminal LR approximately \(2.87\times 10^{-4}\).
+- Этап 2: 30 000 шагов оптимизатора; сообщённая пиковая скорость обучения \\(3.0\\times 10^{-4}\\), конечная скорость — примерно \\(2.87\\times 10^{-4}\\).
 - Гауссовская регуляризация: итоговый вес 0.1, вес остатка 0.0, плавное нарастание в течение 2 000 шагов.
 - Каскад L1: обучаемое семплирование, базовый коэффициент каскада 4; параметры `learned_l1_cascade_norm=true` и `learned_l1_cascade_norm_final=true`.
 - K-means initialization: 512 calibration batches, 8,192 vectors per level, кодовая книга size 4,096 (10 iterations by trainer default).
@@ -3722,7 +3722,7 @@ NEW=runs/ncm-gaussian-exp2-l1norm-stage2-final
 DIAG="$NEW/diagnostics"
 mkdir -p "$DIAG"
 
-# Full validation reconstruction: original EXP-2 BEST/LATEST and normalized BEST/LATEST.
+# Полная реконструкция на валидационной выборке: исходные EXP-2 BEST/LATEST и нормализованные BEST/LATEST.
 for ITEM in \
   "old-best:$OLD/stage2/checkpoints/best.pt" \
   "old-latest:$OLD/stage2/checkpoints/latest.pt" \
@@ -3742,8 +3742,8 @@ do
     --output "$DIAG/reconstruction-$TAG-full.json" || exit 1
 done
 
-# Per-level residual/contribution RMS, residual reduction, cosine and codebook geometry.
-# Separate output directories avoid best.pt/latest.pt filename collisions across runs.
+# RMS остатка и вклада по уровням, уменьшение остатка, cosine и геометрия кодовой книги.
+# Разные выходные каталоги предотвращают совпадение имён файлов best.pt/latest.pt между запусками.
 for ITEM in \
   "old-best:$OLD/stage2/checkpoints/best.pt" \
   "old-latest:$OLD/stage2/checkpoints/latest.pt" \
@@ -3763,8 +3763,8 @@ do
     --output-dir "$DIAG/residual-flow-$TAG" || exit 1
 done
 
-# Codebook assignment usage/perplexity, per-level input and codebook RMS.
-# Same seed and same 64-batch shuffled train sample for every checkpoint.
+# Использование назначений кодовой книги и перплексия, RMS входов и кодовых векторов по уровням.
+# Для каждой контрольной точки используются один seed и одна и та же перемешанная обучающая выборка из 64 пакетов.
 for ITEM in \
   "old-best:$OLD/stage2/checkpoints/best.pt" \
   "old-latest:$OLD/stage2/checkpoints/latest.pt" \
