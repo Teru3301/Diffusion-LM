@@ -4815,7 +4815,7 @@ The ResidualPhi behavior also changes materially, even though its ratio remains 
 | Cosine between upsample input and convolution output | -0.99455 | -0.54378 |
 | Relative RMS of conv(x) + x | 0.10439 | 1.25471 |
 
-The original checkpoints exhibit near--Identity cancellation in ResidualPhi. The normalized checkpoints do not: their convolution output is only moderately anti-correlated with its input, and conv(x) + x is larger than the input RMS. Therefore, the normalized model's smaller L1 contribution is **not** explained by the old near-perfect ResidualPhi cancellation geometry. The upstream codebook and upsampling path are already much lower scale and much lower rank.
+The original checkpoints exhibit near-Identity cancellation in ResidualPhi. The normalized checkpoints do not: their convolution output is only moderately anti-correlated with its input, and conv(x) + x is larger than the input RMS. Therefore, the normalized model's smaller L1 contribution is **not** explained by the old near-perfect ResidualPhi cancellation geometry. The upstream codebook and upsampling path are already much lower scale and much lower rank.
 
 The ResidualPhi RMS/cosine values in the supplied JSON are arithmetic averages of per-batch metrics, not exact token-weighted global aggregates. The updated diagnostic script now accumulates squared norms and dot products across all valid scalars for exact split-wide RMS/cosine/relative-error estimates. This changes aggregation precision, not the qualitative conclusion above.
 
@@ -4853,4 +4853,4 @@ Code changes:
 - ab7ecb48cdabeb7cabaef07dce74c4d4a3fb9d02 — add regression test for aggregation and deduplication.
 - b5b5a67735009456c84c2af6e914856868dbbcab — correct the regression test's aggregate RMS expectation.
 
-At the time this note was written, CI for the latest code commit was still running. Previously, the immediately preceding diagnostic version passed the complete workflow with 83 tests.
+The latest code commit b5b5a67735009456c84c2af6e914856868dbbcab passed the complete GitHub Actions workflow: compileall succeeded and 84 tests passed in 3.18 seconds.
