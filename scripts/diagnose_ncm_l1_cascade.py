@@ -217,6 +217,35 @@ def update_cascade_stats(
     return x.transpose(1, 2).contiguous()
 
 
+def finalize_cascade_layers(
+    layers: list[dict[str, Any]],
+    stats: dict[str, ActivationStats],
+    input_rms: float,
+) -> list[dict[str, Any]]:
+    """Return one report row per operation, with split-wide activation RMS."""
+    unique: dict[str, dict[str, Any]] = {}
+    for layer in layers:
+        unique.setdefault(layer["name"], layer)
+
+    result: list[dict[str, Any]] = []
+    previous_rms = float(input_rms)
+    for name in sorted(unique):
+        layer = dict(unique[name])
+        activation = stats[name].finalize()
+        output_rms = float(activation.get("rms", 0.0))
+        layer.update(
+            {
+                "input_rms": previous_rms,
+                "output_rms": output_rms,
+                "rms_gain": output_rms / max(previous_rms, 1e-12),
+                "activation": activation,
+            }
+        )
+        result.append(layer)
+        previous_rms = output_rms
+    return result
+
+
 def codebook_snapshot(book, validation_counts: Tensor) -> dict[str, Any]:
     embedding = book.embedding.detach().float()
     ema_count = book.ema_count.detach().float()
@@ -301,12 +330,12 @@ def analyze_checkpoint(args: argparse.Namespace, checkpoint_path: Path, label: s
     down_layers: list[dict[str, Any]] = []
     up_layers: list[dict[str, Any]] = []
     phi_stats = {
-        "upsample_rms_sum": 0.0,
-        "conv_rms_sum": 0.0,
-        "phi_rms_sum": 0.0,
-        "cosine_sum": 0.0,
-        "relative_conv_plus_identity_sum": 0.0,
-        "batches": 0,
+        "upsample_square_sum": 0.0,
+        "conv_square_sum": 0.0,
+        "phi_square_sum": 0.0,
+        "upsample_conv_dot_sum": 0.0,
+        "conv_plus_identity_square_sum": 0.0,
+        "scalar_count": 0,
     }
     validation_counts = torch.zeros(
         quantizer.codebooks[0].codebook_size, dtype=torch.long, device=device
@@ -392,25 +421,17 @@ def analyze_checkpoint(args: argparse.Namespace, checkpoint_path: Path, label: s
             conv_valid_vectors = phi_conv[full_valid].float()
             phi_valid_vectors = phi_output[full_valid].float()
             if up_valid_vectors.numel():
-                up_rms = float(up_valid_vectors.square().mean().sqrt().item())
-                conv_rms = float(conv_valid_vectors.square().mean().sqrt().item())
-                phi_rms = float(phi_valid_vectors.square().mean().sqrt().item())
-                cosine = float(
-                    F.cosine_similarity(
-                        up_valid_vectors.reshape(1, -1),
-                        conv_valid_vectors.reshape(1, -1),
-                    ).item()
+                up64 = up_valid_vectors.double()
+                conv64 = conv_valid_vectors.double()
+                phi64 = phi_valid_vectors.double()
+                phi_stats["upsample_square_sum"] += float(up64.square().sum().item())
+                phi_stats["conv_square_sum"] += float(conv64.square().sum().item())
+                phi_stats["phi_square_sum"] += float(phi64.square().sum().item())
+                phi_stats["upsample_conv_dot_sum"] += float((up64 * conv64).sum().item())
+                phi_stats["conv_plus_identity_square_sum"] += float(
+                    (conv64 + up64).square().sum().item()
                 )
-                relative = float(
-                    (conv_valid_vectors + up_valid_vectors).square().mean().sqrt().item()
-                    / max(up_rms, 1e-12)
-                )
-                phi_stats["upsample_rms_sum"] += up_rms
-                phi_stats["conv_rms_sum"] += conv_rms
-                phi_stats["phi_rms_sum"] += phi_rms
-                phi_stats["cosine_sum"] += cosine
-                phi_stats["relative_conv_plus_identity_sum"] += relative
-                phi_stats["batches"] += 1
+                phi_stats["scalar_count"] += int(up64.numel())
             batches_seen += 1
 
     book = quantizer.codebooks[0]
@@ -433,23 +454,15 @@ def analyze_checkpoint(args: argparse.Namespace, checkpoint_path: Path, label: s
             "learned_l1_cascade_norm_final": config.learned_l1_cascade_norm_final,
         },
         "encoder_features": down_input_stats.finalize(),
-        "downsample_stages": [
-            {
-                **layer,
-                "activation": activation_stats[layer["name"]].finalize(),
-            }
-            for layer in down_layers
-        ],
+        "downsample_stages": finalize_cascade_layers(
+            down_layers, activation_stats, down_input_stats.finalize()["rms"]
+        ),
         "l1_downsample_output": downsample_output_stats.finalize(),
         "codebook": codebook_snapshot(book, validation_counts),
         "upsample_input": up_input_stats.finalize(),
-        "upsample_stages": [
-            {
-                **layer,
-                "activation": activation_stats[layer["name"]].finalize(),
-            }
-            for layer in up_layers
-        ],
+        "upsample_stages": finalize_cascade_layers(
+            up_layers, activation_stats, up_input_stats.finalize()["rms"]
+        ),
         "residual_phi": {
             "ratio": quantizer.quant_resi[0].ratio,
             "conv_weight_rms": float(
@@ -458,12 +471,27 @@ def analyze_checkpoint(args: argparse.Namespace, checkpoint_path: Path, label: s
             "conv_bias_rms": float(
                 quantizer.quant_resi[0].conv.bias.detach().float().square().mean().sqrt().item()
             ),
-            **{
-                key: value / max(phi_stats["batches"], 1)
-                for key, value in phi_stats.items()
-                if key != "batches"
-            },
-            "batches": phi_stats["batches"],
+            "upsample_rms": math.sqrt(
+                phi_stats["upsample_square_sum"] / max(phi_stats["scalar_count"], 1)
+            ),
+            "conv_rms": math.sqrt(
+                phi_stats["conv_square_sum"] / max(phi_stats["scalar_count"], 1)
+            ),
+            "phi_rms": math.sqrt(
+                phi_stats["phi_square_sum"] / max(phi_stats["scalar_count"], 1)
+            ),
+            "cosine_upsample_conv": phi_stats["upsample_conv_dot_sum"]
+            / max(
+                math.sqrt(
+                    phi_stats["upsample_square_sum"] * phi_stats["conv_square_sum"]
+                ),
+                1e-12,
+            ),
+            "relative_rms_conv_plus_identity": math.sqrt(
+                phi_stats["conv_plus_identity_square_sum"]
+                / max(phi_stats["upsample_square_sum"], 1e-12)
+            ),
+            "scalar_count": phi_stats["scalar_count"],
         },
     }
     return result
