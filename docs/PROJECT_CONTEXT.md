@@ -3368,5 +3368,168 @@ Codebook utilization и perplexity — диагностические показ
 5. Достаточно ли moment matching или нужно полноценное distribution matching / отдельный Gaussianizing Adapter?
 6. Сохраняются ли межпозиционные и семантические зависимости, необходимые следующей модели, после Gaussian-регуляризации отдельных векторов?
 
-**Текущий статус:** Stage-2 Gaussian moment regularization реализован в `dev/ncm-stage2-gaussian-output`; Stage-1 continuous-latent moment ablations реализованы отдельно в `dev/ncm-stage1-gaussian-ablation`. Stage 1 формирует геометрию encoder latents до VQ; Stage 2 отдельно формирует финальный кумулятивный выход \(Z_{12}\) и опционально residual-векторы. Stage-2 CPU CI run #75 завершился success. Stage-1 CPU CI run #76 выполнялся при записи; GPU training и сравнительное downstream evaluation ещё не проводились. Эмпирическое преимущество Gaussian shaping не установлено.
+**Текущий статус:** Stage-2 Gaussian moment regularization реализован в `dev/ncm-stage2-gaussian-output`; Stage-1 continuous-latent moment ablations реализованы отдельно в `dev/ncm-stage1-gaussian-ablation`. Stage 1 формирует геометрию encoder latents до VQ; Stage 2 отдельно формирует финальный кумулятивный выход \(Z_{12}\) и опционально residual-векторы. Stage-2 CPU CI run #75 завершился success. Stage-1 CPU CI run #76 завершился success; GPU training и сравнительное downstream evaluation ещё не проводились. Эмпирическое преимущество Gaussian shaping не установлено.
 
+
+## 13.29. Согласованный план двух Gaussian-shaping экспериментов NCM-128-D384 (2027-01-01)
+
+### Решение пользователя
+
+Провести **ровно два основных controlled experiment runs**, оба как полное двухстадийное обучение NCM-128-D384. В обоих запусках включается Gaussian moment regularization Stage 2 для фактического финального кумулятивного выхода Z12. Различается только набор Gaussian-компонентов, включённых на Stage 1.
+
+| Run | Stage 1 mean | Stage 1 variance | Stage 1 correlation | Stage 2 final Z12 | Stage 2 residual r_l |
+|---|---:|---:|---:|---:|---:|
+| **EXP-2: Centering + variance** | ON | ON | OFF | ON | OFF |
+| **EXP-3: Decorrelation** | OFF | OFF | ON | ON | OFF |
+
+Точные условия:
+
+- **EXP-2** соответствует ранее определённому Stage-1 experiment 2: положительные --stage1-gaussian-mean-weight и --stage1-gaussian-variance-weight; --stage1-gaussian-correlation-weight 0.0.
+- **EXP-3** соответствует ранее определённому Stage-1 experiment 3: --stage1-gaussian-mean-weight 0.0, --stage1-gaussian-variance-weight 0.0; положительный --stage1-gaussian-correlation-weight.
+- **В обоих запусках Stage 2:** положительный --gaussian-final-weight для moment matching финального Z12; --gaussian-residual-weight 0.0. Residual regularization L1–L12 намеренно выключена, чтобы текущая серия проверяла одну и ту же Stage-2 цель и не смешивала дополнительный фактор.
+- Значение --gaussian-final-weight должно быть одинаковым в EXP-2 и EXP-3. Все остальные параметры, seed, dataset revision/splits, k-means calibration, batch sizes, training steps, optimizer/scheduler и evaluation protocol должны совпадать.
+- Общие параметры сохраняются из D384 recipe §13.27: context 128, embed dimension 384, 12 levels, codebook size 4096 per level, batch 16, gradient accumulation 2, Stage 1 15,000 optimizer steps, Stage 2 30,000 optimizer steps, seed 42, AdamW LR 3e-4, k-means calibration 512 batches × 16, at most 8,192 vectors and 10 iterations.
+- Ramp-up по умолчанию: 2,000 optimizer steps отдельно в каждой стадии (--stage1-gaussian-ramp-steps 2000, --gaussian-ramp-steps 2000).
+
+### Коэффициенты регуляризации
+
+**Численные lambda пока намеренно не зафиксированы.** До запуска необходимо подобрать малые положительные значения по масштабу соответствующих unweighted moment losses и reconstruction/commitment objectives. Нельзя считать 0.01, 0.1 или иное произвольное число оптимальным без измерения. В частности:
+
+1. Для EXP-2 выбрать и записать два положительных коэффициента Stage-1 mean и variance; не включать correlation.
+2. Для EXP-3 выбрать и записать положительный коэффициент Stage-1 correlation; mean и variance выключить.
+3. Выбрать один положительный Stage-2 final weight и использовать его без изменения в обоих запусках.
+4. Stage-2 residual weight строго равен нулю в этой серии.
+5. Если для обоснованного выбора коэффициентов нужны дополнительные gradient-scale diagnostics, их следует выполнить отдельным calibration step; текущая реализация автоматически не подбирает lambda и не должна считаться измеряющей независимые gradient norms всех компонентов.
+
+Каждый run автоматически сохраняет фактические аргументы запуска в config.json, параметры Gaussian shaping — в checkpoint metadata, а train/validation metrics — в stage1/metrics.jsonl и stage2/metrics.jsonl. Использовать разные run directories; не перезаписывать артефакты предыдущих запусков.
+
+### Кодовая база
+
+Оба варианта поддерживаются в ветке dev/ncm-stage1-gaussian-ablation, которая основана на dev/ncm-stage2-gaussian-output и содержит обе реализации Gaussian shaping. Основной entry point: scripts/train_ncm_two_stage.py. Для этой серии не требуется менять код; запускаются две конфигурации одного и того же trainer.
+
+### Получение ветки и подготовка окружения
+
+Сначала убедиться, что нет незакоммиченных изменений, которые могут быть затронуты переключением ветки:
+
+```bash
+git status --short --branch
+git fetch origin
+```
+
+Если локальной ветки ещё нет:
+
+```bash
+git switch --track -c dev/ncm-stage1-gaussian-ablation origin/dev/ncm-stage1-gaussian-ablation
+```
+
+Если локальная ветка уже существует:
+
+```bash
+git switch dev/ncm-stage1-gaussian-ablation
+git pull --ff-only origin dev/ncm-stage1-gaussian-ablation
+```
+
+Не выполнять переключение при незакоммиченных пользовательских изменениях, пока они не сохранены безопасным способом. После переключения проверить код и подготовленный dataset:
+
+```bash
+git rev-parse --short HEAD
+git status --short --branch
+test -f data/ncm-wikipedia-ru-128/metadata.json
+```
+
+Для запусков в каждом новом терминале:
+
+```bash
+source .venv/bin/activate
+```
+
+### Команда EXP-2 — Stage 1 mean + variance, Stage 2 final Gaussian
+
+Перед запуском задать S1_MEAN_WEIGHT, S1_VARIANCE_WEIGHT и S2_FINAL_WEIGHT как подобранные положительные значения. S1_CORRELATION_WEIGHT для этого прогона фиксирован в нуле.
+
+```bash
+source .venv/bin/activate
+
+: "${S1_MEAN_WEIGHT:?Set a positive calibrated Stage-1 mean weight}"
+: "${S1_VARIANCE_WEIGHT:?Set a positive calibrated Stage-1 variance weight}"
+: "${S2_FINAL_WEIGHT:?Set a positive Stage-2 final-output weight}"
+
+python scripts/train_ncm_two_stage.py \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --run-dir runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final \
+  --context-length 128 --embed-dim 384 \
+  --batch-size 16 --grad-accum-steps 2 --seed 42 \
+  --stage1-steps 15000 --stage2-steps 30000 \
+  --stage1-gaussian-mean-weight "$S1_MEAN_WEIGHT" \
+  --stage1-gaussian-variance-weight "$S1_VARIANCE_WEIGHT" \
+  --stage1-gaussian-correlation-weight 0.0 \
+  --stage1-gaussian-ramp-steps 2000 \
+  --stage1-gaussian-diagnostics \
+  --gaussian-final-weight "$S2_FINAL_WEIGHT" \
+  --gaussian-residual-weight 0.0 \
+  --gaussian-ramp-steps 2000
+```
+
+### Команда EXP-3 — Stage 1 decorrelation, Stage 2 final Gaussian
+
+Перед запуском задать S1_CORRELATION_WEIGHT как подобранное положительное значение. Mean и variance на Stage 1 фиксированы в нуле. Использовать **тот же** S2_FINAL_WEIGHT, что и в EXP-2.
+
+```bash
+source .venv/bin/activate
+
+: "${S1_CORRELATION_WEIGHT:?Set a positive calibrated Stage-1 correlation weight}"
+: "${S2_FINAL_WEIGHT:?Use the same positive Stage-2 final-output weight as EXP-2}"
+
+python scripts/train_ncm_two_stage.py \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --run-dir runs/ncm-gaussian-exp3-stage1-correlation-stage2-final \
+  --context-length 128 --embed-dim 384 \
+  --batch-size 16 --grad-accum-steps 2 --seed 42 \
+  --stage1-steps 15000 --stage2-steps 30000 \
+  --stage1-gaussian-mean-weight 0.0 \
+  --stage1-gaussian-variance-weight 0.0 \
+  --stage1-gaussian-correlation-weight "$S1_CORRELATION_WEIGHT" \
+  --stage1-gaussian-ramp-steps 2000 \
+  --stage1-gaussian-diagnostics \
+  --gaussian-final-weight "$S2_FINAL_WEIGHT" \
+  --gaussian-residual-weight 0.0 \
+  --gaussian-ramp-steps 2000
+```
+
+The two commands intentionally use the same Stage-2 Gaussian objective and training recipe. The different Stage-1 checkpoints then initialize their respective Stage-2 runs through the trainer's normal strict weight-transfer and sequential residual k-means calibration path.
+
+### Полная оценка результатов после каждого запуска
+
+После завершения каждого обучения запускать evaluation на полном validation split. Ниже для EXP-2; для EXP-3 заменить имя run directory на ncm-gaussian-exp3-stage1-correlation-stage2-final.
+
+```bash
+source .venv/bin/activate
+
+RUN_DIR=runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final
+CHECKPOINT="$RUN_DIR/stage2/checkpoints/best.pt"
+
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint "$CHECKPOINT" \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --split validation --max-batches 0 \
+  --batch-size 16 --device cuda --amp bf16 \
+  --output "$RUN_DIR/reconstruction-validation.json"
+
+python scripts/evaluate_ncm_articles.py \
+  --checkpoint "$CHECKPOINT" \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --split validation --max-articles 0 \
+  --levels 12 --batch-size 16 --device cuda --amp bf16 \
+  --output "$RUN_DIR/articles-validation.json"
+```
+
+Повторить evaluation с RUN_DIR=runs/ncm-gaussian-exp3-stage1-correlation-stage2-final. Если CUDA-устройство не поддерживает BF16, использовать --amp none. Не сравнивать quick validation на 32 batches с полным validation stream: финальные выводы делать по одинаковому полному split и article stream.
+
+### Что сравнивать
+
+- Stage 1: validation CE, token accuracy, exact-sequence accuracy, val_gaussian_latents_* (mean, variance, correlation и count), train reconstruction/Gaussian component losses и фактический ramp factor.
+- Stage 2: final L12 CE/token accuracy/sequence accuracy, mean prefix accuracy/CE, val_gaussian_final_* diagnostics для Z12, commitment loss, codebook utilization/perplexity и k-means distortion.
+- Обе стадии: examples seen, valid tokens seen, optimizer steps, wall-clock/compute (если фиксируется), идентичность dataset metadata, tokenizer, seed и одинаковые validation files.
+- Итоговая проверка: оба полных chunk-level и article-level evaluation outputs. Сохранить исходные best.pt, latest.pt, config.json, metrics.jsonl и evaluation JSON для обоих вариантов.
+
+**Статус:** решение о двух конфигурациях зафиксировано; код уже содержит необходимые Stage-1 и Stage-2 флаги. Численные lambda остаются открытыми до калибровки. GPU-запуски этих двух конфигураций ещё не выполнены, поэтому сравнительный результат пока отсутствует.
