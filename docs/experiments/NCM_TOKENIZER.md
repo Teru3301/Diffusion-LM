@@ -153,7 +153,7 @@ python scripts/evaluate_ncm_токенизатор.py \
 После получения пользовательских логов и реконструкций нужно диагностировать обнаруженную проблему и вносить контролируемые исправления в dev/ncm-russian-токенизатор, не переписывая реализацию наугад и не меняя main. Документация по-прежнему обновляется только в этой канонической ветке.
 
 
-### Диагностика кодовая книга collapse и эксперимент с k-means (2026-12-30)
+### Диагностика схлопывания кодовой книги и эксперимент с K-means (2026-12-30)
 
 Пользовательские GPU smoke tests (20 optimizer steps, batch size 2 × grad accumulation 2) показали снижение validation CE примерно с 9.13 до 8.96, однако кодовая книга perplexity почти на всех уровнях оставалась 1.0; это означает фактическое использование одного кода из 512 и не является приемлемым результатом токенизатора.
 
@@ -205,7 +205,7 @@ K-means инициализация остаётся необязательной
 Следующий шаг — controlled longer pilot с k-means init, новым run directory, периодической validation и визуальным контролем реконструкцияs. Не resume-ить smoke контрольная точка: из-за остановки по max_steps после короткого запуска финальный контрольная точка маркируется epoch=args.epochs; безопаснее сделать свежий run с k-means init. Предлагаемый pilot: 500 optimizer steps, batch size 2, grad accumulation 2, eval/save каждые 100 steps, validation 32 batch, k-means init на 256 batches. До этого не менять архитектуру или уровневые веса.
 
 
-### Зафиксированная контрольная точка: Русский NCM-токенизатор: пробный запуск с K-means (2026-12-30)
+### Зафиксированная контрольная точка: пробный запуск русского NCM-токенизатора с K-means (2026-12-30)
 
 Пользователь попросил сохранить текущий результат как точку возврата перед следующим длительным экспериментом.
 
@@ -291,7 +291,7 @@ Validation (32 batches, 14,410 tokens) последовательно улучш
 Обновление resume fix (2026-12-30): в `dev/ncm-russian-tokenizer` изменения реализованы в commits `9fbee758ef0594de5c7e446c46f280c90ab9f98b` (сохранение epoch/batch position и восстановление LR для расширенного расписание) и `09c0c464c49b885fac676c62f716d1d328e148fc` (unit test расписание rebasing). GitHub Actions для обоих commits был в состоянии in_progress на момент записи; требуется дождаться результата/выполнить локальный pytest. Для продолжения 500-step модели использовать контрольная точка `best.pt` и сначала проверить metadata: ожидаются global_step=500, epoch=0, batch_in_epoch=1000. После обновления кода и успешных тестов команда resume должна задать `--max-steps 5000 --epochs 3`, сохранить результат в новом run directory и не передавать `--kmeans-init-batches`.
 
 
-## 13. План повышения точность реконструкции NCM Russian токенизатор (2026-12-30)
+## 13. План повышения точности реконструкции русского NCM-токенизатора (2026-12-30)
 
 > **Статус:** согласованный технический план экспериментов. На момент этой записи пункты ниже не реализованы, если явно не указано обратное. Этот раздел фиксирует последовательность работ и критерии принятия решений; он не означает, что 99% accuracy уже достигнуты или гарантированы.
 
@@ -310,7 +310,7 @@ Validation (32 batches, 14,410 tokens) последовательно улучш
 
 Для продолжения использовать именно лучший контрольная точка step 4250, а не финальный `latest.pt`, и не выполнять повторную k-means-инициализацию при resume. Предыдущие run directories и архивная ветка `archive/ncm-russian-tokenizer-kmeans-smoke-2026-12-30` должны оставаться неизменными.
 
-### 13.2. Целевой критерий и определение accuracy
+### 13.2. Целевой критерий и определение точности
 
 Целевой ориентир следующего цикла — приблизиться к **99% exact token точность реконструкции** на полном независимом валидационная выборка. Это исследовательская цель, а не обещание достижимости на текущей конфигурации.
 
@@ -374,7 +374,7 @@ python scripts/train_ncm_токенизатор.py \
 
 Создать новый run directory `runs/ncm-russian-tokenizer-kmeans-85000/`; существующие `kmeans-500` и `kmeans-5000` не переиспользовать и не перезаписывать. Перед длительным запуском проверить, что resume восстановил global step 4250, optimizer state, epoch/batch position и корректный LR нового расписание. K-means init при resume не запускать.
 
-### 13.5. Этап 2 — отдельные архитектурные и optimizer ablations
+### 13.5. Этап 2 — отдельные архитектурные абляции и абляции оптимизатора
 
 Только после получения полной validation-кривой этапа 1 переходить к отдельным ablations. Менять по одному фактору, использовать новые run directories и фиксировать seed/data/контрольная точка.
 
@@ -397,7 +397,7 @@ python scripts/train_ncm_токенизатор.py \
 
 Каждый вариант — отдельный контрольная точка lineage и run directory; изменение embedding dimension, не совместимое с формами весов, начинать как новый model initialization либо явно документировать допустимый перенос весов.
 
-### 13.7. Этап 4 — строгая ревизия токенизатор/data split
+### 13.7. Этап 4 — строгая проверка токенизатора и разделения данных
 
 В текущем `scripts/prepare_ncm_data.py` BPE токенизатор обучается на ограниченной выборке статей до окончательного на уровне статей train/валидационная выборка. Из-за этого часть validation articles может повлиять на learned BPE merges. Это unsupervised preprocessing leakage: модель не обучается на validation chunks как targets, но токенизатор vocabulary не является строго train-only.
 
@@ -440,7 +440,7 @@ runs/ncm-russian-токенизатор-384d-4096/
 
 
 
-### 13.10. Реализация этапа оценки и расписаниеr controls (2026-12-30)
+### 13.10. Реализация этапа оценки и управления расписанием (2026-12-30)
 
 Первый кодовый этап плана реализован в отдельной ветке `dev/ncm-tokenizer-eval-hardening`, основанной на актуальном `dev/ncm-russian-tokenizer` HEAD `36b94d3746b610a640cda1a85b168a48f57d0d66`. Открыт PR [#1 — Harden NCM токенизатор evaluation and обучение расписание](https://github.com/Teru3301/Diffusion-LM/pull/1) в `dev/ncm-russian-tokenizer`. PR открыт и не смержен; исходная рабочая ветка пока не изменена.
 
@@ -479,7 +479,7 @@ python scripts/evaluate_ncm_реконструкция.py \
 
 
 
-### 13.11. Полная validation-контрольная точка базовый вариант (2026-12-30)
+### 13.11. Полная валидация базового варианта (2026-12-30)
 
 Пользователь запустил новый aggregate evaluator на локальной CUDA/BF16 машине с контрольная точка `runs/ncm-russian-tokenizer-kmeans-5000/checkpoints/best.pt` (global step 4250), branch `dev/ncm-tokenizer-eval-hardening`, commit `5fb78fc0f61e395b12621b1ff4325bb4d2ebca73`.
 
@@ -612,7 +612,7 @@ python scripts/evaluate_ncm_реконструкция.py \
 На момент фиксации GitHub подтверждает для PR #1 состояние `open`, `merged=false`, `mergeable=true`; head — `dev/ncm-tokenizer-eval-hardening` на SHA `5fb78fc0f61e395b12621b1ff4325bb4d2ebca73`, base — `dev/ncm-russian-tokenizer`. По последней проверке оба относящихся к PR GitHub Actions runs (#25 push и #26 PR check) завершились успешно. PR остаётся открытым, не смержен. Этот PR и его CI — отдельные от GPU run artifacts; перед следующей кодовой работой всё равно перепроверить PR и актуальные branch HEADs.
 
 
-### 13.13. Завершение основного запуск обучения на global step 85 000 (2026-12-30)
+### 13.13. Завершение основного запуска обучения на шаге 85 000 (2026-12-30)
 
 Пользователь подтвердил завершение запланированного запуск обучения:
 - run directory: `runs/ncm-russian-tokenizer-kmeans-85000/`;
@@ -705,7 +705,7 @@ python scripts/evaluate_ncm_реконструкция.py \
 До получения полного validation не выбирать победителя только по quick metrics, не объявлять достижение 99% и не менять архитектуру. Если всей выборки best/latest результаты существенно расходятся с быстрая валидация, исследовать sample-selection bias и отдельно оценить качество реконструкций на фиксированных примерах. Все локальные контрольная точкаs, dataset, `metrics.jsonl` и evaluation JSON остаются локальными; в Git хранить только этот handoff/aggregate summary, не бинарные run artifacts.
 
 
-### 13.14. Сравнение префикс sampling на контрольных продолжениях до global step 100 000 (2026-12-30)
+### 13.14. Сравнение стратегий выбора префиксов при продолжении обучения до 100 000 шагов (2026-12-30)
 
 После полного validation базовый вариант на 85 000 пользователь провёл два отдельных продолжения от одного и того же контрольная точка `runs/ncm-russian-tokenizer-kmeans-85000/checkpoints/latest.pt` (step 85 000) до общего `global_step=100000`. Архитектура, токенизатор, dataset, модельная конфигурация, optimizer и расписаниеr settings были одинаковыми; run directories были раздельными.
 
@@ -718,12 +718,12 @@ python scripts/evaluate_ncm_реконструкция.py \
 - контрольная точкаs/logs в отдельных run directories.
 
 Два режима:
-- **legacy control:** `runs/ncm-russian-tokenizer-legacy-control-100k/`, strategy `legacy_nested_dropout`;
+- **контрольный вариант с исходной стратегией:** `runs/ncm-russian-tokenizer-legacy-control-100k/`, стратегия `legacy_nested_dropout`;
 - **uniform:** `runs/ncm-russian-tokenizer-balanced-prefix-100k/`, strategy `uniform`.
 
 Оба run завершились на step 100 000 без сообщённых ошибок. В control логах среднее `selected_levels` около 9.24 на последнем обучение window; в uniform run — около 6.74. Это согласуется с ожидаемыми средними уровнями для двух стратегий (~9 и 6.5).
 
-#### 13.14.1. Полная валидация control run: legacy 100k
+#### 13.14.1. Полная валидация контрольного запуска с исходной стратегией: legacy 100k
 
 Пользователь запустил `scripts/evaluate_ncm_reconstruction.py` с `--max-batches 0` на:
 - контрольная точка: `runs/ncm-russian-tokenizer-legacy-control-100k/checkpoints/latest.pt`;
@@ -758,7 +758,7 @@ python scripts/evaluate_ncm_реконструкция.py \
 
 Диагностика кодовых книг на полном split не показывают резкого collapse: использовано 187/512 кодов на L1, 501/512 на L8, 498/512 на L9, 486/512 на L10, 500/512 на L11 и 503/512 на L12. Для L12 perplexity = 184.108.
 
-#### 13.14.2. Сравнение полного validation для 85k, uniform 100k и legacy 100k
+#### 13.14.2. Сравнение полной валидации для 85k, uniform 100k и legacy 100k
 
 Все три полная валидация оценки относятся к одному валидационная выборка (3 654 sequences / 802 310 valid tokens). Сводные значения, сообщённые в этой экспериментальной серии:
 
@@ -804,7 +804,7 @@ python scripts/evaluate_ncm_реконструкция.py \
 Архитектурное решение по этому эксперименту пока не принимается. Сначала нужен полный validation mixed run и оценка по уровням trade-off.
 
 
-### 13.15. Завершение mixed legacy-uniform run на global step 100 000 (2026-12-30)
+### 13.15. Завершение запуска со смешанной стратегией legacy/uniform на шаге 100 000 (2026-12-30)
 
 Пользователь прислал полный хвост обучение log для run directory `runs/ncm-russian-tokenizer-legacy-uniform-mix20-100k/`. Run завершился сообщением `Training finished at step 100000`; созданные файлы:
 - `checkpoints/latest.pt`;
@@ -831,7 +831,7 @@ python scripts/evaluate_ncm_реконструкция.py \
 
 Значение среднего selected level подтверждает реализацию смеси: наблюдаемое 8.492 близко к ожидаемому 8.5 при 80% legacy dropout и 20% uniform префикс selection.
 
-#### 13.15.2. Quick-validation динамика
+#### 13.15.2. Динамика быстрой валидации
 
 Каждая validation-точка ниже рассчитана на 64 первых sequences / 14 410 valid tokens, не на полном валидационная выборка. Нельзя напрямую считать её полная валидация итогом.
 
@@ -884,12 +884,12 @@ python scripts/evaluate_ncm_reconstruction.py \
 Не менять архитектуру или hyperparameters до получения полная валидация mixed run. Все контрольная точкаs/logs/evaluation JSON остаются локальными; в Git фиксируется только агрегированное описание эксперимента.
 
 
-### 13.16. Полная валидация смешанного legacy-uniform run на global step 100 000 (2026-12-30)
+### 13.16. Полная валидация запуска со смешанной стратегией legacy/uniform на шаге 100 000 (2026-12-30)
 
 Пользователь завершил полный evaluation контрольная точка:
 - контрольная точка: `runs/ncm-russian-tokenizer-legacy-uniform-mix20-100k/checkpoints/latest.pt`;
 - стратегия: `legacy_uniform_mix`, `uniform_mixture_probability=0.2`;
-- metadata `latest.pt`: global step 100 000, epoch 5, `best_validation_loss=0.25053883661088805`;
+- метаданные `latest.pt`: шаг 100 000, эпоха 5, `best_validation_loss=0.25053883661088805`;
 - metadata `best.pt`: те же global step 100 000, epoch 5, значение `best_validation_loss`, strategy и mixture probability;
 - валидационная выборка: 3 654 sequences, 802 310 valid tokens, 1 827 batches;
 - device CUDA, BF16 autocast;
@@ -897,7 +897,7 @@ python scripts/evaluate_ncm_reconstruction.py \
 
 Оба контрольная точка metadata указывают на один и тот же global step. Это не доказывает побайтовую идентичность файлов или весов, но отдельная полная оценка `best.pt` по различию global step не требуется. Основная полная оценка ниже выполнена для `latest.pt`.
 
-#### 13.16.1. Полная валидация metrics по уровням
+#### 13.16.1. Метрики полной валидации по уровням
 
 | Level | CE | Точность токенов | Exact sequence accuracy |
 |---:|---:|---:|---:|
@@ -936,7 +936,7 @@ python scripts/evaluate_ncm_reconstruction.py \
 
 На финальном уровне используется 503 из 512 кодов; резкого collapse по used-code count не видно. Utilization и perplexity — разные характеристики распределения кодов, поэтому один used-code count не подтверждает равномерность назначений.
 
-#### 13.16.2. Сравнение полных validation результатов
+#### 13.16.2. Сравнение результатов полной валидации
 
 Сводная таблица использует одинаковый валидационная выборка — 3 654 sequences / 802 310 valid tokens:
 
@@ -969,7 +969,7 @@ Mixed 80/20 не превзошёл legacy control по главным фина�
 
 **Практическое решение:** сохранить legacy 100k как текущий лучший контрольный контрольная точка по L12. Не объявлять mixed стратегию улучшением и не менять архитектуру на основании этих трёх sampling runs. Для следующего исследования сначала определить, важнее ли отдельно улучшать промежуточные уровни при сохранении L12 или повышать L12 без потери ранней реконструкции; mean префикс CE использовать только вместе с по уровням CE/accuracy. Численные результаты и локальные evaluation JSON остаются на машине пользователя; бинарные контрольная точкаs и данные в Git не добавлять.
 
-### 13.17. Отдельная capacity-версия NCM с кодовая книга 4096 (2026-12-30)
+### 13.17. Отдельная версия NCM с увеличенной ёмкостью кодовой книги до 4096 элементов (2026-12-30)
 
 **Решение пользователя:** проверить увеличение размера каждого кодовая книга с 512 до 4096, сохранив текущую архитектуру и legacy_nested_dropout. Это отдельный эксперимент с обучением с нуля; контрольная точка модели с кодовая книга 512 несовместим по размерности и не должен передаваться через --resume.
 
@@ -1049,7 +1049,7 @@ Train loss снижается на этом раннем отрезке; при�
 
 Следующая контрольная точка — validation на шаге 1000 (quick, 32 batches), затем оценивать устойчивость кривой по дальнейшим контрольная точка. Не менять гиперпараметры на основании первых 600 шагов. Полную validation выполнить на `best.pt` после завершения run и сравнить с 512-кодовая книга базовый вариант на том же split. Пользовательские данные, контрольная точкаs, metrics и evaluation JSON остаются локальными и не коммитятся.
 
-#### 13.17.2. Завершение 4096-кодовая книга run и quick-validation результаты (2026-12-31)
+#### 13.17.2. Завершение запуска с кодовой книгой на 4096 элементов и результаты быстрой валидации (2026-12-31)
 
 Пользователь подтвердил конфигурацию из `runs/ncm-russian-tokenizer-codebook4096-100k/config.json`: 4096 кодов на каждом из 12 уровней; остальные параметры соответствуют плану раздела 13.17.
 
@@ -1066,7 +1066,7 @@ Quick-validation динамика (L12): step 1k 47.8279%, 10k 87.495%, 20k 91.8
 
 **Обязательный следующий шаг:** выполнить всей выборки evaluation отдельно для `best.pt` и `latest.pt`. `best.pt` ожидаемо сохранён на step 98 000 по минимальному quick-validation CE, `latest.pt` — финальный step 100 000. Сравнить оба с legacy 512 базовый вариант на 3654 sequences / 802310 valid tokens. Только эти полная валидация результаты позволят утверждать, дало ли увеличение кодовая книга улучшение; quick-validation 95.385% нельзя непосредственно сравнивать с legacy всей выборки 94.4986%.
 
-#### 13.17.3. Полная validation для кодовая книга 4096: best и latest (2026-12-31)
+#### 13.17.3. Полная валидация варианта с кодовой книгой на 4096 элементов: best и latest (2026-12-31)
 
 Пользователь выполнил отдельную полную evaluation для обоих контрольная точка через `scripts/evaluate_ncm_reconstruction.py`:
 
@@ -1114,7 +1114,7 @@ python scripts/evaluate_ncm_реконструкция.py \
 
 Для latest контрольная точка L12 CE = 0.238128, точность токенов = 95.1643%, точность совпадения всей последовательности = 2.3262%, mean префикс CE = 4.118377. Остальные по уровням значения и диагностика кодовых книг сохранены в локальном JSON пользователя; их не нужно дублировать в Git.
 
-##### Сравнение с полным validation legacy 512
+##### Сравнение с полной валидацией исходного варианта на 512 кодов
 
 Для legacy control 100k из раздела 13.16 на том же split зафиксированы L12 accuracy 94.4986%, L12 CE 0.246382, mean префикс CE 4.326365 и 7/3 654 exact sequences.
 
@@ -1127,7 +1127,7 @@ python scripts/evaluate_ncm_реконструкция.py \
 
 Таким образом, увеличение кодовая книга с 512 до 4096 подтвердило улучшение не только на быстрая валидация, но и на полном валидационная выборка. Это результат конкретного контролируемого run с сохранёнными остальными параметрами; он не доказывает, что 4096 является глобально оптимальным размером кодовая книга или что достигнута целевая accuracy 99%.
 
-##### Диагностика кодовых книг для best контрольная точка
+##### Диагностика кодовых книг для лучшей контрольной точки
 
 | Level | Assignments | Used codes / 4096 | Perplexity | Effective utilization |
 |---:|---:|---:|---:|---:|
@@ -1157,15 +1157,15 @@ python scripts/evaluate_ncm_реконструкция.py \
 
 Checkpoints, токенизатор/data artifacts и оба JSON остаются локальными; в Git фиксируется только текстовый экспериментальный отчёт. Эти полная валидация результаты предоставлены пользователем; локальное повторное выполнение evaluation или pytest со стороны ассистента не заявляется.
 
-#### 13.17.4. Промежуточные результаты learned L1, physical batch 16 (2026-12-31)
+#### 13.17.4. Промежуточные результаты обучаемого L1 при физическом размере пакета 16 (2026-12-31)
 
 Пользователь запустил новый scratch обучение с нуля после реализации learned L1 sampling/cascade в ветке `dev/ncm-learned-l1-sampling`. Результаты переданы в `config(1).json` и `metrics(1).jsonl`; обучение на момент последней записи продолжается.
 
 **Run и конфигурация**
 - run directory: `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/`;
 - scratch initialization, без resume; все 12 кодовая книгаs размера 4096 инициализированы k-means из 512 обучение batches, по 8192 vectors на каждый уровень;
-- physical batch size 16, gradient accumulation 2, effective optimizer batch 32;
-- CUDA + BF16 autocast; learning rate 3e-4, weight decay 0.01, warmup 1000, cosine floor 3e-5;
+- физический размер пакета — 16, накопление градиента — 2, эффективный размер пакета оптимизатора — 32;
+- CUDA + BF16 autocast; скорость обучения 3e-4, weight decay 0.01, прогрев 1 000 шагов, нижняя граница cosine schedule 3e-5;
 - EMA decay 0.9801; seed 42;
 - `legacy_nested_dropout`, `fine_drop_prob=0.5`, `fine_drop_min_keep=1`;
 - `learned_l1_sampling=true`, `learned_l1_cascade=true`, cascade base 4;
@@ -1174,7 +1174,7 @@ Checkpoints, токенизатор/data artifacts и оба JSON остаютс
 
 Последняя строка train log в предоставленном JSONL — global step 15 300 (epoch 8): train loss 3.0488, commitment loss 1.0731, mean selected levels 8.65, LR 2.8634e-4. Это не означает, что run завершён.
 
-##### Quick-validation: динамика
+##### Динамика быстрой валидации
 
 Все приведённые ниже validation events используют 512 sequences и 108 967 valid tokens. Это примерно 14.0% validation sequences и 13.6% validation tokens полного split, а не полная валидация.
 
@@ -1212,7 +1212,7 @@ Checkpoints, токенизатор/data artifacts и оба JSON остаютс
 
 Эти GPU обучение и validation результаты предоставлены пользователем. Ассистент не запускал обучение или evaluation на GPU пользователя и не утверждает, что полный validation уже выполнен.
 
-#### 13.17.5. Завершение learned L1 batch16 run: quick-validation итог (2026-12-31)
+#### 13.17.5. Завершение запуска обучаемого L1 с размером пакета 16: итог быстрой валидации (2026-12-31)
 
 Пользователь завершил scratch run `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/` на global step 100 000 и предоставил полный `metrics(2).jsonl`. JSONL содержит 1 147 валидных записей без ошибок парсинга: 1 000 train windows, 146 validation events и один final_validation. Последняя train запись: step 100 000, epoch 47, train loss 2.36291, LR 3e-5, commitment loss 1.04176. Последнее событие final_validation относится к step 100 000.
 
@@ -1253,7 +1253,7 @@ Step 75 215 имел максимальную точность совпаден�
 
 После step 75 000 устойчивого улучшения не наблюдается: final контрольная точка step 100 000 уступает по CE, точность токенов, точность совпадения всей последовательности и mean префикс CE. Это ограниченное свидетельство плато/небольшого отката на quick-validation subset, а не доказательство общей переобученности на полном split.
 
-##### По уровням результаты на лучшей quick-validation точке (step 75 000)
+##### Результаты по уровням в лучшей точке быстрой валидации (шаг 75 000)
 
 | Level | CE | Точность токенов | Кодовая книга used / 4096 | Perplexity |
 |---:|---:|---:|---:|---:|
@@ -1298,7 +1298,7 @@ Run обучался с physical batch 16, grad accumulation 2 (effective batch 
 
 Все обучение и validation результаты этого раздела предоставлены пользователем; ассистент не запускал GPU обучение или evaluation на машине пользователя.
 
-#### 13.17.6. Полная validation learned L1 batch16: сравнение с 4096 базовый вариант (2026-12-31)
+#### 13.17.6. Полная валидация обучаемого L1 с размером пакета 16: сравнение с базовым вариантом на 4096 кодов (2026-12-31)
 
 Пользователь выполнил полную evaluation обоих контрольная точка завершённого run `runs/ncm-russian-tokenizer-learned-l1-batch16-100k/` с помощью `scripts/evaluate_ncm_reconstruction.py`, `--max-batches 0`, CUDA/BF16, batch size 2. Обе оценки обработали все 1 827 batches, 3 654 validation sequences и 802 310 valid tokens. Таким образом, в отличие от раздела 13.17.5, следующие результаты являются всей выборки validation и сопоставимы с предыдущим 4096-кодовая книга базовый вариант на том же split.
 
@@ -1318,7 +1318,7 @@ Run обучался с physical batch 16, grad accumulation 2 (effective batch 
 
 Latest step 100 000 также лучше базовый вариант по всем четырём указанным метрикам, однако уступает best step 75 000: CE 0.045175 против 0.042394, точность токенов 98.7866% против 98.8868%, точность совпадения всей последовательности 11.5216% против 13.5742%, mean префикс CE 3.459217 против 3.453654. Для основного reference использовать `checkpoints/best.pt` (global step 75 000); сохранить `latest.pt` как отдельную точку сравнения.
 
-##### По уровням сравнение: previous 4096 best vs learned L1 best
+##### Сравнение по уровням: лучший вариант 4096 и лучший вариант обучаемого L1
 
 Оба набора ниже получены на одном полном валидационная выборка. Точность токенов:
 
@@ -1480,7 +1480,7 @@ GitHub Actions на текущем HEAD `5ee51f3b370f590c86295d49f564f3d5f972df7
 
 Пользователь решил ограничить оба следующих запуск обученияs 15 000 optimizer steps из-за высокой стоимости полного обучения. Оба эксперимента запускаются **с нуля**, без resume, с одинаковыми batch/EMA/K-means/optimizer/data/расписаниеr settings.
 
-### Историческая anchor-точка
+### Историческая опорная точка
 
 Предыдущий Learned-L1 run runs/ncm-russian-токенизатор-learned-l1-batch16-100k/ содержит quick-validation event на global step 15 043:
 - validation subset: 512 sequences / 108 967 valid tokens;
@@ -1510,7 +1510,7 @@ Train split содержит 68 767 chunks. При batch16 и drop-last DataLoad
 
 **Почему расписаниеr горизонт отделён от run cap:** предыдущий Learned-L1 обучение был запланирован на 100k steps. Если короткий run автоматически менял бы cosine горизонт на 15k, LR на step15k уже упал бы к floor, и сравнение с исторической точкой было бы некорректным. В экспериментальной ветке добавлен --расписание-steps 100000, чтобы остановить обучение на 15k, но сохранить тот же 100k LR curve. Старое поведение не меняется, если параметр оставить равным 0.
 
-### Эксперимент A — control без Learned L1
+### Эксперимент A — контрольный вариант без обучаемого L1
 
 - Learned L1 sampling: disabled.
 - Learned L1 cascade: disabled.
@@ -1535,7 +1535,7 @@ python scripts/train_ncm_токенизатор.py \
   --seed 42 --final-префикс-ce-weight 0
 ~~~
 
-### Эксперимент B — Learned L1 + auxiliary final-префикс CE
+### Эксперимент B — обучаемый L1 и дополнительный CE для последнего префикса
 
 - Learned L1 sampling: enabled.
 - Learned L1 cascade: enabled, base4.
@@ -1585,7 +1585,7 @@ Primary early сравнение: L12 CE, L12 точность токенов, �
 
 Оба scratch-запуска A и B завершены на global_step=15 000. Пользователь запустил полную реконструкция evaluation локально на CUDA с BF16. Приведённые ниже результаты получены с пользовательской машины; ассистент не запускал обучение или evaluation на GPU.
 
-### Run metadata и сопоставимый conditions
+### Метаданные запусков и сопоставимость условий
 
 | Параметр | A: no Learned L1 | B: Learned L1 + aux CE |
 |---|---:|---:|
@@ -1659,7 +1659,7 @@ CE и точность токенов на каждом уровне по рез
 
 B использует больше элементов L1 кодовая книга; на L12 оба варианта используют почти всю ёмкость. Это диагностическое наблюдение, не доказательство причинности.
 
-### Сопоставимый быстрая валидация и историческая anchor-точка
+### Сопоставление быстрой валидации и исторической опорной точки
 
 Для сопоставимости с прежними логами сохранены quick-validation результаты на тех же первых 512 sequences / 108 967 valid tokens:
 
@@ -1671,7 +1671,7 @@ B использует больше элементов L1 кодовая кни�
 
 На одинаковом quick subset B превосходит historical Learned-L1/no-aux anchor по L12 CE на 31.9%, точность токенов на 0.601 п.п. и точность совпадения всей последовательности на 3.125 п.п. Историческая точка — validation log, а не подтверждённый контрольная точка на step 15 043; historical всей выборки evaluation для этого шага отсутствует. Не сравнивать quick-subset и всей выборки абсолютные значения между собой.
 
-### Интерпретация и следующий сопоставимый ablation
+### Интерпретация и следующая сопоставимая абляция
 
 A vs B одновременно меняет два фактора: Learned L1 sampling/cascade и auxiliary final-L12 CE. Поэтому эта пара сама по себе не изолирует причинный вклад каждого фактора.
 
@@ -1719,7 +1719,7 @@ python scripts/train_ncm_токенизатор.py \
 
 Пользователь выполнил третий scratch run C и полная валидация на локальной CUDA машине. Обучение и evaluation не выполнялись ассистентом.
 
-### Конфигурация и обучение exposure
+### Конфигурация и объём обучения
 
 - Run directory: `runs/ncm-russian-tokenizer-learned-l1-no-auxce-batch16-15k/`.
 - Fresh обучение, завершён на global_step 15 000; latest контрольная точка: `checkpoints/latest.pt`; best контрольная точка: `checkpoints/best.pt`.
@@ -1753,7 +1753,7 @@ C против B (выключение auxiliary CE при сохранённо�
 - B повышает точность совпадения всей последовательности на 3.7767 п.п.; число полностью реконструированных последовательностей растёт с 185 до 323, примерно в 1.75 раза.
 - Mean префикс CE почти не меняется: C=3.80119489, B=3.79767414 (B лучше всего на 0.00352, около 0.093%).
 
-### CE на каждом уровне по полной validation
+### CE на каждом уровне по полной валидационной выборке
 
 | Level | A CE ↓ | C CE ↓ | B CE ↓ |
 |---:|---:|---:|---:|
@@ -1783,7 +1783,7 @@ C против B (выключение auxiliary CE при сохранённо�
 
 У C utilization и perplexity L1 близки к B (B: 780 entries, perplexity 292.38), а у A заметно ниже L1 activity (299 entries, perplexity 63.45). Это подтверждает, что C фактически использует Learned-L1 кодбук в схожем режиме с B; однако диагностика кодовых книг сами по себе не объясняют улучшение финальной реконструкции.
 
-### Итог трёх сопоставимый 15k runs
+### Итог трёх сопоставимых запусков по 15k шагов
 
 При приоритете финальной реконструкции предпочтительна конфигурация B (Learned L1 + auxiliary CE=1): она лучшая по L12 CE, точность токенов и точность совпадения всей последовательности среди A/B/C. При этом префикс CE у A ниже, а у B и C практически одинаковая. Результат C уточняет первоначальную гипотезу: Learned L1 сам по себе даёт умеренный выигрыш по L12 против A, а auxiliary CE даёт основную дополнительную прибавку B над C.
 
@@ -1793,20 +1793,20 @@ C против B (выключение auxiliary CE при сохранённо�
 
 Пользователь продолжил обучение run B (Learned L1 sampling + cascade base4 + `final_prefix_ce_weight=1`) из контрольная точка `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-15k/checkpoints/latest.pt` до global_step=30 000, сохранив continuation в отдельном каталоге `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-30k/`. Затем пользователь запустил full реконструкция evaluation на CUDA / BF16. GPU обучение и evaluation выполнялись пользователем, не ассистентом.
 
-### Обучение continuation
+### Продолжение обучения
 
 - Resume контрольная точка: B `latest.pt` at global_step=15 000.
 - Final global_step: 30 000 (добавлено ещё 15 000 optimizer steps).
 - Final run directory: `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-30k/`.
 - Architecture/config unchanged: vocab 16000, context256, embed256, 8 heads, энкодер0, декодер1, QK-Norm off, 12 levels, кодовая книгаs4096, EMA .9801, Learned L1 + cascade base4, fine-drop .5/min keep1.
-- Auxiliary final L12 CE weight = 1.0; AdamW betas .9/.999; physical batch16, accumulation2 (effective32); seed42; legacy nested dropout.
+- Вес дополнительного CE последнего уровня L12 равен 1.0; AdamW betas .9/.999; физический размер пакета 16, накопление градиента 2 (эффективный размер 32); seed 42; исходная стратегия nested dropout.
 - Расписаниеr горизонт remained 100 000 steps. At step30k LR = 0.00024675730776358497.
 - Обучение journal `metrics(4).jsonl`: 600 train records and 23 validation/final-validation records. At step30k: `examples_seen=959792`, `valid_tokens_seen=211292517`.
 - At initial B step15k: `examples_seen=479904`, `valid_tokens_seen=105648245`; continuation approximately doubled обучение exposure, with matching effective recipe.
 - Resume restores model, optimizer and расписаниеr state. The обучение script does not save/restore RNG states, so random sampling and shuffled batch sequence are not bitwise-continuous with an uninterrupted 30k run. The контрольная точка's weights/optimizer/расписаниеr did continue.
 - The 30k run's быстрая валидация log (512 sequences / 108 967 valid tokens) at step30k: L12 CE=0.03053205, точность токенов=99.2319%, точность совпадения всей последовательности=24.21875%, mean префикс CE=3.529059. This is a quick subset; primary result below is full split.
 
-### Полная валидация at step30k
+### Полная валидация на шаге 30k
 
 Checkpoint: `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-30k/checkpoints/latest.pt`.
 
@@ -1818,7 +1818,7 @@ Checkpoint: `runs/ncm-russian-tokenizer-learned-l1-prefixce1-batch16-30k/checkpo
 - L12 точность совпадения всей последовательности = 0.211548987 (21.1548987%; 773 / 3654 sequences).
 - Mean префикс CE = 3.597710970.
 
-### Сопоставимый полная валидация сравнение: B step15k vs B step30k
+### Сопоставление полной валидации: вариант B на шагах 15k и 30k
 
 | Metric | B at 15k | B at 30k | Change |
 |---|---:|---:|---:|
@@ -1850,7 +1850,7 @@ The error counts are derived from the reported всей выборки token acc
 
 CE improved from L2 through L12; L1 CE is essentially flat/slightly worse (7.94677 → 7.97067). Mean префикс CE nevertheless improved by 5.27%, so this continuation did not exhibit the earlier overall префикс-quality trade-off.
 
-### What the result says about the 99.9% target
+### Что результат говорит о цели точности 99.9%
 
 At 30k полная валидация the target gap is 0.8091 percentage points. The current error rate is about 0.9091%, while a 99.9% target permits 0.1%; reaching it requires reducing the remaining errors by approximately 89.0% (about 9.1× fewer errors than at 30k). The substantial continued improvement makes further обучение worthwhile, but this trajectory does not justify promising 99.9%. Generalization and the long-tail residual errors must be measured.
 
@@ -1872,7 +1872,7 @@ Recommended next контрольная точка: continue the same B recipe f
 - Обучение recipe: fresh scratch run, seed 42, BF16, physical batch 16, accumulation 2 (effective batch 32), AdamW betas 0.9/0.999, LR 3e-4, weight decay 0.01, warmup 1000, cosine расписаниеr горизонт 100000, run cap 15000, EMA 0.9801, K-means init 512 batches × 16 = 8192 calibration sequences, legacy nested dropout, auxiliary final-префикс CE weight 1.0.
 - Основное отличие от B — включённый QK-Norm; размер модели, глубина декодер, batch, optimizer, loss, sampling, quantizer и обучение budget оставлены прежними.
 
-### Обучение journal
+### Журнал обучения
 
 Загруженный журнал `metrics(5).jsonl` содержит:
 - 600 train records, 21 validation records и 1 final-validation record.
@@ -1882,7 +1882,7 @@ Recommended next контрольная точка: continue the same B recipe f
 - Финальная быстрая валидация из обучение log охватывает 512 sequences / 108967 valid tokens: L12 CE 0.0741122960, точность токенов 98.4399%, точность совпадения всей последовательности 13.0859%, mean префикс CE 3.71433943.
 - В просмотренных 600 train records не обнаружено нечисловых или бесконечных float-значений. Это проверка метрик в журнале, не отдельное утверждение о формальной проверке каждого внутреннего tensor на каждом шаге.
 
-### Полная валидация at step 15k
+### Полная валидация на шаге 15k
 
 Пользователь выполнил `scripts/evaluate_ncm_reconstruction.py` для `checkpoints/latest.pt`:
 - Split: validation; 229 batches, 3654 sequences, 802310 valid tokens.
@@ -1987,7 +1987,7 @@ D имеет ниже CE на уровнях L2–L9; B — на L1 и L10–L12
 
 Продолжение с 30k до 52k дало улучшение на всех четырёх основных полная валидация метриках. Это поддерживает вывод, что на данном отрезке обучение продолжало улучшать реконструкция; однако один run/seed не доказывает дальнейшую монотонность и не позволяет экстраполировать результат до 100k.
 
-### Диагностика кодовых книг at step 52k
+### Диагностика кодовых книг на шаге 52k
 
 На полном валидационная выборка:
 - L1: 420 / 4096 entries used (10.25%), perplexity 104.73, effective utilization 2.56%.
@@ -2030,7 +2030,7 @@ D имеет ниже CE на уровнях L2–L9; B — на L1 и L10–L12
 
 B recipe: vocab 16,000; physical batch 16; gradient accumulation 2 (nominal effective batch 32); seed 42; BF16; AdamW betas 0.9/0.999; LR 3e-4; weight decay 0.01; warmup 1,000; cosine расписание горизонт 100,000; minimum LR 3e-5; EMA decay 0.9801; K-means initialization 512 batches × 16 = 8192 calibration sequences; legacy nested dropout with fine-drop 0.5/min keep 1; Learned L1 sampling and cascade base 4; auxiliary final-префикс CE weight 1.0; QK-Norm OFF; embed 256; 8 heads; энкодер layers 0; декодер layers 1; dropout 0.1.
 
-### NCM-128 hierarchy and model configuration
+### Иерархия NCM-128 и конфигурация модели
 
 Выбранное расписание позиций:
 
@@ -2048,7 +2048,7 @@ B recipe: vocab 16,000; physical batch 16; gradient accumulation 2 (nominal effe
 
 Это контролируемый перенос лучшего русского recipe, а не утверждение, что эти параметры доказанно оптимальны для context 128. Оригинальный TinyStories VQ-VAE действительно использует context 128 и указанную иерархию; официальные reference параметры при этом отличаются (384d, 6 heads, dropout 0.3, QK-Norm ON, EMA decay 0.95), поэтому их не смешивать с первым сопоставимый эксперимент.
 
-### Сопоставимый token-exposure protocol
+### Сопоставимый протокол по числу обработанных токенов
 
 B/15k обработал 105,648,245 валидных обучение tokens. При том же physical batch 16 и context 128 в одном optimizer step будет обрабатываться примерно вдвое меньше токенов. Поэтому для сопоставимого exposure планируется:
 
@@ -2060,7 +2060,7 @@ B/15k обработал 105,648,245 валидных обучение tokens. �
 
 Относительная точка cosine расписание совпадает: B/15k при warmup 1k/горизонт 100k соответствует NCM-128/30k при warmup 2k/горизонт 200k.
 
-### Code реализация
+### Реализация кода
 
 Кодовая ветка: `dev/ncm-tokenizer-128`, base `dev/ncm-reconstruction-99-9-study` (base SHA `b75d893deb50693ee2f96f9d5de827618f2237ce`), текущий записанный HEAD на момент добавления раздела: `c3f2c7bda5ff95927d044ed0def5bb22e587311c`.
 
@@ -2072,7 +2072,7 @@ B/15k обработал 105,648,245 валидных обучение tokens. �
 3. `prepare_ncm_data.py` получил `--tokenizer-path` и `--tokenizer-metadata`. При reuse он не обучает новый BPE, загружает и копирует исходный токенизатор, проверяет dataset revision, vocabulary, source split/language, validation ratio, shuffle seed/buffer, article limit и special-token IDs. Новый output dir не должен перезаписывать исходные данные.
 4. Добавлен `scripts/evaluate_ncm_articles.py`: evaluator повторно проходит тот же детерминированный article stream и на уровне статей split, а каждую статью режет по context конкретного контрольная точка. Это даёт сопоставимые full-article CER/WER и exact-article accuracy для B/15k и NCM-128, даже когда количество и длина chunks различаются. Evaluator проверяет контрольная точка/data provenance.
 
-### Commands for the локальный запуск пользователя
+### Команды для локального запуска пользователя
 
 Подготовка контекста 128 с повторным использованием BPE из исходного контекста 256:
 
@@ -2147,7 +2147,7 @@ python scripts/evaluate_ncm_articles.py \
 
 **Сравнение cautions:** всей выборки token CE/accuracy use the same underlying source articles and BPE token IDs, so they remain primary chunk-level metrics. Chunk точность совпадения всей последовательности is not directly comparable because each sequence represents a different amount of text at context 128. На уровне статей CER/WER and exact-article accuracy are the primary context-agnostic сравнение. Keep the historical B контрольная точкаs/results unchanged.
 
-### Validation and статус
+### Проверка и статус
 
 GitHub Actions run 53013233453 for HEAD `c3f2c7bda5ff95927d044ed0def5bb22e587311c` completed successfully: compileall passed and pytest **68 passed**. Earlier failed runs were from intermediate commits before the L1 расписание and provenance-test fixes; they are superseded by this successful HEAD run.
 
@@ -2180,7 +2180,7 @@ GitHub Actions run 53013233453 for HEAD `c3f2c7bda5ff95927d044ed0def5bb22e587311
 
 Оба final validation events оценивают ровно 512 sequences и 60 154 valid tokens. Следовательно, validation sample size и число токенов совпадают; это значительно более прямое сравнение, чем сравнение с B/15k из §13.25. Однако 512 sequences — только subset, не полный валидационная выборка из 3 654 sequences.
 
-### Итоговые метрики на step 30k
+### Итоговые метрики на шаге 30k
 
 | Метрика | D256 | D384 | Лучше |
 |---|---:|---:|---|
@@ -2227,13 +2227,13 @@ D384 показывает ниже CE на каждом из L1–L11, но те
 
 D384 имеет ниже кодовая книга perplexity и effective utilization на каждом из 12 уровней в этом sample. При этом число активных entries на L12 практически одинаково (3047 против 3050), поэтому это не свидетельство коллапса финального кодовая книга. Скорее, assignments у D384 распределены менее равномерно. L1 остаётся слабым по utilization в обеих конфигурациях; у D384 показатели L1 ещё ниже.
 
-### Лучшие validation snapshots и выбор контрольная точка
+### Лучшие снимки валидации и выбор контрольной точки
 
 По обучение journal у D256 минимальный наблюдавшийся `val_final_ce` был на step 27 916: 0.05903718, точность токенов 98.60358%, точность совпадения всей последовательности 23.04688%, mean префикс CE 3.83922. Последний step-30k snapshot имеет CE 0.06513291 и точность совпадения всей последовательности 24.60938%.
 
 У D384 лучший зафиксированный `val_final_ce` пришёлся на step 30 000 и равен 0.06875104. Не смешивать best quick-validation snapshot D256 на step 27 916 с last контрольная точка D384 на step 30 000 при сравнении latest контрольная точкаs. Эти значения получены на быстрая валидация subset и не заменяют полная валидация.
 
-### На уровне статей evaluation: best контрольная точкаs
+### Оценка на уровне статей: лучшие контрольные точки
 
 После обучение journals пользователь запустил `scripts/evaluate_ncm_articles.py` для обоих best контрольная точкаs. Результаты представлены в локальных файлах:
 - D256: `128_d256_article-validation-best.json`; контрольная точка `best.pt`, `global_step=27916`.
@@ -2249,7 +2249,7 @@ D384 имеет ниже кодовая книга perplexity и effective utili
 
 Важно: сравниваются best контрольная точкаs с разными global steps: D256 — 27 916, D384 — 30 000. Это сравнение выбранных best контрольная точка каждого run, не synchronized-step сравнение.
 
-#### На уровне статей metrics by префикс
+#### Метрики на уровне статей для каждого префикса
 
 | Level | Metric | D256 | D384 | Better |
 |---:|---|---:|---:|---|
@@ -2269,9 +2269,9 @@ D384 имеет ниже кодовая книга perplexity и effective utili
 
 L8 and L11: D384 wins on all four на уровне статей error metrics. At L11 the gap is meaningful on this validation stream: corpus WER is lower by 2.814 percentage points, corpus CER by 1.289 p.p.
 
-L12: the result is mixed. D256 has 70 072 character edits vs 74 121 for D384 (4 049 fewer); corpus CER is lower by 0.14377 p.p. and mean article CER by 0.07574 p.p. D256 reconstructs 136/1 016 articles exactly (13.3858%) vs 124/1 016 (12.2047%) for D384 — 12 more exact articles, a 1.1811 p.p. advantage.
+Результат для L12 неоднозначен. У D256 — 70 072 символьные ошибки против 74 121 у D384 (на 4 049 меньше); CER по всему корпусу ниже на 0.14377 процентного пункта, а средний CER по статьям — на 0.07574 п.п. D256 точно восстанавливает 136 из 1 016 статей (13.3858%) против 124 из 1 016 (12.2047%) у D384: на 12 статей больше, преимущество 1.1811 п.п.
 
-D384 has 16 840 word edits vs 16 849 for D256 — only 9 fewer across 387 490 reference words. Corpus WER difference is just 0.00232 p.p., effectively a tie at this scale. Mean article WER favours D384 by 0.08794 p.p. Corpus WER weights all reference words globally, while mean article WER gives each article equal weight; their slight direction difference is possible because article lengths and per-article error rates vary.
+У D384 — 16 840 словесных ошибок против 16 849 у D256, то есть всего на 9 меньше из 387 490 эталонных слов. Разница WER по корпусу составляет лишь 0.00232 п.п., что на таком масштабе практически означает ничью. Средний WER по статьям лучше у D384 на 0.08794 п.п. Корпусный WER взвешивает все эталонные слова совместно, тогда как средний WER по статьям придаёт каждой статье одинаковый вес; небольшое расхождение направлений возможно из-за различной длины статей и частоты ошибок.
 
 The на уровне статей result refines the chunk-level quick-validation result: D384's stronger intermediate префиксes carry through clearly at L8/L11, but they do not yield a clear L12 article реконструкция advantage. At L12, D256 is stronger on character-level fidelity and exact whole-article recovery, while word-level fidelity is essentially tied.
 
@@ -2293,7 +2293,7 @@ The на уровне статей result refines the chunk-level quick-validati
 
 Эта стратегия относится к текущему NCM токенизатор эксперимент path. Она **не реализует CDLM Diffusion Декодер, semantic merge или cyclic refinement** и не меняет общую архитектуру CDLM, описанную в разделах 3–4.
 
-### Согласованный обучение protocol
+### Согласованный протокол обучения
 
 **Stage 1 — continuous autoэнкодер, без квантайзера**
 
@@ -2324,7 +2324,7 @@ input -> pretrained Encoder -> continuous features
 - Консоль во время Stage 1 печатает validation точность токенов и sequence accuracy. Во время Stage 2 печатаются точность токенов финального (полного) уровня, sequence accuracy финального уровня и `mean_prefix_token_accuracy`.
 - `val_final_token_accuracy` агрегируется по всем непаддинговым токенам финального уровня. `val_mean_prefix_token_accuracy` — невзвешенное арифметическое среднее точность токенов отдельных уровней иерархии (каждый уровень имеет одинаковый вес); метрика нужна для общей оценки качества префиксов, но не заменяет точность финального уровня.
 
-### D384 initial configuration
+### Начальная конфигурация D384
 
 Стартовая конфигурация переносит NCM-128-D384 recipe из §13.25–13.26, не смешивая эксперимент с дополнительным изменением архитектуры:
 
@@ -2359,7 +2359,7 @@ These are initial defaults for the controlled first run, not proven optimal valu
 - Code branch: `dev/ncm-d384-two-stage-training`.
 - Trainer: `scripts/train_ncm_two_stage.py`.
 - Tests: `tests/test_ncm_two_stage_training.py`.
-- CI: `.github/workflows/ncm-tokenizer-checks.yml` runs the existing compileall + full pytest workflow for this branch.
+- CI: `.github/workflows/ncm-tokenizer-checks.yml` запускает для этой ветки существующие проверки compileall и полный набор pytest.
 - Initial реализация commit: `78893afb20b0d9deb28482002f550e599f14dc4e`.
 - Follow-up test-hardening commit: `c958a08b02b9f3214e5d733664d3597f4d9d9731`.
 - Validation accuracy output commit: `daf51493088d1eb04c3aab8bab4a0c0514242fe1`.
@@ -2367,9 +2367,9 @@ These are initial defaults for the controlled first run, not proven optimal valu
 - Expected output root: `runs/ncm-russian-tokenizer-128-d384-two-stage/`; separate Stage-1 and Stage-2 контрольная точкаs and metrics are kept under `stage1/` and `stage2/`.
 - Stage-2 контрольная точка stores the standard `model`, `config`, and `data_metadata` fields used by the existing NCM evaluation scripts, together with the source Stage-1 контрольная точка path and обучение provenance.
 
-### Reproducible command
+### Команда для воспроизведения
 
-With the NCM-128 dataset already prepared and the project virtual environment active:
+Когда набор данных NCM-128 уже подготовлен и виртуальное окружение проекта активировано:
 
 ```bash
 source .venv/bin/activate
@@ -2383,15 +2383,15 @@ python scripts/train_ncm_two_stage.py \
 
 The script also exposes individual CLI options for both stages, optimizer, warmup/расписание, calibration, evaluation, and model dimensions. Do not start Stage 2 from an arbitrary or differently configured контрольная точка; the trainer uses the best Stage-1 контрольная точка produced in the same run and validates configuration equality before transfer.
 
-After completion, evaluate Stage-2 `best.pt` and `latest.pt` with the existing `scripts/evaluate_ncm_reconstruction.py` and `scripts/evaluate_ncm_articles.py`, comparing against the existing one-stage D384 run using the same dataset metadata / article stream. Preserve all earlier run artifacts.
+После завершения оценить `best.pt` и `latest.pt` этапа 2 с помощью существующих `scripts/evaluate_ncm_reconstruction.py` и `scripts/evaluate_ncm_articles.py`, сравнив результаты с имеющимся одноэтапным запуском D384 на тех же метаданных набора данных и том же потоке статей. Все артефакты предыдущих запусков сохранить.
 
-### Validation статус and открытые вопросы
+### Статус проверки и открытые вопросы
 
 The реализация and CPU smoke coverage are committed. The smoke test exercises continuous Stage 1, strict weight transfer, sequential k-means calibration, one Stage-2 optimizer step, evaluation, and контрольная точка writing. GitHub Actions for the current реализация commits were still running when this section was first recorded; update this статус with the final CI result. No full model обучение or GPU run has been started by the assistant.
 
 Open empirical questions:
 1. Does continuous warm-up improve final L12 реконструкция and/or intermediate префикс реконструкцияs after quantization?
-2. Does Stage-1 duration 15k provide a useful initialization, or does it overfit / constrain the latent geometry?
+2. Даёт ли обучение этапа 1 в течение 15k шагов полезную инициализацию или оно приводит к переобучению/ограничивает геометрию латентного пространства?
 3. Is the initial sequential k-means calibration sample enough for stable L1 and later residual кодовая книгаs?
 4. How do token exposure and total compute compare to the one-stage 30k D384 базовый вариант? Report Stage-1 and Stage-2 exposure separately as well as cumulative exposure.
 5. Does joint Stage-2 optimization preserve useful continuous latent structure, and which of `best.pt` / `latest.pt` is best on the full chunk-level and на уровне статей validation streams?
@@ -2448,7 +2448,7 @@ Gaussian не является uniform distribution. Более того, Gaussi
 Задача относится к NCM-128-D384 two-stage токенизатор эксперимент path. Она не реализует и не утверждает архитектуру CDLM Diffusion Декодер, semantic merge или cyclic refinement. Изменения кода и обучение recipe выполняются только после отдельного согласования.
 
 
-### Реализация Stage 2 — initial реализация
+### Реализация этапа 2 — первоначальный вариант
 
 Кодовая реализация первой экспериментальной версии находится в отдельной ветке:
 
@@ -2476,7 +2476,7 @@ CLI для Stage 2:
 
 **Проверки:** GitHub Actions run #73 для commit `85cd9d1510fb7e7105220fdf36354b5079fc99f7` завершился success: compileall и полный pytest прошли, включая тесты Gaussian regularizer, padding mask, accumulator, straight-through gradient path и Stage-2 smoke run с обеими Gaussian losses. После этого добавлена возможность Stage-2-only запуска с существующим Stage-1 контрольная точка; GitHub Actions run #75 для commit `fca6c87d55684a226617b53c9903c3db34d0bed7` завершился success (run #75: dependency installation, compileall и полный pytest). Полноценное обучение на GPU и оценка реальных NCM контрольная точкаs ещё не проводились. Успешный CPU smoke/CI не доказывает улучшение Gaussian geometry или downstream model quality.
 
-### Реализация Stage 1 — Gaussian ablations before quantization
+### Реализация этапа 1 — абляции гауссовской регуляризации до квантования
 
 Отдельная реализация Stage-1 экспериментов находится в ветке:
 
@@ -2573,7 +2573,7 @@ L_{\text{residual}}=\sum_{l=1}^{12}\lambda_l L_{\text{Gaussian}}(r_l).
 - При конфликте целей уменьшать или отключать residual-регуляризацию раньше, чем жертвовать качеством финального \(Z_{12}\) и реконструкция.
 - Измерить, какие уровни действительно выигрывают от дополнительного ограничения. Не требовать, чтобы все 12 уровней обязательно стали одинаково Gaussian.
 
-### Этап 3 — полное distribution matching и альтернативный adapter
+### Этап 3 — полное согласование распределений и альтернативный адаптер
 
 Если moment regularization заметно улучшает mean/covariance, но распределение всё ещё далеко от Gaussian по форме, отдельно рассмотреть MMD или Sliced Wasserstein Distance между эмпирическими векторами и образцами из стандартного Gaussian для \(Z_{12}\). Для residual-векторов использовать отдельные level-specific сравнения и target scales.
 
@@ -2807,7 +2807,7 @@ python scripts/evaluate_ncm_articles.py \
 
 Ramp-up завершён к концу каждой стадии (`gaussian_ramp_factor = 1.0`). На Stage 1 correlation-компонент присутствует в диагностическом логе, но выключен из целевая функция. На Stage 2 residual Gaussian loss остаётся нулевым; регуляризуется только финальный Z12.
 
-### Stage 1 — continuous autoэнкодер
+### Этап 1 — непрерывный автоэнкодер
 
 Validation на последнем шаге 15,000:
 
@@ -2825,7 +2825,7 @@ Validation на последнем шаге 15,000:
 
 За Stage 1 обработано 480,000 примеров и 56,948,556 valid tokens. По validation-метрикам Stage 1 достигает практически идеальной реконструкции на данном split; среднее латентов близко к нулю, средняя дисперсия — к target variance 1.
 
-### Stage 2 — quantized NCM
+### Этап 2 — квантованный NCM
 
 Сравнение последнего validation и лучшего наблюдавшегося validation-контрольная точка среди записанных проверок:
 
@@ -2897,7 +2897,7 @@ Gaussian диагностика на последней проверке (step 3
 До получения EXP-3 не объявлять победителя между двумя вариантами и не менять задним числом зафиксированные метрики EXP-2.
 
 
-## 13.31. Результаты NCM Gaussian EXP-3 — Stage 1 decorrelation + Stage 2 final Z12 (2027-01-01)
+## 13.31. Результаты NCM Gaussian EXP-3 — декорреляция на этапе 1 и финальный Z12 на этапе 2 (2027-01-01)
 
 ### Источники и воспроизводимость
 
@@ -2915,7 +2915,7 @@ Run directory: `runs/ncm-gaussian-exp3-stage1-correlation-stage2-final/`.
 
 Разложение train loss согласуется с предусмотренной конфигурацией EXP-3: Stage-1 decorrelation weight 0.05 при выключенных mean/variance целевая функция; Stage-2 final Z12 weight 0.1 при residual weight 0.0. В частности, на последнем Stage-1 train event raw correlation component 0.00248618 даёт train Gaussian loss 0.00012431 при коэффициенте 0.05. В Stage 2 на последнем train event contribution final Gaussian loss согласуется с коэффициентом 0.1. Числа lambda следует окончательно сверить с локальным `config.json`, который не входил в переданные файлы; здесь записана проверка по loss decomposition, а не содержимое config.json.
 
-### Stage 1 — continuous validation
+### Этап 1 — проверка непрерывного представления
 
 На step 15 000:
 | Метрика | EXP-3 |
@@ -2932,7 +2932,7 @@ Run directory: `runs/ncm-gaussian-exp3-stage1-correlation-stage2-final/`.
 
 Mean и variance диагностика вычисляются и записываются, хотя в EXP-3 эти компоненты не являются активными Stage-1 loss terms. По сравнению с EXP-2 Stage 1 сохраняет практически идеальную реконструкцию, но latent mean RMS заметно выше; это ожидаемо при decorrelation-only целевая функция и не означает ошибку реализации.
 
-### Stage 2 — best observed validation и last validation
+### Этап 2 — лучшая наблюдавшаяся и последняя валидация
 
 Лучший по final L12 CE среди 30 validation snapshots — step 27 000. На нём также наблюдается максимальная точность совпадения всей последовательности среди поздних точек обучение journal.
 
@@ -2951,7 +2951,7 @@ Mean и variance диагностика вычисляются и записыв
 
 На best-CE validation sample (60 154 tokens) точность токенов соответствует приблизительно 863 ошибочным токенам. Это оценка числа ошибок, округлённая из агрегированной accuracy.
 
-### Stage 2 — по уровням реконструкция на step 27 000
+### Этап 2 — реконструкция по уровням на шаге 27 000
 
 Все показатели ниже рассчитаны на одном validation subset: 512 sequences / 60 154 valid tokens. Ошибки по каждому уровню — округление `(1 - token_accuracy) × 60 154`.
 
@@ -2970,7 +2970,7 @@ Mean и variance диагностика вычисляются и записыв
 | L11 | 0.795916 | 79.2632% | 12 474 | 0.3906% |
 | L12 | 0.065835 | 98.5653% | 863 | 24.2188% |
 
-### Диагностика кодовых книг — best step 27 000
+### Диагностика кодовых книг — лучший результат на шаге 27 000
 
 Размер каждого кодовая книга — 4096 entries. Validation subset — тот же набор из 512 sequences.
 
@@ -3003,7 +3003,7 @@ Mean и variance диагностика вычисляются и записыв
 
 Предварительное наблюдение: EXP-3 улучшает mean префикс CE относительно базовый вариант и EXP-2 в их best-CE точках; EXP-2 имеет наивысшую записанную точность совпадения всей последовательности; базовый вариант имеет наименьший записанный L12 CE. Это разные критерии и не дают единственного победителя.
 
-### Сравнение кодовая книга utilization EXP-2 vs EXP-3 на step 30 000
+### Сравнение использования кодовых книг EXP-2 и EXP-3 на шаге 30 000
 
 EXP-2 values взяты из §13.30; EXP-3 — из последнего validation event в предоставленном JSONL. Сопоставление на одинаковой validation sample и одинаковом шаге.
 
@@ -3036,7 +3036,7 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 **Итог:** EXP-3 обучен на полном запланированном бюджете. Результаты по уровням реконструкция и диагностика кодовых книг внесены в этот раздел. До получения отсутствующих базовый вариант/EXP-2 журналов выводы по каждому из 12 уровней для всех трёх двухстадийных экспериментов остаются неполными.
 
 
-## 13.32. Сравнение one-stage NCM-128-D384 с двухстадийными Gaussian runs (2027-01-01)
+## 13.32. Сравнение одноэтапного NCM-128-D384 с двухэтапными Gaussian-запусками (2027-01-01)
 
 ### Назначение сравнения
 
@@ -3057,7 +3057,7 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 
 Вариант A взят из §13.26: run `runs/ncm-russian-tokenizer-128-d384-learned-l1-prefixce1-batch16-30k/`. Его финальный validation — 512 sequences / 60 154 valid tokens, step 30 000. Вариант B — предварительный двухстадийный базовый вариант из §13.28. Варианты C и D — EXP-2 (§13.30) и EXP-3 (§13.31).
 
-### Сводные метрики — лучший доступный validation snapshot
+### Сводные метрики — лучший доступный снимок валидации
 
 | Метрика | A: one-stage D384 | B: two-stage no Gaussian | C: EXP-2 | D: EXP-3 |
 |---|---:|---:|---:|---:|
@@ -3091,7 +3091,7 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 
 Для Stage-1 decorrelation leader используется меньшая off-diagonal correlation component: EXP-3 0.00256578 против EXP-2 0.00299770. Для Stage-1 variance component, напротив, EXP-2 ниже: 0.00056101 против EXP-3 0.00699391. Для Stage-2 финального Z12 EXP-2 имеет меньший total moment loss, variance component и variance closer to 1; EXP-3 имеет немного меньшие mean RMS и correlation component. Следовательно, Gaussian moment диагностика не дают одного победителя по всем свойствам.
 
-### По уровням CE: one-stage D384 vs EXP-3
+### CE по уровням: одноэтапный D384 и EXP-3
 
 | Level | A: one-stage D384 CE ↓ | D: EXP-3 CE ↓ (27k) | Лидер по известным значениям |
 |---:|---:|---:|---|
@@ -3121,7 +3121,7 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 
 Не интерпретировать максимальное utilization/perplexity как универсальную победу. Это описание распределения assignment frequencies на validation subset, а не прямая мера количества полезной информации или качества восстановления.
 
-### Интерпретация: что добавило two-stage обучение
+### Интерпретация: что дало двухэтапное обучение
 
 Сравнение A vs B показывает:
 - Two-stage базовый вариант имеет лучший записанный L12 CE: 0.065086 против 0.06875104 у one-stage D384.
@@ -3247,9 +3247,9 @@ CE для L1 высок, а точность полного совпадения
 
 Ключевой скачок локализован на L1: RMS остатка после понижения разрешения составляет примерно 2.6e5–3.2e5, тогда как входы L2–L12 находятся в диапазоне примерно 0.30–0.81. После вычитания обученного вклада остаток L1 снова имеет обычный масштаб — около 1.036 RMS. Значит, огромный вход L1 преобразуется в вклад обычного масштаба до того, как остаточный поток переходит к L2.
 
-#### Length-bucket energy reduction
+#### Снижение энергии по диапазонам длины
 
-Values are energy reduction by length buckets 001–032, 033–064, 065–096 and 097–128, respectively.
+Значения показывают снижение энергии для диапазонов длины 001–032, 033–064, 065–096 и 097–128 соответственно.
 
 | Level | BEST: 001–032 | BEST: 033–064 | BEST: 065–096 | BEST: 097–128 | LATEST: 001–032 | LATEST: 033–064 | LATEST: 065–096 | LATEST: 097–128 |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -3268,7 +3268,7 @@ Values are energy reduction by length buckets 001–032, 033–064, 065–096 an
 
 Снижение энергии на L1 очень мало во всех диапазонах длины (а в самом длинном диапазоне контрольной точки BEST оно немного отрицательное). На остальных уровнях иерархии изменения заметно больше, особенно на L12.
 
-### 13.33.4. Learned L1 parameter and диагностика кодовых книг
+### 13.33.4. Параметры обучаемого L1 и диагностика кодовых книг
 
 Все проверенные параметры имеют конечные значения. При анализе контрольных точек были выведены RMS и максимальное абсолютное значение каждого обучаемого параметра выборки.
 
@@ -3308,7 +3308,7 @@ Values are energy reduction by length buckets 001–032, 033–064, 065–096 an
 | conv.weight | 0.0295071 | 1.00452 | 0.0294951 | 1.00492 |
 | conv.bias | 0.0332720 | 0.115310 | 0.0333504 | 0.120029 |
 
-### 13.33.5. Intermediate L1 activation magnitudes
+### 13.33.5. Амплитуды промежуточных активаций L1
 
 Пользователь добавил измерения непосредственно в фактический forward path контрольных точек BEST и LATEST и снял значения допустимых активаций после каждой операции.
 
@@ -3346,7 +3346,7 @@ Values are energy reduction by length buckets 001–032, 033–064, 065–096 an
 
 **Correction to an earlier диагностический printout:** an initial ad-hoc script computed downsample/кодовая книга RMS with a denominator inconsistent with the number of valid L1 scalar values. The corrected values are those in the intermediate activation tables above and the поток остатка tables in §13.33.3: for BEST L1 downsample RMS is approximately 256 557, code-vector RMS approximately 92 318; for LATEST approximately 329 480 and 101 700. A later aggregate диагностический that averaged the one L1 vector across batch/token dimensions printed 23 568.9 / 8 524.7 and 29 465.2 / 10 698.3; those are not directly comparable because its denominator counts the original sequence token positions. Prefer the per-L1-vector RMS from the instrumented path when comparing against L2–L12.
 
-### 13.33.6. ResidualPhi cancellation geometry
+### 13.33.6. Геометрия взаимной компенсации ResidualPhi
 
 Отдельная диагностика на полной валидационной выборке измерила фактический выход свёртки и его связь с увеличенными в разрешении кодовыми векторами L1.
 
@@ -3372,7 +3372,7 @@ Values are energy reduction by length buckets 001–032, 033–064, 065–096 an
 
 Это прямое и убедительное свидетельство того, что модель выучила взаимную компенсацию, а не просто косвенный вывод по RMS параметров. Однако само по себе оно не объясняет, почему оптимизация выбрала именно такое решение, и не доказывает, что все входы вне данной валидационной выборки ведут себя так же.
 
-### 13.33.7. Counterfactual A — bypass ResidualPhi
+### 13.33.7. Контрфактический вариант A — отключение ResidualPhi
 
 В тесте только на этапе инференса для L1 на всей валидационной выборке установили `phi.ratio = 0.0`, тем самым вернув кодовые векторы после повышения разрешения без изменений. Веса не изменялись и не сохранялись.
 
@@ -3404,7 +3404,7 @@ Values are energy reduction by length buckets 001–032, 033–064, 065–096 an
 
 Отключение ResidualPhi катастрофически ухудшает не только L1, но и все накопленные префиксы, а также итоговую реконструкцию. Это опровергает упрощённое исправление «отключить ResidualPhi». Декодер и последующие уровни иерархии обучались с преобразованным вкладом L1 и не переносят такую прямую замену при инференсе.
 
-### 13.33.8. Counterfactual B — replace ResidualPhi with a scaled identity
+### 13.33.8. Контрфактический вариант B — замена ResidualPhi масштабированным тождественным преобразованием
 
 Во втором тесте только на этапе инференса на всей валидационной выборке функцию forward для ResidualPhi на L1 заменили на `scale * x`, используя наблюдавшиеся для каждой контрольной точки отношения RMS:
 
@@ -3473,7 +3473,7 @@ Differences versus the original контрольная точка:
 
 Этот тест опровергает и второе упрощённое исправление: замену ResidualPhi скалярным ослаблением, выбранным только для совпадения RMS.
 
-### 13.33.9. Consolidated интерпретация
+### 13.33.9. Общая интерпретация результатов
 
 Наблюдения позволяют сделать следующие выводы; при этом важно отделять непосредственно измеренные факты от причинной интерпретации.
 
@@ -3482,8 +3482,8 @@ Differences versus the original контрольная точка:
 1. The input to L1 learned downsampling has ordinary энкодер scale (RMS approximately 1.05), but the four learned downsampling layers amplify it to an L1 vector RMS of approximately 256 557 at BEST and 329 480 at LATEST.
 2. The L1 кодовая книга inherits an enormous embedding scale (RMS 220 269 / 263 830), while L2, L8 and L12 кодовая книгаs remain at ordinary scale.
 3. Learned upsampling returns L1 vectors to RMS approximately 1.68 / 1.66.
-4. ResidualPhi convolution output is almost exactly anti-aligned with its input (cosine approximately -0.995); central diagonal weights are approximately -1 and other measured kernel components are small.
-5. The final ResidualPhi output is only approximately 5.1–5.2% of the upsampled RMS.
+4. Выход свёртки ResidualPhi почти точно направлен противоположно входу (косинусное сходство около -0.995); центральные диагональные веса близки к -1, а остальные измеренные компоненты ядра малы.
+5. Итоговый выход ResidualPhi составляет лишь около 5.1–5.2% от RMS сигнала после повышения разрешения.
 6. Отключение ResidualPhi разрушает реконструкцию. Замена на масштабированную скалярную единичную функцию сохраняет итоговую реконструкцию L12, но резко ухудшает реконструкцию L1 и промежуточных префиксов.
 
 **Интерпретация:**
@@ -3494,7 +3494,7 @@ Differences versus the original контрольная точка:
 - Высокий CE на L1 сам по себе не доказывает, что уровень не используется. Контрфактические тесты показывают, что выученное преобразование L1 важно для накопленной иерархии, хотя RMS его вклада невелик.
 - Сходное поведение BEST и LATEST указывает, что это устойчивое выученное свойство итоговых контрольных точек EXP-2, а не отдельный численный всплеск на одном шаге сохранения.
 
-### 13.33.10. What is not established yet
+### 13.33.10. Что пока не установлено
 
 1. We have not proved whether the cascade's extreme gain is caused primarily by the реконструкция целевая функция, commitment/straight-through gradients, EMA кодовая книга adaptation, the learned upsampler, interaction with ResidualPhi, or their combination.
 2. We have not computed singular values/operator norms of each downsampling layer or isolated channel-wise gains and activation distributions at every обучение контрольная точка.
@@ -3502,73 +3502,73 @@ Differences versus the original контрольная точка:
 4. These экспериментs do not establish that the L1 scale itself harms downstream use of final Z12; no downstream model evaluation has been reported.
 5. No architecture/code fix has been implemented or tested as part of this диагностический record.
 
-### 13.33.11. Next диагностический/эксперимент direction
+### 13.33.11. Следующее направление диагностики и экспериментов
 
 Прежде чем менять архитектуру обучения, сохраните исходные контрольные точки EXP-2 как неизменяемые опорные версии. Следующее контролируемое исследование должно отдельно проверить:
 
-1. **Downsampling conditioning:** quantify per-layer operator/spectral gain, channel-wise output RMS and gradient norms; inspect how the cascade weights evolve during Stage 2.
-2. **Parameterization stability:** test a minimally invasive bounded-gain or normalized downsampling parameterization, keeping the rest of the recipe fixed.
+1. **Условия работы понижающего каскада:** измерить операторное/спектральное усиление каждого слоя, RMS выхода по каналам и нормы градиентов; проверить, как веса каскада меняются в ходе этапа 2.
+2. **Устойчивость параметризации:** проверить минимально инвазивную параметризацию понижения разрешения с ограниченным усилением или нормализацией, не меняя остальные условия эксперимента.
 3. **ResidualPhi role:** preserve the learned transform initially; do not simply set `ratio=0` or replace it with a scalar attenuation. If changing its parameterization, compare префикс реконструкция and final L12 metrics.
 4. **Сопоставимый reобучение:** change one factor at a time, retain identical data, seed, calibration, optimizer, расписание and evaluation split, and report all 12 префикс metrics plus final реконструкция.
-5. **Downstream validation:** evaluate the final Z12 with the intended downstream model before concluding that reducing L1 internal scale is beneficial.
+5. **Проверка в последующей модели:** оценить итоговый Z12 с предполагаемой downstream-моделью, прежде чем заключать, что уменьшение внутреннего масштаба L1 полезно.
 
 Решение о реализации пока не принято. Имеющиеся данные поддерживают дальнейшее исследование и стабилизацию обучаемого каскада L1 с сохранением полезной геометрии ResidualPhi, а не бездумное отключение блока на этапе инференса.
 
 
 
-## 13.34. EXP-2 L1 cascade normalization — реализация for controlled Stage-2 reобучение (2027-01-01)
+## 13.34. Нормализация каскада L1 в EXP-2 — реализация для контролируемого переобучения этапа 2 (2027-01-01)
 
 ### Решение and реализация статус
 
 После диагностики L1 в §13.33 реализовать первое контролируемое изменение архитектуры: добавить два варианта нормализации, уже присутствующие в исходном обучаемом каскаде L1 проекта HazyResearch NCM, сохранив обученные свёртки понижения и повышения разрешения, а также обученное преобразование ResidualPhi.
 
 - Code branch: `dev/ncm-exp2-l1-cascade-norm`.
-- Base code branch / commit: `dev/ncm-stage1-gaussian-ablation` at `82af706e39085c43fccdb79c9fc1de5cb27e3082`.
+- Базовая кодовая ветка и коммит: `dev/ncm-stage1-gaussian-ablation`, `82af706e39085c43fccdb79c9fc1de5cb27e3082`.
 - Реализация commit: `89756b880b3c6c069021f8af47677372792f2272`.
 - CI trigger commit: `80e394057d05d771d87a68363e48ee1fd116bfdf`.
-- Upstream reference: `HazyResearch/ncm`, `models/quant.py`, source commit `d1acbf2acbac25a790b6c178a9aad1a7e32580a4`.
-- Reference helpers: `_cascade_norm(D) = GroupNorm(8, D, affine=False)`, `_make_cascaded_down_l1(... inter_norm, final_norm)`, and `_make_cascaded_up_l1(... inter_norm)`.
+- Исходный внешний проект: `HazyResearch/ncm`, файл `models/quant.py`, исходный коммит `d1acbf2acbac25a790b6c178a9aad1a7e32580a4`.
+- Использованные функции-образцы: `_cascade_norm(D) = GroupNorm(8, D, affine=False)`, `_make_cascaded_down_l1(... inter_norm, final_norm)` и `_make_cascaded_up_l1(... inter_norm)`.
 
-### Exact normalization semantics
+### Точное устройство нормализации
 
-For the cascade strides `[4, 4, 4, 2]` in the D384 / context-128 / L1=1 configuration:
+Для шагов каскада `[4, 4, 4, 2]` в конфигурации D384 / context-128 / L1=1:
 
-- **Intermediate downsample normalization:** insert `GroupNorm(8, 384, affine=False)` before each downsampling Conv1d stage after the first.
+- **Промежуточная нормализация при понижении разрешения:** вставлять `GroupNorm(8, 384, affine=False)` перед каждым слоем понижающей `Conv1d`, начиная со второго.
 - **Final downsample normalization:** insert one `GroupNorm(8, 384, affine=False)` after the last downsampling Conv1d and before L1 кодовая книга assignment.
-- **Intermediate upsample normalization:** insert `GroupNorm(8, 384, affine=False)` before each ConvTranspose1d stage after the first.
-- No normalization is inserted before the first downsampling or first upsampling layer.
-- No normalization is inserted after the last upsampling layer.
-- The convolutional weights retain their existing average-pooling / repeat-expansion initialization.
-- Both options affect only the learned multi-stage cascade. With the cascade disabled they are not inserted, matching upstream option semantics.
+- **Промежуточная нормализация при повышении разрешения:** вставлять `GroupNorm(8, 384, affine=False)` перед каждым слоем повышающей `ConvTranspose1d`, начиная со второго.
+- Перед первым слоем понижения и первым слоем повышения разрешения нормализация не вставляется.
+- После последнего слоя повышения разрешения нормализация не вставляется.
+- Веса свёрток сохраняют существующую инициализацию на основе усредняющего pooling / повторения и расширения.
+- Оба параметра влияют только на обучаемый многоэтапный каскад. Если каскад отключён, эти слои не добавляются — в соответствии с семантикой исходной реализации.
 
 The реализация names the settings `learned_l1_cascade_norm` and `learned_l1_cascade_norm_final`. The general `NCMTokenizerConfig` defaults both to false to preserve existing configurations; the two-stage EXP trainer defaults both to true for this new run. CLI overrides `--no-learned-l1-cascade-norm` and `--no-learned-l1-cascade-norm-final` are available.
 
-### Compatibility
+### Совместимость
 
 1. GroupNorm использует `affine=False`, поэтому не добавляет обучаемых параметров или сохраняемых буферов. Однако вставка GroupNorm внутрь `nn.Sequential` меняет числовые индексы последующих слоёв Conv/ConvTranspose и, следовательно, имена ключей в `state_dict` при переключении нормализации. Существующие контрольные точки Stage 2 необходимо создавать по их собственным сохранённым конфигурациям: в старых контрольных точках EXP-2 оба флага выключены, а в новом запуске с нормализацией оба включены. Нельзя загружать веса Stage 2 со строгой проверкой между этими двумя различными структурами.
 2. Старые контрольные точки Stage 1 созданы до появления этих двух полей конфигурации. Проверка переноса в Stage 2 игнорирует только эти два поля нормализации, относящиеся исключительно к квантователю, и по-прежнему строго сравнивает все остальные значения конфигурации перед копированием `state_dict` энкодера и декодера. Это безопасно, поскольку Stage 1 содержит только веса энкодера и декодера, но не квантователь Stage 2.
 3. The normalization flags are recorded in `config.json` and Stage-2 контрольная точка metadata.
-4. ResidualPhi architecture and ratio 0.5 are unchanged. No inference-time bypass or scalar replacement is used.
+4. Архитектура ResidualPhi и коэффициент ratio 0.5 не меняются. Отключение блока или его замена скаляром при инференсе не используется.
 5. The Stage-1 Энкодер/Декодер weights from EXP-2 may be reused because they are structurally identical and the new normalization affects only the Stage-2 quantizer.
 
-### Files changed
+### Изменённые файлы
 
-- `cdlm/ncm_tokenizer/config.py`: two config fields and GroupNorm dimension validation.
-- `cdlm/ncm_tokenizer/quantizer.py`: upstream-compatible cascade norm module and insertion points.
+- `cdlm/ncm_tokenizer/config.py`: два поля конфигурации и проверка размерности для GroupNorm.
+- `cdlm/ncm_tokenizer/quantizer.py`: модуль нормализации каскада, совместимый с исходной реализацией, и места его вставки.
 - `cdlm/ncm_tokenizer/model.py`: pass config fields into the quantizer.
-- `scripts/train_ncm_tokenizer.py`: propagate optional fields through config construction.
-- `scripts/train_ncm_two_stage.py`: enable both flags by default for this trainer, serialize them, and permit legacy Stage-1 transfer.
-- `tests/test_ncm_tokenizer.py`: check module order, normalization properties, normalized output scale, and absence of GroupNorm state tensors.
+- `scripts/train_ncm_tokenizer.py`: передача необязательных полей при создании конфигурации.
+- `scripts/train_ncm_two_stage.py`: включение обоих флагов по умолчанию для этого обучающего скрипта, их сохранение в конфигурации и поддержка переноса старых весов этапа 1.
+- `tests/test_ncm_tokenizer.py`: проверка порядка модулей, свойств нормализации, масштаба нормализованного выхода и отсутствия тензоров состояния у GroupNorm.
 - `tests/test_ncm_two_stage_training.py`: check old Stage-1 контрольная точка transfer and trainer defaults/overrides.
-- `.github/workflows/ncm-tokenizer-checks.yml`: include the new branch in push and pull-request filters.
+- `.github/workflows/ncm-tokenizer-checks.yml`: добавление новой ветки в фильтры событий push и pull request.
 
-### Tests and verification
+### Тесты и проверка
 
 GitHub Actions workflow `NCM tokenizer checks`, job `cpu-tests`, was triggered for commit `80e394057d05d771d87a68363e48ee1fd116bfdf`. `compileall` passed and pytest reported 79 passed / 1 failed. The only failure was an over-strict test assertion that expected identical `state_dict` key names across sequential layouts; the inserted parameter-free GroupNorm modules correctly shift numeric child indices. This test assertion was corrected in follow-up code commit `f1622cb16867c602ffda2641e4d04a78b51a86fc`; the follow-up CI run must be checked before declaring the suite green. The follow-up CI run for commit `f1622cb16867c602ffda2641e4d04a78b51a86fc` also reached 79 passed / 1 failed; that remaining failure was only an overly tight unit-RMS tolerance (`0.9999786` vs. `1.0`, tolerance `1e-5`). The assertion was relaxed to `5e-5` in commit `5b32efe973cbff73e27dc4aa796ac23701616951`. Its new CI run (`53154862363`) had started and was still in dependency installation at the time of this update. That final run completed successfully for commit `5b32efe973cbff73e27dc4aa796ac23701616951`: `compileall` passed and the full pytest suite reported **80 passed in 4.02s** (GitHub Actions run #79).
 
 No GPU обучение, k-means calibration on the user's machine, полная валидация evaluation, or на уровне статей evaluation has been run by the assistant. Those remain локальный пользовательский steps.
 
-### Stage-2-only reобучение command
+### Команда переобучения только этапа 2
 
 Reuse the original EXP-2 Stage-1 best контрольная точка, create a new run directory, and start Stage 2 from a fresh model / fresh кодовая книгаs / fresh optimizer:
 
@@ -3599,13 +3599,13 @@ This intentionally skips Stage 1 and reuses its контрольная точк�
 
 After обучение, evaluate `$NEW_RUN/stage2/checkpoints/best.pt` and `latest.pt` on the complete валидационная выборка (`--max-batches 0`) with `scripts/evaluate_ncm_reconstruction.py` and run `scripts/diagnose_ncm_residual_flow.py`. Compare against both original EXP-2 контрольная точкаs using the same full split and диагностический definitions. Keep all original EXP-2 контрольная точкаs immutable.
 
-### Launch-time metadata bug fix (2027-01-01)
+### Исправление ошибки метаданных при запуске (2027-01-01)
 
-The first user launch failed before Stage 1/Stage 2 work began while constructing `config.json`: the Python metadata dictionary used JSON's lowercase literal `false` for the `affine` field, causing `NameError: name 'false' is not defined`. Fixed in code commit `f8378204f74ac8567a92d70d850041e159cc8a5b` by using Python `False`; `json.dumps` serializes it to JSON `false` as intended.
+Первый запуск пользователя завершился ошибкой до начала работы этапов 1 и 2 при создании `config.json`: в словаре метаданных Python для поля `affine` использовался JSON-литерал в нижнем регистре `false`, что вызвало `NameError: name 'false' is not defined`. Ошибка исправлена в коммите кода `f8378204f74ac8567a92d70d850041e159cc8a5b` заменой на Python-значение `False`; функция `json.dumps` сериализует его в JSON `false` как требуется.
 
 Execution order shows `args.run_dir.mkdir(...)` happens before config serialization, while stage контрольная точка loading / k-means / обучение happen after it. Since the failure happened during argument evaluation for `Path.write_text(json.dumps(...))`, `config.json` was not written and обучение did not start. The only expected residue is the newly-created empty run root. Use `rmdir` (which refuses to delete a non-empty directory) before retrying; do not recursively delete it.
 
-The fix commit triggered CI run `53155849888`; at the time of this documentation update, the `cpu-tests` job was queued/in progress. The preceding full test run on parent code commit `5b32efe973cbff73e27dc4aa796ac23701616951` passed: compileall and **80 pytest tests**.
+Исправляющий коммит запустил проверку CI `53155849888`; на момент этой записи задание `cpu-tests` находилось в очереди или выполнялось. Предыдущий полный запуск тестов на родительском коммите кода `5b32efe973cbff73e27dc4aa796ac23701616951` завершился успешно: compileall и **80 тестов pytest**.
 
 ### Критерии успеха and интерпретация
 
@@ -3621,9 +3621,9 @@ This is the first controlled normalization эксперимент, not yet a pro
 
 
 
-## 13.35. EXP-2 L1-normalized Stage-2 обучение results (2027-01-01)
+## 13.35. Результаты обучения этапа 2 EXP-2 с нормализацией L1 (2027-01-01)
 
-### Run provenance and configuration
+### Происхождение запуска и конфигурация
 
 The normalized L1-cascade ablation completed successfully on the user's GPU. Stage 1 was reused from the original EXP-2 контрольная точка; only Stage 2 was trained from scratch.
 
@@ -3641,7 +3641,7 @@ The normalized L1-cascade ablation completed successfully on the user's GPU. Sta
 - K-means initialization: 512 calibration batches, 8,192 vectors per level, кодовая книга size 4,096 (10 iterations by trainer default).
 - Stage 1 was not retrained. The Stage-2 model, кодовая книгаs and optimizer were newly initialized; the original Stage-2 EXP-2 контрольная точка was not resumed.
 
-### K-means calibration RMS
+### RMS после калибровки K-means
 
 The initial residual vectors presented to K-means were at ordinary scale across all levels:
 
@@ -3662,7 +3662,7 @@ The initial residual vectors presented to K-means were at ordinary scale across 
 
 This is a major contrast with the original unnormalized EXP-2's trained L1 cascade / кодовая книга scales measured in the \(10^5\) range. It confirms that the normalized path starts calibration at a sensible scale. These are **initialization-time residual RMS values**, not post-обучение activation or кодовая книга RMS measurements; post-диагностика обучения remain required.
 
-### Periodic validation trajectory
+### Динамика периодической валидации
 
 The trainer defaults to evaluating 32 validation batches every 1,000 steps. With batch size 16 and the validation loader in deterministic order, the numbers below describe the first 512 validation sequences, not the complete 6,771-sequence / 424-batch валидационная выборка used by the earlier full evaluation. Treat this table as a обучение-curve subset only.
 
@@ -3708,7 +3708,7 @@ Trainer's completion summary:
 
 The new run wrote `stage2/checkpoints/best.pt` and `stage2/checkpoints/latest.pt`. The logged final CE is lower than every earlier 1k контрольная точка in the reported subset, so the final step 30,000 is expected to be the BEST контрольная точка; verify the saved `global_step` from the контрольная точкаs during evaluation rather than assuming.
 
-### Post-обучение диагностический commands
+### Диагностические команды после обучения
 
 Run the following from the main repository directory on the same branch. These commands do not modify контрольная точкаs.
 
@@ -3786,7 +3786,7 @@ done
 
 The реконструкция evaluator processes the complete валидационная выборка (`--max-batches 0`) and records контрольная точка `global_step`, final CE, all префикс metrics, точность токенов and точность совпадения всей последовательности. The поток остатка script also processes all validation batches and saves one JSON per контрольная точка. The токенизатор диагностический uses the same deterministic 64-batch shuffled обучение subset per контрольная точка and prints кодовая книга usage/perplexity, input RMS and кодовая книга geometry. The last диагностический is a representative кодовая книга sample, not the complete обучение set.
 
-### Интерпретация at this stage
+### Интерпретация на этом этапе
 
 1. **Initialization scale:** the k-means residual RMS values are all approximately 0.48–1.00, indicating the new normalization prevents the initial L1 path from entering the old extreme-scale regime.
 2. **Learning curve:** the periodic 512-sequence subset improves from CE 1.69763 at step 1,000 to 0.06193 at step 30,000; точность токенов reaches 98.65%, and subset точность совпадения всей последовательности reaches 25.59%.
@@ -3795,9 +3795,9 @@ The реконструкция evaluator processes the complete валидаци
 
 
 
-## 13.36. L1 cascade GroupNorm — полная валидация and диагностика кодовых книг (2027-01-01)
+## 13.36. GroupNorm в каскаде L1 — полная валидация и диагностика кодовых книг (2027-01-01)
 
-### Run provenance and completeness
+### Происхождение и полнота данных запуска
 
 The user completed the previously requested three диагностический groups for the original EXP-2 and the L1-normalized EXP-2 контрольная точкаs:
 
@@ -3842,7 +3842,7 @@ Both normalized BEST and LATEST report global step 30,000 and the same printed �
 
 The normalized run therefore improves the measured полная валидация реконструкция, not just the earlier 512-sequence обучение-time subset. The сравнение uses the best available контрольная точкаs at different global steps (29k vs 30k), so it is a best-контрольная точка сравнение rather than a synchronized-step ablation.
 
-### L1 residual scale and cascade диагностика
+### Масштаб остатка L1 и диагностика каскада
 
 Полная валидация поток остатка output:
 
@@ -3855,11 +3855,11 @@ The normalized run therefore improves the measured полная валидаци
 | L1 кодовая книга perplexity | 239.71 | 246.31 | **107.49** |
 | Validation L1 codes used | 578 | 629 | **110** |
 
-The scale anomaly is removed: the first-level downsampled residual now has RMS 1.0 instead of approximately 2.6e5–3.2e5. The residual stream after L1 remains around 1.036 RMS, similar to the original run.
+Аномалия масштаба устранена: RMS остатка после понижения разрешения на первом уровне теперь равен 1.0 вместо примерно 2.6e5–3.2e5. Остаточный поток после L1 остаётся около 1.036 RMS, как и в исходном запуске.
 
 However, L1 кодовая книга utilization/perplexity has deteriorated substantially. On полная валидация, only 110 of 4,096 entries are selected for the normalized model, compared with 577–629 entries for the original контрольная точкаs. The normalized L1 assignment perplexity falls to approximately 107.5 from approximately 240–246.
 
-### Train-sample кодовая книга and effective-rank диагностика
+### Кодовая книга на обучающей выборке и диагностика эффективного ранга
 
 On the same deterministic 1,024-sequence обучение sample:
 
@@ -3888,9 +3888,9 @@ The first controlled outcome is positive for реконструкция and nume
 
 This is evidence of a separate L1 representational/кодовая книга concentration problem after scale stabilization. It is not yet proof that EMA itself caused the concentration: the available outputs do not include the stored EMA count/sum distributions, the обучение-time trajectory of кодовая книга updates, or per-channel activations at each cascade operation. The random-кодовая книга базовый вариант is a reference, not a quality target.
 
-Do not disable ResidualPhi or replace it with a scalar identity as an inference-time intervention. The counterfactual results in §13.33 show that such substitutions are not compatible with the trained cumulative hierarchy.
+Не отключать ResidualPhi и не заменять его скалярным тождественным преобразованием при инференсе. Контрфактические результаты в §13.33 показывают, что такие замены несовместимы с обученной накопленной иерархией.
 
-### Next диагностический реализация
+### Реализация следующего диагностического инструмента
 
 A read-only script was added:
 
@@ -3899,15 +3899,15 @@ A read-only script was added:
 - Current code HEAD at this update: `a6952a6b4cf2d475af59a89e9b3407b8d0db091a`.
 - Script addition: `c8b54eba286355e191735941147b9385f08ac1a4`.
 - Follow-up fixes: `52bce1654f9b444cdc198c270d63d877d03f3c85`, `5cb33eb1533ab6a17ac986e49f5513ffce7a2aeb`, `a6cbaa673a7d086cb48316581ec62f1b37532060`, `a6952a6b4cf2d475af59a89e9b3407b8d0db091a`.
-- Tests: `tests/test_ncm_l1_cascade_diagnostics.py` (effective-rank bounds, rank-1 detection, activation-stat aggregation).
+- Тесты: `tests/test_ncm_l1_cascade_diagnostics.py` (границы эффективного ранга, обнаружение ранга 1, агрегация статистики активаций).
 
 The script loads контрольная точкаs in evaluation/inference mode and does not update model parameters, кодовая книгаs, EMA state or контрольная точкаs. It reports:
 - RMS, sampled p99 absolute activation, эффективный ранг, per-channel RMS spread and RMS gain after every Conv1d / GroupNorm / ConvTranspose1d child in the learned down/up cascades;
-- convolution weight/bias RMS, diagonal/off-diagonal weight RMS, kernel sizes and strides;
+- RMS весов и смещений свёрток, RMS диагональных и внедиагональных весов, размеры ядер и шаги свёртки;
 - L1 кодовая книга embedding norm quantiles, near-zero entry count, centered RMS and эффективный ранг;
 - EMA count quantiles, low-count entry counts and EMA sum RMS;
 - validation assignment counts, perplexity and zero-assignment entries;
-- pre/post ResidualPhi RMS, cosine between its input and convolution output, and relative norm of conv(x)+x.
+- RMS до и после ResidualPhi, косинусное сходство входа и выхода свёртки, а также относительная норма `conv(x)+x`.
 
 Run the диагностический against all four existing контрольная точкаs; separate labels create separate JSON reports:
 
@@ -3939,21 +3939,21 @@ echo "L1 cascade diagnostics completed: $DIAG"
 
 This is a полная валидация, inference-only pass. It can take longer than the 64-batch токенизатор sample because the default `--max-batches 0` means all 424 validation batches. Preserve the existing run directories and all контрольная точкаs.
 
-### Решение gate after the next диагностический
+### Критерии принятия решения после следующей диагностики
 
 Before changing architecture or starting another full запуск обучения, inspect:
 
 1. Whether activations lose эффективный ранг abruptly at a specific GroupNorm/Conv stage, especially the final downsample GroupNorm on length-1 vectors.
 2. Whether the L1 кодовая книга `ema_count` distribution contains many near-zero entries or whether embeddings are near-zero despite non-negligible EMA counts.
 3. Whether кодовая книга entries are unused on validation because of geometry/nearest-neighbor assignments, or because EMA state itself collapsed.
-4. Whether the upsampling cascade and ResidualPhi preserve the normalized L1 signal without a new cancellation or gain pathology.
+4. Сохраняют ли каскад повышения разрешения и ResidualPhi нормализованный сигнал L1 без новой патологии взаимной компенсации или усиления.
 
 Do not change optimizer, EMA decay, restart threshold, GroupNorm placement, ResidualPhi or кодовая книга initialization together. Use the stage-wise диагностический to select one narrowly controlled follow-up эксперимент.
 
 
-## 13.37. Stage-wise L1 cascade diagnosis — rank collapse and EMA dead-code evidence (2027-01-01)
+## 13.37. Поэтапная диагностика каскада L1 — схлопывание ранга и признаки мёртвых кодов EMA (2027-01-01)
 
-### Inputs and scope
+### Входные данные и границы анализа
 
 The user supplied all four полная валидация JSON reports generated by scripts/diagnose_ncm_l1_cascade.py:
 
@@ -3966,7 +3966,7 @@ All four reports cover the same валидационная выборка: 6,771
 
 After removing only the label and контрольная точка-path metadata, the normalized BEST and LATEST JSON reports are identical in all measured fields. This establishes identical диагностический outputs, but not byte-for-byte контрольная точка identity. Original BEST and LATEST have small, expected differences.
 
-### Энкодер output is not the source of the rank collapse
+### Выход энкодера не является источником схлопывания ранга
 
 | Metric | Original BEST | Normalized BEST |
 |---|---:|---:|
@@ -3975,7 +3975,7 @@ After removing only the label and контрольная точка-path metadat
 
 The энкодер representations are therefore very similar in scale and эффективный ранг. The large divergence begins inside the learned L1 downsampling cascade, not at the энкодер output.
 
-### Downsampling cascade: the rank divergence begins at the second convolution
+### Каскад понижения разрешения: расхождение ранга начинается на второй свёртке
 
 The per-stage activation objects in each JSON report contain split-wide accumulated statistics. The table below uses those global activation RMS/effective-rank values and computes the aggregate RMS gain as current-stage RMS divided by the preceding stage RMS.
 
@@ -4005,11 +4005,11 @@ The per-stage activation objects in each JSON report contain split-wide accumula
 
 The first downsampling convolution already reduces эффективный ранг sharply in both runs (7.45 old vs 10.58 normalized). The critical divergence is the next operation: the original second Conv1d raises rank from 7.45 to 24.88 while greatly amplifying the activations; the normalized second Conv1d instead maps rank 11.38 to only 3.46. Later normalized stages recover some rank, but the final L1 vector reaches only 16.98 / 384, versus 175.96 / 384 in the original BEST.
 
-This means the final GroupNorm at sequence length one is not the only, nor the earliest, rank bottleneck: the severe restriction is already visible at the second convolution (length 8), after the first inter-stage GroupNorm.
+Это означает, что финальная GroupNorm при длине последовательности 1 — не единственное и не самое раннее узкое место ранга: сильное ограничение уже видно на второй свёртке (длина 8), после первой межслойной GroupNorm.
 
-The normalized downsampling Conv1d weights are also much more diagonal-dominant than the original ones. For example, the normalized down.02.Conv1d has diagonal weight RMS 0.2525 vs off-diagonal RMS 0.0320; the original second Conv1d has 0.7674 vs 0.3278. This is a useful parameter-geometry observation, not proof by itself that diagonal dominance caused the rank reduction.
+Веса нормализованной понижающей Conv1d также значительно сильнее ориентированы на диагональ, чем исходные. Например, у нормализованной `down.02.Conv1d` RMS диагональных весов равен 0.2525 против 0.0320 для внедиагональных; у исходной второй Conv1d значения равны 0.7674 и 0.3278. Это полезное наблюдение о геометрии параметров, но само по себе оно не доказывает, что именно диагональное преобладание вызвало снижение ранга.
 
-### L1 кодовая книга: EMA underflow and dead embeddings are directly visible
+### Кодовая книга L1: непосредственно наблюдаются недостаток точности EMA и мёртвые векторы
 
 | Metric | Original BEST | Original LATEST | Normalized BEST/LATEST |
 |---|---:|---:|---:|
@@ -4031,7 +4031,7 @@ This is strong direct evidence that the final L1 кодовая книга conta
 
 The exact one-to-one count match (3,986 near-zero embeddings, zero validation assignments and EMA counts below 0.01) strongly associates the normalized кодовая книга's unused entries with near-underflow EMA state. The static контрольная точкаs do not reveal the exact обучение step at which each entry died, nor prove whether the initiating factor was the low-rank input distribution, EMA decay, кодовая книга initialization, or their interaction.
 
-### Upsampling cascade and ResidualPhi
+### Каскад повышения разрешения и ResidualPhi
 
 **Normalized EXP-2 BEST**
 
@@ -4046,11 +4046,11 @@ The exact one-to-one count match (3,986 near-zero embeddings, zero validation as
 | GroupNorm | 32 | 0.986891 | 1.05 |
 | ConvTranspose1d | 128 | 0.086208 | 18.23 |
 
-The original BEST upsampler starts from RMS 92,827.77 and rank 123.88; its four transposed-convolution outputs have RMS 8,407.99, 674.17, 38.9187 and 1.68602, with sampled ranks 139.84, 147.81, 129.67 and 103.13, respectively.
+Исходный модуль повышения разрешения BEST начинает с RMS 92 827.77 и ранга 123.88; RMS выходов его четырёх транспонированных свёрток равны 8 407.99, 674.17, 38.9187 и 1.68602, а оценённые ранги — 139.84, 147.81, 129.67 и 103.13 соответственно.
 
 The normalized upsampler starts from a much smaller and lower-rank кодовая книга input (RMS 0.7009, rank 13.94). Its эффективный ранг drops to 1.47 at length 8 and approximately 1.05 at length 32, then the final transposed convolution returns a rank estimate of 18.23 while reducing RMS to 0.0862. This is a second concentration point downstream of the кодовая книга.
 
-The ResidualPhi behavior also changes materially, even though its ratio remains 0.5:
+Поведение ResidualPhi также существенно меняется, хотя коэффициент ratio остаётся равным 0.5:
 
 | Metric | Original BEST | Normalized BEST/LATEST |
 |---|---:|---:|
@@ -4064,7 +4064,7 @@ The original контрольная точкаs exhibit near-Identity cancellati
 
 The ResidualPhi RMS/cosine values in the supplied JSON are arithmetic averages of per-batch metrics, not exact token-weighted global aggregates. The updated диагностический script now accumulates squared norms and dot products across all valid scalars for exact split-wide RMS/cosine/relative-error estimates. This changes aggregation precision, not the qualitative conclusion above.
 
-### Интерпретация and next controlled эксперимент
+### Интерпретация и следующий контролируемый эксперимент
 
 The combined evidence gives a more precise picture:
 
@@ -4087,11 +4087,11 @@ This is stronger evidence than the earlier provisional diagnosis based only on l
 
 Keep the reused Stage-1 контрольная точка, data, seed, k-means calibration, optimizer, learning-rate расписание, Gaussian целевая функция and all other settings identical. First use a short pilot to inspect stage-wise rank and кодовая книга active entries, then extend only the most informative configuration. The final решение should still be based on полная валидация реконструкция and stable кодовая книга use, not rank or perplexity alone.
 
-### Diagnostic-script report correction
+### Исправление отчёта диагностического скрипта
 
-Inspection of the four supplied JSON files found that the first script version appended a down/up layer record once per validation batch (for example 3,392 down-stage rows for 8 operations × 424 batches). The embedded activation object was correctly accumulated over the full split, but the duplicated per-row input_rms, output_rms, rms_gain and parameter fields were batch-level. The analysis above deduplicates operations and uses the split-wide activation.rms values to calculate aggregate stage gains; it does not treat the first repeated row's gain as a split-wide gain.
+Проверка четырёх переданных JSON-файлов показала, что первая версия скрипта добавляла запись о слое понижения/повышения разрешения для каждого валидационного пакета (например, 3 392 строки для этапа понижения при 8 операциях × 424 пакетах). Вложенный объект активаций корректно накапливался по всей выборке, но повторяющиеся поля `input_rms`, `output_rms`, `rms_gain` и параметры слоя содержали значения отдельного пакета. В приведённом выше анализе операции дедуплицированы, а для расчёта общего усиления по этапам используются агрегированные по всей выборке значения `activation.rms`; усиление первой повторяющейся строки не трактуется как показатель всей выборки.
 
-The script has now been corrected to emit one row per actual operation and to calculate input_rms, output_rms and rms_gain from split-wide activation statistics. ResidualPhi RMS/cosine aggregation is also now token-weighted over all valid scalar elements rather than an unweighted mean of batch metrics. A regression test covers stage deduplication and aggregate RMS calculation.
+Скрипт исправлен: теперь он выводит одну строку на фактическую операцию и вычисляет `input_rms`, `output_rms` и `rms_gain` по статистике активаций всей выборки. Агрегация RMS и cosine для ResidualPhi теперь также взвешивается по всем допустимым скалярным элементам токенов, а не является невзвешенным средним метрик пакетов. Регрессионный тест проверяет дедупликацию этапов и расчёт агрегированного RMS.
 
 Code changes:
 - f6a27608c35219d318d3312ab8709fdaefba15ab — aggregate stage and ResidualPhi metrics globally.
