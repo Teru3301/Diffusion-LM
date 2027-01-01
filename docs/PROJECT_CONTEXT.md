@@ -5192,3 +5192,38 @@ On the bounded training-time validation slice (32 batches), full-prefix CE impro
 - Do not run another decoder-only extension with the same frozen Encoder/codebooks; the observed curve is already flattening and the main quantization distortion is unchanged.
 - If the project elects to allow exactly one final Wavelet feasibility experiment, the informative next ablation is to keep Haar fixed and the PQ bitrate unchanged, but unfreeze the Stage-1 Encoder together with the Decoder so the latent distribution can adapt to the PQ subspaces. Compare full validation against the same NCM baseline. If end-to-end adaptation cannot close most of the gap, archive fixed-Haar PQ as a failed alternative rather than trying more LR/codebook calibration variants.
 - The current result proves that fixed Haar + PQ has a learnable decoder interface and preserves some useful information; it does **not** prove competitive tokenizer quality or semantic coarse-to-fine organization.
+
+
+## 13.43. Final decision: archive the fixed-Haar Wavelet Stage-2 direction (2027-01-01)
+
+**Status: CLOSED / ARCHIVED. No further Wavelet training runs are planned for this project line.**
+
+After the frozen single-VQ probe, improved K-means calibration, product quantization, decoder-only adaptation and full-split validation, the fixed-Haar Wavelet tokenizer direction is not competitive enough to justify further engineering or GPU time.
+
+Final measured Wavelet PQ full-validation metrics (§13.42):
+- Full-band CE 3.78749, token accuracy 41.05%, exact-sequence accuracy 0.12%.
+- Four-prefix mean CE 5.370915.
+- Relative coefficient quantization RMSE remains 0.6946–0.7218 despite 97.8–99.5% subspace codebook utilization.
+- Nominal index payload 8,192 bits/sequence.
+
+Recorded full-validation NCM L1-normalized EXP-2 reference (§13.35):
+- Final L12 CE 0.07154982, token accuracy 98.4776%, exact-sequence accuracy 22.5816%.
+- Nominal index payload for the configured 641 indices and 4096-entry codebooks: 7,692 bits/sequence.
+
+The bitrate is close (Wavelet PQ is about 6.5% higher), while the reconstruction gap is decisive. Prefix means are not directly identical objectives (4 Wavelet prefixes versus 12 NCM levels), and the experiments do not constitute a perfectly controlled head-to-head training comparison. Nonetheless, the full-prefix CE/token-accuracy gap is too large to justify another round of fixed-Haar PQ tuning under the current project constraints.
+
+What the experiments established:
+1. Haar DWT/IDWT is numerically correct and energy preserving.
+2. Product quantization activates its codebooks effectively.
+3. A decoder can learn to use the quantized Wavelet representation, and every prefix improves during decoder-only adaptation.
+4. Even after these measures, quantization distortion remains large and text reconstruction remains far behind NCM at a similar nominal index bitrate.
+5. The coarse prefix remains weak and the desired semantic coarse-to-fine hierarchy was not demonstrated.
+
+Project decision:
+- Retain NCM as the active tokenizer/Stage-2 direction.
+- Do not schedule the proposed final end-to-end Encoder+Decoder Wavelet training experiment.
+- Do not spend additional compute on more Haar levels, K-means calibration, learning-rate variations, or extensions of the same fixed-Haar/PQ setup.
+- Keep the existing `dev/wavelet-stage2` branch and its code as a historical reproducibility record. It is inactive and should not receive further feature work. The branch is intentionally preserved rather than deleted, so the negative results and implementation history remain inspectable.
+- Preserve all NCM branches, checkpoints, and experiment artifacts unchanged.
+
+Reopening this direction would require a materially different hypothesis and a strong reason to expect a substantial improvement at matched bitrate—not another tuning iteration of the experiments documented in §§13.38–13.42.
