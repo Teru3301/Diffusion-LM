@@ -3789,3 +3789,111 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 6. Для полного закрытия сравнения запросить/сохранить исходные Stage-2 JSONL baseline и EXP-2, локальные config.json всех run directories, затем выполнить одинаковые full chunk-level и article-level evaluations.
 
 **Итог:** EXP-3 обучен на полном запланированном бюджете. Результаты per-level reconstruction и codebook diagnostics внесены в этот раздел. До получения отсутствующих baseline/EXP-2 журналов выводы по каждому из 12 уровней для всех трёх двухстадийных экспериментов остаются неполными.
+
+
+## 13.32. Сравнение one-stage NCM-128-D384 с двухстадийными Gaussian runs (2027-01-01)
+
+### Назначение сравнения
+
+Добавлен четвёртый вариант: исходный **one-stage NCM-128-D384**, который обучался сразу с residual VQ без отдельной continuous Stage 1. Это позволяет отдельно оценить:
+1. эффект перехода от one-stage к двухстадийному continuous-to-VQ recipe;
+2. эффект разных Stage-1 Gaussian shaping objectives внутри двухстадийной схемы.
+
+Нельзя приписывать разницу one-stage vs two-stage только Gaussian regularization: здесь одновременно меняются training procedure и общее количество optimizer steps / compute.
+
+### Четыре сравниваемых варианта
+
+| ID | Вариант | Training procedure | Gaussian objective |
+|---|---|---|---|
+| A | One-stage D384 | Сразу quantized NCM, 30k steps | Нет |
+| B | Two-stage baseline | Continuous 15k + quantized 30k | Нет |
+| C | EXP-2 | Continuous 15k + quantized 30k | Stage 1 mean + variance; Stage 2 final Z12 |
+| D | EXP-3 | Continuous 15k + quantized 30k | Stage 1 decorrelation; Stage 2 final Z12 |
+
+Вариант A взят из §13.26: run \`runs/ncm-russian-tokenizer-128-d384-learned-l1-prefixce1-batch16-30k/\`. Его финальный validation — 512 sequences / 60 154 valid tokens, step 30 000. Вариант B — предварительный двухстадийный baseline из §13.28. Варианты C и D — EXP-2 (§13.30) и EXP-3 (§13.31).
+
+### Сводные метрики — лучший доступный validation snapshot
+
+| Метрика | A: one-stage D384 | B: two-stage no Gaussian | C: EXP-2 | D: EXP-3 |
+|---|---:|---:|---:|---:|
+| Stage 1 validation CE | — | 0.000001321 | 0.0000012957 | 0.00000133331 |
+| Stage 2 L12 CE ↓ | 0.06875104 (30k) | **0.065086** (step не указан) | 0.0669232 (29k) | 0.06583470 (27k) |
+| L12 token accuracy ↑ | 98.50883% | нет значения в сводке | 98.5637% | **98.56535%** |
+| L12 token errors, approx. ↓ | 897 | нет значения | 864 | **863** |
+| Exact-sequence accuracy ↑ | 24.60938% (126/512) | 22.07% (около 113/512) | **25.1953% (129/512)** | 24.21875% (124/512) |
+| Mean prefix CE ↓ | **3.75714250** | 3.79129 | 3.7906694 | 3.78386282 |
+
+Все validation metrics в этой таблице относятся к одной записанной подвыборке 512 sequences / 60 154 valid tokens, насколько подтверждено имеющимися записями. Лучшие snapshots получены на разных шагах, а step для варианта B в исходной сводке не сохранён. Это best-reported comparison, а не строгий synchronized-step benchmark.
+
+Количество token errors для A, C и D пересчитано из опубликованной token accuracy и 60 154 tokens; это округлённые оценки. Для B token accuracy в сохранённой сводке отсутствует, поэтому число ошибок не выводится.
+
+### Победители по отдельным параметрам
+
+| Параметр | Лидер среди доступных результатов | Значение | Ограничение |
+|---|---|---:|---|
+| Final L12 CE ↓ | B: two-stage без Gaussian | 0.065086 | Step не указан; baseline accuracy отсутствует |
+| L12 token accuracy ↑ | D: EXP-3 | 98.56535% | Преимущество над EXP-2 — всего 0.00165 п.п. (примерно 1 token) |
+| Меньше L12 token errors | D: EXP-3 | около 863 | Расчёт из округлённой accuracy |
+| Exact-sequence accuracy ↑ | C: EXP-2 | 25.1953% | 129/512 |
+| Mean prefix CE ↓ | A: one-stage D384 | 3.75714250 | Mean over 12 levels; не заменяет финальную метрику |
+| Stage-1 latent centering | C: EXP-2 | Mean RMS 0.0084623 | У one-stage нет continuous Stage 1 |
+| Stage-1 decorrelation diagnostic | D: EXP-3 | 0.00256578 | Сравнивается diagnostic component, не downstream utility |
+| Stage-2 final total moment loss ↓ | C: EXP-2 | 0.00852417 (step 30k) | У EXP-3 0.00900085 на step 30k; для A/B diagnostics нет |
+| Codebook utilization L1 ↑ | C: EXP-2 | 5.81% | Только максимум числа used entries, не доказательство лучшего tokenizer |
+| Codebook utilization L12 ↑ | A: one-stage D384 | 74.39% | У EXP-3 72.46%, EXP-2 72.07%; выше utilization не обязательно лучше |
+| Codebook perplexity L1 ↑ | D: EXP-3 | 133.90 | У EXP-2 perplexity отсутствует |
+| Codebook perplexity L12 ↑ | A: one-stage D384 | 757.89 | У EXP-2 perplexity отсутствует |
+
+Для Stage-1 decorrelation leader используется меньшая off-diagonal correlation component: EXP-3 0.00256578 против EXP-2 0.00299770. Для Stage-1 variance component, напротив, EXP-2 ниже: 0.00056101 против EXP-3 0.00699391. Для Stage-2 финального Z12 EXP-2 имеет меньший total moment loss, variance component и variance closer to 1; EXP-3 имеет немного меньшие mean RMS и correlation component. Следовательно, Gaussian moment diagnostics не дают одного победителя по всем свойствам.
+
+### Per-level CE: one-stage D384 vs EXP-3
+
+| Level | A: one-stage D384 CE ↓ | D: EXP-3 CE ↓ (27k) | Лидер по известным значениям |
+|---:|---:|---:|---|
+| L1 | **7.93882** | 7.954247 | A |
+| L2 | **7.14864** | 7.187654 | A |
+| L3 | **6.59665** | 6.620302 | A |
+| L4 | **5.80286** | 5.818897 | A |
+| L5 | **4.78894** | 4.829330 | A |
+| L6 | **3.91332** | 3.958429 | A |
+| L7 | **3.14049** | 3.185728 | A |
+| L8 | **2.18706** | 2.212774 | A |
+| L9 | **1.59603** | 1.625425 | A |
+| L10 | **1.12228** | 1.151817 | A |
+| L11 | **0.78186** | 0.795916 | A |
+| L12 | 0.06875104 | **0.06583470** | D |
+
+Таким образом, среди этих двух опубликованных per-level series one-stage D384 имеет ниже CE на L1–L11, а EXP-3 — на L12. Это не является полным четырёхсторонним per-level comparison: для B и C per-level CE в доступной сводке отсутствует.
+
+### Codebook comparison: значения, которые доступны
+
+| Level | A: one-stage D384 used / util. | C: EXP-2 used / util. (30k) | D: EXP-3 used / util. (30k) |
+|---:|---:|---:|---:|
+| L1 | 200 / 4.88% | **238 / 5.81%** | 205 / 5.0049% |
+| L12 | **3 047 / 74.39%** | 2 952 / 72.07% | 2 968 / 72.4609% |
+
+Для one-stage D384 в §13.26 также сохранены perplexity: L1 102.41, L12 757.89. Для EXP-3 на step 30 000: L1 133.90, L12 692.80. EXP-2 per-level perplexity в сводке отсутствует. Для двухстадийного baseline B codebook diagnostics не сохранены.
+
+Не интерпретировать максимальное utilization/perplexity как универсальную победу. Это описание распределения assignment frequencies на validation subset, а не прямая мера количества полезной информации или качества восстановления.
+
+### Интерпретация: что добавило two-stage training
+
+Сравнение A vs B показывает:
+- Two-stage baseline имеет лучший записанный L12 CE: 0.065086 против 0.06875104 у one-stage D384.
+- При этом one-stage D384 имеет более высокий mean-prefix quality: 3.75714 против 3.79129.
+- Exact-sequence accuracy у one-stage D384 выше: 24.60938% против 22.07% у двухстадийного baseline.
+
+Значит, двухстадийный переход сам по себе не даёт однозначного улучшения: final token CE становится лучше, а exact-sequence и средняя prefix reconstruction — хуже. Кроме того, two-stage runs включают дополнительную Stage 1 с 15k шагами; их общий compute/exposure больше, поэтому нельзя считать это matched-compute comparison.
+
+Сравнение A vs C/D смешивает эффект two-stage procedure с эффектом Gaussian shaping. Для отделения этих факторов наиболее информативны B vs C и B vs D, но для полного анализа нужны одинаковые checkpoint selection rules, синхронизированные evaluation steps и полный validation.
+
+### Ограничения и дальнейшие действия
+
+1. Per-level CE/accuracy для варианта B (two-stage baseline) и per-level CE/accuracy для EXP-2 в доступной сводке отсутствуют.
+2. Полная 12-level codebook table для one-stage D384 отсутствует: доступны endpoints L1 и L12; для EXP-2/EXP-3 utilization есть по всем уровням, но EXP-2 perplexity отсутствует.
+3. Per-level token accuracy для one-stage D384 не включена в опубликованную таблицу точными значениями; доступно только сравнительное текстовое резюме относительно D256.
+4. Article-level evaluation из §13.26 имеется для one-stage D384, но не предоставлена для EXP-2/EXP-3. Не объявлять победителя по article-level quality среди всех четырёх вариантов.
+5. Все краткие chunk-level сравнения относятся к subset из 512 sequences / 60 154 tokens; полный split содержит 3 654 sequences. Нужна единая full validation для четырёх выбранных checkpoints.
+6. Различия best CE могут отражать разные global steps и правила выбора checkpoint; для окончательного сравнения следует сохранить все four configs/checkpoint metadata и оценить их одним evaluator на одном full split.
+
+**Итог по текущим данным:** one-stage D384 лидирует по mean prefix CE и по опубликованным per-level CE на L1–L11; two-stage baseline лидирует по записанному final L12 CE; EXP-2 лидирует по exact-sequence accuracy и Stage-2 total moment loss; EXP-3 лидирует по минимально лучшей точечной token error rate и Stage-1 decorrelation diagnostic. Эти лидеры относятся к разным критериям и не дают единственного общего победителя.
