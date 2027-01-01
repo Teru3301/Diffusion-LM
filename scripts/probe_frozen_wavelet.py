@@ -169,18 +169,17 @@ def update_logits_metrics(
     attention_mask: torch.Tensor,
     pad_token_id: int,
     sums: dict[str, float],
-    key: str,
 ) -> None:
     valid_tokens = int(attention_mask.sum().item())
     nonempty = attention_mask.any(dim=1)
     predictions = logits.argmax(dim=-1)
     loss = reconstruction_loss(logits, targets, pad_token_id)
     exact = (predictions.eq(targets) | ~attention_mask).all(dim=1) & nonempty
-    sums[f"{key}_ce_sum"] += float(loss.item()) * valid_tokens
-    sums[f"{key}_correct"] += float(
+    sums["ce_sum"] += float(loss.item()) * valid_tokens
+    sums["correct"] += float(
         (predictions.eq(targets) & attention_mask).sum().item()
     )
-    sums[f"{key}_exact"] += float(exact.sum().item())
+    sums["exact"] += float(exact.sum().item())
 
 
 def code_usage_metrics(counts: torch.Tensor, codebook_size: int) -> dict[str, float]:
@@ -253,7 +252,7 @@ def evaluate(
         batches_seen += 1
         update_logits_metrics(
             baseline_logits, input_ids, attention_mask,
-            model.config.pad_token_id, baseline_sums, "baseline"
+            model.config.pad_token_id, baseline_sums
         )
 
         for band_index, (values, valid, codebook, counts) in enumerate(
@@ -280,37 +279,39 @@ def evaluate(
                 logits = model.decoder(latent, padding_mask)
             update_logits_metrics(
                 logits, input_ids, attention_mask,
-                model.config.pad_token_id, prefix_sums[depth - 1], "prefix"
+                model.config.pad_token_id, prefix_sums[depth - 1]
             )
 
     if batches_seen == 0 or total_tokens == 0 or total_sequences == 0:
         raise RuntimeError("Validation loader yielded no non-padding tokens")
 
-    def finalize(metric_sums: dict[str, float], key: str) -> dict[str, float]:
+    def finalize(metric_sums: dict[str, float]) -> dict[str, float]:
         return {
-            "ce": metric_sums[f"{key}_ce_sum"] / total_tokens,
-            "token_accuracy": metric_sums[f"{key}_correct"] / total_tokens,
-            "sequence_accuracy": metric_sums[f"{key}_exact"] / total_sequences,
+            "ce": metric_sums["ce_sum"] / total_tokens,
+            "token_accuracy": metric_sums["correct"] / total_tokens,
+            "sequence_accuracy": metric_sums["exact"] / total_sequences,
         }
 
     result: dict[str, Any] = {
         "evaluation_batches": batches_seen,
         "evaluation_tokens": total_tokens,
         "evaluation_sequences": total_sequences,
-        "baseline_unquantized": finalize(baseline_sums, "baseline"),
+        "baseline_unquantized": finalize(baseline_sums),
         "haar_roundtrip_rmse": math.sqrt(
             roundtrip_error_sq / max(1, roundtrip_scalar_count)
         ),
         "prefixes": [],
         "bands": [],
     }
+    band_labels = [
+        f"A{model.wavelet.levels}",
+        *[f"D{level}" for level in range(model.wavelet.levels, 0, -1)],
+    ]
     for depth, metric_sums in enumerate(prefix_sums, start=1):
         result["prefixes"].append({
             "depth": depth,
-            "band_prefix": ["A3", "A3+D3", "A3+D3+D2", "A3+D3+D2+D1"][
-                depth - 1
-            ] if model.num_bands == 4 else f"first_{depth}_bands",
-            **finalize(metric_sums, "prefix"),
+            "band_prefix": "+".join(band_labels[:depth]),
+            **finalize(metric_sums),
         })
     for band_index, (counts, book) in enumerate(
         zip(code_counts, model.codebooks), start=1
