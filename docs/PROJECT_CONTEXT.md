@@ -5092,3 +5092,58 @@ Interpretation:
 - A successful round trip alone does not establish semantic usefulness. Decide whether to proceed based on the frozen decoder's reconstruction metrics and the incremental value of each prefix.
 
 This probe does not replace Stage 2. A poor frozen result may be improved by adapting the decoder, but that is a separate ablation and should only be attempted after this baseline is recorded.
+
+
+## 13.41. Product-quantized Haar bands with decoder-only adaptation (2027-01-01)
+
+The frozen single-codebook-per-band probe was a negative result at its tested bitrate: with a 1024-entry codebook and one index per 384-D coefficient, the entire sequence used 1,280 index bits, relative coefficient RMSE stayed around 0.70 after improved K-means calibration, and the frozen Stage-1 decoder reconstructed poorly. This does not isolate whether the information was destroyed by the low-capacity quantizer or whether the pretrained decoder was simply mismatched to quantized latents.
+
+A higher-capacity, better-isolated experiment is implemented on `dev/wavelet-stage2`:
+
+- Module: `cdlm/ncm_tokenizer/wavelet_pq.py`.
+- Trainer: `scripts/train_wavelet_pq_decoder_only.py`.
+- Tests: `tests/test_wavelet_pq.py`.
+- Haar decomposition remains fixed, orthonormal, and unchanged.
+- Each 384-D coefficient vector is split into 8 disjoint 48-D subspaces. Every subspace has its own 256-entry K-means-initialized EMA VQ codebook; there are 8 codebooks per wavelet band, 32 in total for 4 bands.
+- Each subspace index costs 8 bits, so the nominal index payload is 8 × 8 × 128 = 8,192 bits per 128-position sequence (excluding codebook storage and any container/metadata overhead). This is 6.4× the original single-index-per-vector probe. It is not a claim of equal rate to NCM; the final comparison must calculate the actual NCM index payload from its configured codebook sizes and valid code counts.
+- Encoder and product codebooks are frozen after K-means calibration. Only the Stage-1 Decoder is trained.
+- Every training batch supervises all four coarse-to-fine prefixes with the mean of their token cross-entropies. This prevents a random prefix draw from leaving some scales under-supervised.
+- Before the first optimizer update, the trainer logs and saves a step-0 baseline. Best checkpoint selection uses mean CE over all four prefixes, so the adaptation is not allowed to select a checkpoint based only on full-band CE.
+- Validation logs include the unquantized Stage-1 baseline, every prefix CE/token accuracy, per-band quantization RMSE, and subspace codebook usage/perplexity.
+- The run directory must be fresh. This experiment is an ablation, not yet an approved replacement for NCM or the earlier Wavelet Stage 2 implementation.
+
+Recommended quick run on the existing D384 / context-128 setup:
+
+~~~bash
+python scripts/train_wavelet_pq_decoder_only.py \
+  --stage1-checkpoint runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --run-dir runs/wavelet-pq-decoder-only-d384 \
+  --device cuda \
+  --amp bf16 \
+  --wavelet-levels 3 \
+  --num-subspaces 8 \
+  --codebook-size 256 \
+  --batch-size 16 \
+  --grad-accum-steps 1 \
+  --steps 10000 \
+  --schedule-steps 10000 \
+  --warmup-steps 500 \
+  --learning-rate 1e-4 \
+  --min-learning-rate 1e-5 \
+  --eval-steps 500 \
+  --eval-batches 32 \
+  --kmeans-init-batches 512 \
+  --kmeans-max-vectors 16384 \
+  --kmeans-iters 10 \
+  --seed 42
+~~~
+
+Interpretation:
+1. Compare step-0 full-prefix CE with the best full-prefix CE. Decoder adaptation should produce a clear decrease; otherwise the selected PQ representation is not usable by the current decoder.
+2. Compare step-0 and best mean-prefix CE. Since this is the optimized metric, improvement should appear here as well.
+3. Check all four prefix metrics. Full-band progress with no coarse-prefix improvement means the desired hierarchy remains weak.
+4. Check per-band relative quantization RMSE and subspace perplexity. If PQ still has large distortion or collapsed subspaces, consider changing the quantizer before any encoder unfreezing.
+5. The script's bounded validation (32 batches by default) is for iteration speed. A final architectural decision requires full validation with a separate full-split evaluation pass or by rerunning the trainer with `--eval-batches 0` for the final run.
+
+CI validates CPU unit tests and Python compilation only. It does not execute this calibration/training workload or establish GPU memory/runtime behavior. No claim of successful training or improved reconstruction is made until the user's CUDA run completes.
