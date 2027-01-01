@@ -6,6 +6,8 @@ from cdlm.ncm_tokenizer.wavelet import (
     WaveletQuantizedAutoencoder,
 )
 
+from scripts.train_wavelet_stage2 import combine_stage2_losses, parse_args
+
 
 def test_haar_round_trip_is_exact_for_multiple_levels():
     torch.manual_seed(7)
@@ -130,3 +132,34 @@ def test_wavelet_transform_rejects_non_divisible_sequence_length():
         assert "divisible" in str(exc)
     else:
         raise AssertionError("expected a divisibility error")
+
+
+
+def test_stage2_schedule_defaults_to_requested_training_steps():
+    args = parse_args(["--steps", "12345"])
+    assert args.schedule_steps == 12345
+
+    explicit = parse_args(
+        ["--steps", "12345", "--schedule-steps", "50000"]
+    )
+    assert explicit.schedule_steps == 50000
+
+
+def test_stage2_loss_applies_commitment_cost_and_preserves_gradients():
+    reconstruction = torch.tensor(2.0, requires_grad=True)
+    commitment = torch.tensor(4.0, requires_grad=True)
+    gaussian = torch.tensor(3.0, requires_grad=True)
+
+    loss = combine_stage2_losses(
+        reconstruction,
+        commitment,
+        gaussian,
+        commitment_cost=0.25,
+        gaussian_weight=0.1,
+    )
+    torch.testing.assert_close(loss, torch.tensor(3.3))
+    loss.backward()
+
+    torch.testing.assert_close(reconstruction.grad, torch.tensor(1.0))
+    torch.testing.assert_close(commitment.grad, torch.tensor(0.25))
+    torch.testing.assert_close(gaussian.grad, torch.tensor(0.1))
