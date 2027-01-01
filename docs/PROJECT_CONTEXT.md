@@ -5109,7 +5109,7 @@ A higher-capacity, better-isolated experiment is implemented on `dev/wavelet-sta
 - Encoder and product codebooks are frozen after K-means calibration. Only the Stage-1 Decoder is trained.
 - Every training batch supervises all four coarse-to-fine prefixes with the mean of their token cross-entropies. This prevents a random prefix draw from leaving some scales under-supervised.
 - Before the first optimizer update, the trainer logs and saves a step-0 baseline. Best checkpoint selection uses mean CE over all four prefixes, so the adaptation is not allowed to select a checkpoint based only on full-band CE.
-- Validation logs include the unquantized Stage-1 baseline, every prefix CE/token accuracy, per-band quantization RMSE, and subspace codebook usage/perplexity.
+- Validation logs include a continuous-latent decoder control, every prefix CE/token accuracy, per-band quantization RMSE, and subspace codebook usage/perplexity. At step 0 this control is the original Stage-1 Encoder→Decoder baseline; after adaptation it uses the current Decoder on unquantized Encoder features and must not be mistaken for an unchanged Stage-1 reference.
 - The run directory must be fresh. This experiment is an ablation, not yet an approved replacement for NCM or the earlier Wavelet Stage 2 implementation.
 
 Recommended quick run on the existing D384 / context-128 setup:
@@ -5140,7 +5140,7 @@ python scripts/train_wavelet_pq_decoder_only.py \
 ~~~
 
 Interpretation:
-1. Compare step-0 full-prefix CE with the best full-prefix CE. Decoder adaptation should produce a clear decrease; otherwise the selected PQ representation is not usable by the current decoder.
+1. Compare step-0 full-prefix CE with the best full-prefix CE. Decoder adaptation should produce a clear decrease; otherwise the selected PQ representation is not usable by the current decoder. Step 0 also records the original Stage-1 continuous-latent baseline.
 2. Compare step-0 and best mean-prefix CE. Since this is the optimized metric, improvement should appear here as well.
 3. Check all four prefix metrics. Full-band progress with no coarse-prefix improvement means the desired hierarchy remains weak.
 4. Check per-band relative quantization RMSE and subspace perplexity. If PQ still has large distortion or collapsed subspaces, consider changing the quantizer before any encoder unfreezing.
