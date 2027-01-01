@@ -72,7 +72,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--adam-beta1", type=float, default=0.9)
     parser.add_argument("--adam-beta2", type=float, default=0.999)
     parser.add_argument("--warmup-steps", type=int, default=2_000)
-    parser.add_argument("--schedule-steps", type=int, default=200_000)
+    parser.add_argument(
+        "--schedule-steps",
+        type=int,
+        default=None,
+        help="Learning-rate schedule horizon; defaults to --steps.",
+    )
     parser.add_argument("--min-learning-rate", type=float, default=3e-5)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--eval-steps", type=int, default=1_000)
@@ -93,6 +98,9 @@ def build_parser() -> argparse.ArgumentParser:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.schedule_steps is None:
+        args.schedule_steps = args.steps
+
     positive = {
         "batch-size": args.batch_size,
         "grad-accum-steps": args.grad_accum_steps,
@@ -144,6 +152,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if args.ema_epsilon is not None and args.ema_epsilon <= 0:
         parser.error("--ema-epsilon must be positive")
     return args
+
+
+def combine_stage2_losses(
+    reconstruction_loss: torch.Tensor,
+    commitment_loss: torch.Tensor,
+    gaussian_loss: torch.Tensor,
+    *,
+    commitment_cost: float,
+    gaussian_weight: float,
+) -> torch.Tensor:
+    """Combine Stage-2 losses with the configured VQ commitment coefficient."""
+    return (
+        reconstruction_loss
+        + commitment_cost * commitment_loss
+        + gaussian_weight * gaussian_loss
+    )
 
 
 def set_seed(seed: int) -> None:
@@ -432,6 +456,7 @@ def train_stage2(
         losses: list[float] = []
         reconstruction_losses: list[float] = []
         commitment_losses: list[float] = []
+        weighted_commitment_losses: list[float] = []
         gaussian_losses: list[float] = []
         gaussian_ramp = (
             min(1.0, step / args.gaussian_ramp_steps)
@@ -470,15 +495,19 @@ def train_stage2(
                     gaussian_loss, _ = gaussian_moment_regularizer(
                         output.z_hat_st, attention_mask, preserve_scale=False
                     )
-                loss = (
-                    reconstruction
-                    + output.commitment_loss
-                    + gaussian_ramp * args.gaussian_final_weight * gaussian_loss
+                loss = combine_stage2_losses(
+                    reconstruction,
+                    output.commitment_loss,
+                    gaussian_loss,
+                    commitment_cost=model.commitment_cost,
+                    gaussian_weight=gaussian_ramp * args.gaussian_final_weight,
                 )
             (loss / args.grad_accum_steps).backward()
             losses.append(float(loss.detach().item()))
             reconstruction_losses.append(float(reconstruction.detach().item()))
-            commitment_losses.append(float(output.commitment_loss.detach().item()))
+            commitment_value = float(output.commitment_loss.detach().item())
+            commitment_losses.append(commitment_value)
+            weighted_commitment_losses.append(model.commitment_cost * commitment_value)
             gaussian_losses.append(float(gaussian_loss.detach().item()))
             micro_examples += int(input_ids.shape[0])
             micro_tokens += int(attention_mask.sum().item())
@@ -499,6 +528,9 @@ def train_stage2(
                     "train_loss": sum(losses) / len(losses),
                     "train_reconstruction_loss": sum(reconstruction_losses) / len(reconstruction_losses),
                     "train_commitment_loss": sum(commitment_losses) / len(commitment_losses),
+                    "train_weighted_commitment_loss": (
+                        sum(weighted_commitment_losses) / len(weighted_commitment_losses)
+                    ),
                     "train_gaussian_final_loss": sum(gaussian_losses) / len(gaussian_losses),
                     "gaussian_ramp_factor": gaussian_ramp,
                     "learning_rate": optimizer.param_groups[0]["lr"],
@@ -703,7 +735,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(
         f"effective batch={args.batch_size * args.grad_accum_steps}; "
-        f"steps={args.steps}; prefix sampling={args.prefix_sampling}"
+        f"steps={args.steps}; schedule_steps={args.schedule_steps}; "
+        f"commitment_cost={model.commitment_cost}; prefix sampling={args.prefix_sampling}"
     )
     print("Initializing independent wavelet codebooks from Stage-1 encoder features...")
     initialize_wavelet_codebooks(
