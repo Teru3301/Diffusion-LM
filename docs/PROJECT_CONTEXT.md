@@ -5227,3 +5227,171 @@ Project decision:
 - Preserve all NCM branches, checkpoints, and experiment artifacts unchanged.
 
 Reopening this direction would require a materially different hypothesis and a strong reason to expect a substantial improvement at matched bitrate—not another tuning iteration of the experiments documented in §§13.38–13.42.
+
+## 13.44. Fourier-based latent representation — three matched axis experiments (2027-01-01)
+
+### Статус решения
+
+**Решение пользователя:** после признания фиксированного Haar/Wavelet направления нецелесообразным проверить Fourier-based разложение вместо привычной residual hierarchy NCM. Сохранение уровневой/coarse-to-fine структуры не является обязательным требованием для этого исследования.
+
+Создана отдельная кодовая ветка:
+
+- Branch: `dev/fourier-representation-study`.
+- Base code branch: `dev/ncm-exp2-l1-cascade-norm`.
+- Base commit: `b5b5a67735009456c84c2af6e914856868dbbcab`.
+- Implementation commit: `c26cad520eb0185136f6f2937151904431c75dc9`.
+- Follow-up naming/CI commit: `668637d6697d0b9ca06c514ac07ba8cf5b5d6741`.
+- Canonical documentation remains this file in `dev/docs-source-of-truth`.
+
+Это исследование проверяет альтернативное компактное латентное представление на Stage 2. Оно **не реализует Diffusion Decoder, semantic merge или cyclic refinement** и пока не меняет целевую архитектуру CDLM за пределами экспериментального пути представления латентов.
+
+### Три сравниваемых варианта
+
+В модуле `cdlm/ncm_tokenizer/fourier.py` реализован shape-preserving ортонормированный вещественный Fourier basis. Он эквивалентен вещественной форме DFT: коэффициенты расположены как DC, пары cosine/sine для частот и Nyquist-компонента для чётных размеров. Преобразование остаётся вещественным, не хранит дублирующие комплексно-сопряжённые коэффициенты и имеет точное обратное преобразование с точностью до численной ошибки.
+
+Вход и выход transform имеют одинаковую форму `[B,T,D]`. Проверяются три режима:
+
+1. **sequence** — Fourier decomposition вдоль оси последовательности `T`; feature/channel dimension не преобразуется.
+2. **channels** — Fourier decomposition вдоль оси feature channels `D`; последовательностная ось не преобразуется.
+3. **both** — separable Fourier decomposition сначала вдоль `T`, затем вдоль `D`; обратное преобразование выполняется в обратном порядке.
+
+Это три альтернативных режима одного transform, а не три последовательных стадии одной модели. Никакая residual hierarchy или обязательное coarse-to-fine расписание уровней здесь не используется.
+
+### Общая quantization interface и сопоставимость
+
+После transform каждый coefficient row имеет размерность `D` и квантуется одной и той же Product Quantization схемой:
+
+- 8 disjoint subspaces на каждую coefficient row;
+- размерность subspace для D384 — 48;
+- независимый EMA codebook размера 256 в каждом subspace;
+- 8 bits на один subspace index;
+- при context length 128 — 128 coefficient rows × 8 indices × 8 bits = **8,192 nominal bits per sequence**.
+
+Это одинаковый номинальный bitrate для всех трёх Fourier режимов. Для ориентира: записанная NCM-128-D384 конфигурация имеет 641 indices с 4096-entry codebooks, то есть 7,692 nominal bits/sequence. Fourier PQ использует примерно на 6.5% больше nominal index bits; поэтому прямое сравнение с NCM нужно трактовать как близкое по bitrate, но не абсолютно rate-matched. Основное причинное сравнение трёх Fourier вариантов остаётся rate-matched.
+
+Padding semantics:
+
+- при `channels` последовательностная позиция сохраняет локальную поддержку, поэтому padded positions исключаются из quantizer assignments и EMA updates;
+- при `sequence` и `both` каждый coefficient по оси sequence имеет глобальную поддержку по всему chunk, поэтому все frequency rows непустого примера участвуют в quantization; полностью padded примеры исключаются.
+
+### Реализация
+
+Добавлены:
+
+- `cdlm/ncm_tokenizer/fourier.py` — real Fourier basis, обратимое преобразование, PQ quantizer и FourierTokenizer;
+- `scripts/train_fourier_tokenizer.py` — k-means++ initialization, совместное Stage-2 обучение Encoder/Decoder с EMA PQ, reconstruction CE, commitment loss и одинаковым Gaussian final-output regularizer;
+- `scripts/evaluate_fourier_tokenizer.py` — отдельная полная evaluation;
+- `tests/test_fourier_tokenizer.py` — orthonormality, inverse round-trip, три режима, gradients, encode/decode consistency и padding masks;
+- `.github/workflows/ncm-tokenizer-checks.yml` — CPU compileall/pytest для новой ветки.
+
+Stage-1 continuous checkpoint используется как одинаковая начальная точка во всех трёх запусках. Encoder и Decoder переносятся строго; PQ codebooks заново калибруются k-means++ по Fourier coefficients train split. Затем Encoder и Decoder совместно обучаются через straight-through quantization; codebooks обновляются EMA.
+
+### Matched experimental protocol
+
+Источник для всех трёх запусков:
+
+- Stage-1 checkpoint: `runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt`;
+- dataset/tokenizer: `data/ncm-wikipedia-ru-128/`;
+- context length: 128;
+- embedding dimension: 384;
+- seed: 42;
+- physical batch: 16;
+- gradient accumulation: 2 (nominal effective batch 32);
+- Stage-2 optimizer: AdamW, LR 3e-4, weight decay 0.01, betas 0.9/0.999;
+- 30,000 optimizer steps; cosine schedule horizon 30,000; warmup 2,000; LR floor 3e-5;
+- PQ: 8 subspaces × 256 codes;
+- EMA decay/epsilon/restart threshold are taken from the same Stage-1 config unless explicitly overridden;
+- sequential k-means++ initialization: 512 train batches, maximum 8,192 vectors per subspace, 10 iterations;
+- reconstruction objective: token CE + commitment cost from the shared model config;
+- Gaussian regularization on reconstructed continuous latent: weight 0.1, linear ramp 2,000 steps;
+- quick validation: 32 batches each 1,000 steps; checkpoint selection by validation CE.
+
+Only `--mode` differs between the three runs. Do not change data, checkpoint, seed, optimizer, quantizer, loss weights, or training budget between variants. Use a distinct run directory for each experiment; never overwrite existing checkpoints.
+
+Commands (activate `.venv` in every new terminal):
+
+**A. Fourier along sequence axis**
+
+```bash
+source .venv/bin/activate
+python scripts/train_fourier_tokenizer.py \\
+  --mode sequence \\
+  --stage1-checkpoint runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \\
+  --data-dir data/ncm-wikipedia-ru-128 \\
+  --run-dir runs/fourier-sequence \\
+  --device cuda --amp bf16 \\
+  --batch-size 16 --grad-accum-steps 2 \\
+  --steps 30000 --schedule-steps 30000 --warmup-steps 2000 \\
+  --learning-rate 3e-4 --min-learning-rate 3e-5 \\
+  --num-subspaces 8 --codebook-size 256 \\
+  --kmeans-init-batches 512 --kmeans-max-vectors 8192 --kmeans-iters 10 \\
+  --gaussian-final-weight 0.1 --gaussian-ramp-steps 2000 --seed 42
+```
+
+**B. Fourier along feature-channel axis**
+
+```bash
+source .venv/bin/activate
+python scripts/train_fourier_tokenizer.py \\
+  --mode channels \\
+  --stage1-checkpoint runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \\
+  --data-dir data/ncm-wikipedia-ru-128 \\
+  --run-dir runs/fourier-channels \\
+  --device cuda --amp bf16 \\
+  --batch-size 16 --grad-accum-steps 2 \\
+  --steps 30000 --schedule-steps 30000 --warmup-steps 2000 \\
+  --learning-rate 3e-4 --min-learning-rate 3e-5 \\
+  --num-subspaces 8 --codebook-size 256 \\
+  --kmeans-init-batches 512 --kmeans-max-vectors 8192 --kmeans-iters 10 \\
+  --gaussian-final-weight 0.1 --gaussian-ramp-steps 2000 --seed 42
+```
+
+**C. Fourier along both axes**
+
+```bash
+source .venv/bin/activate
+python scripts/train_fourier_tokenizer.py \\
+  --mode both \\
+  --stage1-checkpoint runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \\
+  --data-dir data/ncm-wikipedia-ru-128 \\
+  --run-dir runs/fourier-both \\
+  --device cuda --amp bf16 \\
+  --batch-size 16 --grad-accum-steps 2 \\
+  --steps 30000 --schedule-steps 30000 --warmup-steps 2000 \\
+  --learning-rate 3e-4 --min-learning-rate 3e-5 \\
+  --num-subspaces 8 --codebook-size 256 \\
+  --kmeans-init-batches 512 --kmeans-max-vectors 8192 --kmeans-iters 10 \\
+  --gaussian-final-weight 0.1 --gaussian-ramp-steps 2000 --seed 42
+```
+
+After each run, evaluate the best checkpoint on the **full** validation split, not only the 32-batch training-time subset:
+
+```bash
+source .venv/bin/activate
+python scripts/evaluate_fourier_tokenizer.py \\
+  --checkpoint runs/fourier-sequence/stage2/checkpoints/best.pt \\
+  --data-dir data/ncm-wikipedia-ru-128 --split validation \\
+  --batch-size 16 --max-batches 0 --device cuda --amp bf16 \\
+  --output runs/fourier-sequence/full-validation-best.json
+```
+
+Repeat the same command for `fourier-channels` and `fourier-both`, changing only the checkpoint/output paths. The current validation split has 6,771 sequences and 802,310 valid tokens (424 batches at batch size 16).
+
+### Evaluation criteria
+
+Compare the three Fourier variants on the same complete validation split:
+
+1. final reconstruction CE, token accuracy and exact-sequence accuracy;
+2. full quantization relative RMSE;
+3. used-code counts, perplexity and effective utilization for each of the eight PQ subspaces;
+4. Gaussian moments of the reconstructed `Z_hat`;
+5. stability of the training curve and consistency between best and latest checkpoints.
+
+Do not choose a variant based only on codebook utilization/perplexity or quick validation. Reconstruction quality is the primary criterion; codebook statistics, quantization distortion and Gaussian moments explain the behavior. Also inspect decoded text examples before declaring a winner.
+
+The Fourier transform itself is invertible and norm-preserving; it does not guarantee that semantic information is localized in low/high frequencies or that coefficient rows have a useful semantic interpretation. That must be established experimentally.
+
+### Verification status
+
+At documentation time, GitHub Actions run `53192691623` for commit `668637d6697d0b9ca06c514ac07ba8cf5b5d6741` was in progress. Do not treat compileall or pytest as passed until the run reports success. No GPU calibration, training, or full validation has been run by the assistant. The three experiments require the user's local dataset and Stage-1 checkpoint and must be run sequentially on the available GPU.
+
