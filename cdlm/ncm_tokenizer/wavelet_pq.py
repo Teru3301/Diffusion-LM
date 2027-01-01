@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import torch
 from torch import Tensor, nn
 
 from .config import NCMTokenizerConfig
@@ -67,10 +68,8 @@ class ProductQuantizedBand(nn.Module):
             )
             indices.append(subspace_ids)
             perplexities.append(perplexity)
-        quantized_values = (
-            __import__("torch").stack(quantized_chunks, dim=2).reshape_as(values)
-        )
-        packed_indices = __import__("torch").stack(indices, dim=-1)
+        quantized_values = torch.stack(quantized_chunks, dim=2).reshape_as(values)
+        packed_indices = torch.stack(indices, dim=-1)
         return quantized_values, packed_indices, tuple(perplexities)
 
 
@@ -93,8 +92,10 @@ class WaveletProductQuantizedAutoencoder(nn.Module):
             raise ValueError("wavelet_levels must be positive")
         if config.context_length % (1 << wavelet_levels):
             raise ValueError("context_length must be divisible by 2**wavelet_levels")
-        if config.embed_dim % num_subspaces:
-            raise ValueError("embed_dim must be divisible by num_subspaces")
+        if num_subspaces <= 0 or config.embed_dim % num_subspaces:
+            raise ValueError("embed_dim must be divisible by positive num_subspaces")
+        if codebook_size < 2:
+            raise ValueError("codebook_size must be at least 2")
         decay = config.ema_decay if ema_decay is None else float(ema_decay)
         epsilon = config.ema_epsilon if ema_epsilon is None else float(ema_epsilon)
         restart = (
@@ -126,10 +127,11 @@ class WaveletProductQuantizedAutoencoder(nn.Module):
 
     @property
     def bits_per_sequence(self) -> int:
+        bits_per_index = (self.codebook_size - 1).bit_length()
         return (
             self.config.context_length
             * self.num_subspaces
-            * (self.codebook_size - 1).bit_length()
+            * bits_per_index
         )
 
     @property
@@ -140,6 +142,26 @@ class WaveletProductQuantizedAutoencoder(nn.Module):
             for codebook in band.codebooks
         )
 
-    @torch_no_grad_placeholder
-    def quantize_coefficients(self, coefficients, masks):
-        raise NotImplementedError
+    @torch.no_grad()
+    def quantize_coefficients(
+        self,
+        coefficients: tuple[Tensor, ...],
+        masks: tuple[Tensor, ...],
+    ) -> tuple[
+        tuple[Tensor, ...],
+        tuple[Tensor, ...],
+        tuple[tuple[Tensor, ...], ...],
+    ]:
+        if len(coefficients) != self.num_bands or len(masks) != self.num_bands:
+            raise ValueError("coefficient and mask tuples must contain every wavelet band")
+        quantized_bands: list[Tensor] = []
+        indices: list[Tensor] = []
+        perplexities: list[tuple[Tensor, ...]] = []
+        for values, valid, quantizer in zip(
+            coefficients, masks, self.band_quantizers
+        ):
+            quantized, band_ids, band_perplexities = quantizer(values, valid)
+            quantized_bands.append(quantized)
+            indices.append(band_ids)
+            perplexities.append(band_perplexities)
+        return tuple(quantized_bands), tuple(indices), tuple(perplexities)
