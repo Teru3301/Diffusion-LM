@@ -49,6 +49,7 @@ def parse_args(argv=None):
     parser.add_argument("--latent-weight", type=float, default=0.1)
     parser.add_argument("--eval-steps", type=int, default=200)
     parser.add_argument("--eval-batches", type=int, default=32, help="0 evaluates the full validation split")
+    parser.add_argument("--num-examples", type=int, default=0, help="Decode this many validation examples in eval-only mode")
     parser.add_argument("--log-steps", type=int, default=25)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--key-dim", type=int, default=64)
@@ -71,8 +72,8 @@ def parse_args(argv=None):
     for name, value in positive.items():
         if value <= 0:
             parser.error(f"--{name} must be positive")
-    if min(args.num_workers, args.warmup_steps, args.eval_batches) < 0:
-        parser.error("worker, warmup, and evaluation limits must be non-negative")
+    if min(args.num_workers, args.warmup_steps, args.eval_batches, args.num_examples) < 0:
+        parser.error("worker, warmup, evaluation, and example limits must be non-negative")
     if args.learning_rate <= 0 or args.min_learning_rate < 0 or args.min_learning_rate >= args.learning_rate:
         parser.error("invalid learning-rate settings")
     if args.weight_decay < 0 or args.max_grad_norm <= 0 or args.latent_weight < 0:
@@ -81,6 +82,8 @@ def parse_args(argv=None):
         parser.error("--dropout must be in [0, 1)")
     if args.eval_only and args.checkpoint is None:
         parser.error("--eval-only requires --checkpoint")
+    if args.num_examples and not args.eval_only:
+        parser.error("--num-examples is only available with --eval-only")
     if not args.eval_only and args.checkpoint is not None:
         parser.error("--checkpoint is only used with --eval-only")
     return args
@@ -248,11 +251,15 @@ def evaluate(
     amp_enabled: bool,
     latent_weight: float,
     max_batches: int,
+    text_tokenizer=None,
+    num_examples: int = 0,
 ):
     merge.eval()
     tokenizer.eval()
     loss_sum = text_loss_sum = latent_loss_sum = 0.0
     correct = valid_tokens = exact = valid_sequences = 0
+    baseline_loss_sum = baseline_correct = baseline_exact = 0
+    examples = []
     batches = 0
     pair_generator = torch.Generator().manual_seed(20270102)
     for batch_index, targets in enumerate(loader):
@@ -276,6 +283,33 @@ def evaluate(
         exact += int(((predictions.eq(targets) | ~mask).all(dim=1) & nonempty).sum().item())
         valid_sequences += int(nonempty.sum().item())
         valid_tokens += count
+
+        # Full-sentence frozen-tokenizer reconstruction is the reference ceiling
+        # for the same encoder, PQ codebooks, and diagnostic decoder.
+        with autocast_context(device, amp_enabled):
+            full_output = tokenizer(targets, mask)
+        full_predictions = full_output.logits.argmax(dim=-1)
+        full_ce = F.cross_entropy(
+            full_output.logits.float().reshape(-1, full_output.logits.shape[-1]),
+            targets.reshape(-1),
+            ignore_index=pad_token_id,
+        )
+        baseline_loss_sum += float(full_ce.item()) * count
+        baseline_correct += int((full_predictions.eq(targets) & mask).sum().item())
+        baseline_exact += int(
+            ((full_predictions.eq(targets) | ~mask).all(dim=1) & nonempty).sum().item()
+        )
+
+        if text_tokenizer is not None and len(examples) < num_examples:
+            for row in range(targets.shape[0]):
+                if len(examples) >= num_examples:
+                    break
+                valid = mask[row]
+                examples.append({
+                    "reference": text_tokenizer.decode(targets[row][valid].tolist()),
+                    "merge_prediction": text_tokenizer.decode(predictions[row][valid].tolist()),
+                })
+
         text_value = float(outputs["text_loss"].item())
         latent_value = float(outputs["latent_loss"].item())
         text_loss_sum += text_value * count
@@ -290,9 +324,13 @@ def evaluate(
         "val_latent_loss": latent_loss_sum / valid_tokens,
         "val_token_accuracy": correct / valid_tokens,
         "val_exact_sequence_accuracy": exact / max(valid_sequences, 1),
+        "full_context_baseline_ce": baseline_loss_sum / valid_tokens,
+        "full_context_baseline_token_accuracy": baseline_correct / valid_tokens,
+        "full_context_baseline_exact_sequence_accuracy": baseline_exact / max(valid_sequences, 1),
         "valid_tokens": valid_tokens,
         "valid_sequences": valid_sequences,
         "batches_evaluated": batches,
+        **({"examples": examples} if num_examples else {}),
     }
 
 
@@ -396,10 +434,15 @@ def main(argv=None):
         model_config = saved["model_config"]
         merge = StreamingRecurrentMemoryMerge(**model_config).to(device)
         merge.load_state_dict(saved["model"], strict=True)
+        text_tokenizer = None
+        if args.num_examples:
+            from tokenizers import Tokenizer
+            text_tokenizer = Tokenizer.from_file(str(args.tokenizer_dir / "tokenizer.json"))
         metrics = evaluate(
             tokenizer, merge, validation_loader, device=device,
             pad_token_id=pad_id, amp_enabled=amp_enabled,
             latent_weight=args.latent_weight, max_batches=args.eval_batches,
+            text_tokenizer=text_tokenizer, num_examples=args.num_examples,
         )
         print(json.dumps({
             "event": "merge_stage_a_evaluation",
@@ -506,7 +549,8 @@ def main(argv=None):
                 f"[Merge/A val] step={step} CE={metrics['val_ce']:.6f} "
                 f"token_acc={metrics['val_token_accuracy']:.3%} "
                 f"exact={metrics['val_exact_sequence_accuracy']:.3%} "
-                f"latent={metrics['val_latent_loss']:.5f}"
+                f"latent={metrics['val_latent_loss']:.5f} "
+                f"full_ce={metrics['full_context_baseline_ce']:.6f}"
             )
             save_checkpoint(
                 args.run_dir / "checkpoints" / "latest.pt", merge,
