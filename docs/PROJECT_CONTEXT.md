@@ -4269,3 +4269,100 @@ Before changing the training architecture, retain the original EXP-2 checkpoints
 
 No implementation decision has been made yet. The evidence supports investigating and stabilizing the learned L1 cascade while preserving the useful ResidualPhi geometry, not applying a blind inference-time bypass.
 
+
+
+## 13.34. EXP-2 L1 cascade normalization — implementation for controlled Stage-2 retraining (2027-01-01)
+
+### Decision and implementation status
+
+Following the L1 diagnostics in §13.33, implement the first controlled architecture intervention: add the two normalization options already present in the upstream HazyResearch NCM learned L1 cascade, while preserving the learned down/up convolutions and the trained ResidualPhi transform.
+
+- Code branch: \`dev/ncm-exp2-l1-cascade-norm\`.
+- Base code branch / commit: \`dev/ncm-stage1-gaussian-ablation\` at \`82af706e39085c43fccdb79c9fc1de5cb27e3082\`.
+- Implementation commit: \`89756b880b3c6c069021f8af47677372792f2272\`.
+- CI trigger commit: \`80e394057d05d771d87a68363e48ee1fd116bfdf\`.
+- Upstream reference: \`HazyResearch/ncm\`, \`models/quant.py\`, source commit \`d1acbf2acbac25a790b6c178a9aad1a7e32580a4\`.
+- Reference helpers: \`_cascade_norm(D) = GroupNorm(8, D, affine=False)\`, \`_make_cascaded_down_l1(... inter_norm, final_norm)\`, and \`_make_cascaded_up_l1(... inter_norm)\`.
+
+### Exact normalization semantics
+
+For the cascade strides \`[4, 4, 4, 2]\` in the D384 / context-128 / L1=1 configuration:
+
+- **Intermediate downsample normalization:** insert \`GroupNorm(8, 384, affine=False)\` before each downsampling Conv1d stage after the first.
+- **Final downsample normalization:** insert one \`GroupNorm(8, 384, affine=False)\` after the last downsampling Conv1d and before L1 codebook assignment.
+- **Intermediate upsample normalization:** insert \`GroupNorm(8, 384, affine=False)\` before each ConvTranspose1d stage after the first.
+- No normalization is inserted before the first downsampling or first upsampling layer.
+- No normalization is inserted after the last upsampling layer.
+- The convolutional weights retain their existing average-pooling / repeat-expansion initialization.
+- Both options affect only the learned multi-stage cascade. With the cascade disabled they are not inserted, matching upstream option semantics.
+
+The implementation names the settings \`learned_l1_cascade_norm\` and \`learned_l1_cascade_norm_final\`. The general \`NCMTokenizerConfig\` defaults both to false to preserve existing configurations; the two-stage EXP trainer defaults both to true for this new run. CLI overrides \`--no-learned-l1-cascade-norm\` and \`--no-learned-l1-cascade-norm-final\` are available.
+
+### Compatibility
+
+1. GroupNorm uses \`affine=False\`, so it introduces no trainable parameters or persistent buffers. The normalized and unnormalized quantizer state dicts retain identical key sets; existing model weights do not need a state-dict migration.
+2. Old Stage-1 checkpoints predate the two config fields. The Stage-2 transfer check now ignores only these two quantizer-only normalization fields and still strictly compares all remaining config values before copying Encoder/Decoder state dicts.
+3. The normalization flags are recorded in \`config.json\` and Stage-2 checkpoint metadata.
+4. ResidualPhi architecture and ratio 0.5 are unchanged. No inference-time bypass or scalar replacement is used.
+5. The Stage-1 Encoder/Decoder weights from EXP-2 may be reused because they are structurally identical and the new normalization affects only the Stage-2 quantizer.
+
+### Files changed
+
+- \`cdlm/ncm_tokenizer/config.py\`: two config fields and GroupNorm dimension validation.
+- \`cdlm/ncm_tokenizer/quantizer.py\`: upstream-compatible cascade norm module and insertion points.
+- \`cdlm/ncm_tokenizer/model.py\`: pass config fields into the quantizer.
+- \`scripts/train_ncm_tokenizer.py\`: propagate optional fields through config construction.
+- \`scripts/train_ncm_two_stage.py\`: enable both flags by default for this trainer, serialize them, and permit legacy Stage-1 transfer.
+- \`tests/test_ncm_tokenizer.py\`: check module order, normalization properties, normalized output scale, and unchanged state-dict keys.
+- \`tests/test_ncm_two_stage_training.py\`: check old Stage-1 checkpoint transfer and trainer defaults/overrides.
+- \`.github/workflows/ncm-tokenizer-checks.yml\`: include the new branch in push and pull-request filters.
+
+### Tests and verification
+
+GitHub Actions workflow \`NCM tokenizer checks\`, job \`cpu-tests\`, was triggered for commit \`80e394057d05d771d87a68363e48ee1fd116bfdf\`. It runs Python compileall over \`cdlm\`, \`scripts\`, and \`tests\`, followed by the full pytest suite. **At the time this section was written, the workflow was in progress; record its final result after completion.**
+
+No GPU training, k-means calibration on the user's machine, full validation evaluation, or article-level evaluation has been run by the assistant. Those remain user-local steps.
+
+### Stage-2-only retraining command
+
+Reuse the original EXP-2 Stage-1 best checkpoint, create a new run directory, and start Stage 2 from a fresh model / fresh codebooks / fresh optimizer:
+
+\`\`\`bash
+source .venv/bin/activate
+
+OLD_RUN=runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final
+NEW_RUN=runs/ncm-gaussian-exp2-l1norm-stage2-final
+
+python scripts/train_ncm_two_stage.py \\
+  --data-dir data/ncm-wikipedia-ru-128 \\
+  --run-dir "$NEW_RUN" \\
+  --stage1-checkpoint "$OLD_RUN/stage1/checkpoints/best.pt" \\
+  --context-length 128 --embed-dim 384 \\
+  --batch-size 16 --grad-accum-steps 2 --seed 42 \\
+  --stage2-steps 30000 \\
+  --gaussian-final-weight 0.1 \\
+  --gaussian-residual-weight 0.0 \\
+  --gaussian-ramp-steps 2000 \\
+  --learned-l1-sampling \\
+  --learned-l1-cascade \\
+  --learned-l1-cascade-base 4 \\
+  --learned-l1-cascade-norm \\
+  --learned-l1-cascade-norm-final
+\`\`\`
+
+This intentionally skips Stage 1 and reuses its checkpoint; it does **not** resume or fine-tune the old Stage-2 checkpoint. Stage 2 performs fresh sequential k-means initialization using the normalized L1 downsampling path and then trains for 30,000 optimizer steps. The new \`NEW_RUN\` directory must not already contain artifacts from a different run.
+
+After training, evaluate \`$NEW_RUN/stage2/checkpoints/best.pt\` and \`latest.pt\` on the complete validation split (\`--max-batches 0\`) with \`scripts/evaluate_ncm_reconstruction.py\` and run \`scripts/diagnose_ncm_residual_flow.py\`. Compare against both original EXP-2 checkpoints using the same full split and diagnostic definitions. Keep all original EXP-2 checkpoints immutable.
+
+### Success criteria and interpretation
+
+Primary comparisons against original EXP-2:
+
+- L1 downsample output and L1 codebook RMS should be ordinary-scale rather than hundreds of thousands.
+- L1 reconstruction CE and early-prefix reconstruction should improve relative to the original EXP-2 values.
+- Final L12 CE, token accuracy and exact-sequence accuracy must not materially regress from approximately 0.075 / 98.4% / 20–21% on the full validation split.
+- Inspect ResidualPhi geometry after retraining; do not assume its current near-\`-Identity\` solution must remain or must disappear.
+- Continue to report all 12 prefix metrics, codebook diagnostics and final Gaussian moments.
+
+This is the first controlled normalization experiment, not yet a proven fix. If it stabilizes internal L1 scale but harms final reconstruction, investigate the down/up operator gains and ResidualPhi interaction separately rather than combining multiple architectural changes in one run.
+
