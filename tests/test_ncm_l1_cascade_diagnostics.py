@@ -31,3 +31,33 @@ def test_activation_stats_aggregates_rms_and_rank() -> None:
     assert result["rms"] == pytest.approx(2.5)
     assert result["max_abs"] == pytest.approx(4.0)
     assert result["effective_rank_sampled"] == pytest.approx(1.0, abs=1e-4)
+
+
+
+def test_finalize_cascade_layers_deduplicates_and_uses_aggregate_rms() -> None:
+    from scripts.diagnose_ncm_l1_cascade import finalize_cascade_layers
+
+    stats = {
+        "down.00.Conv1d": ActivationStats(width=2),
+        "down.01.GroupNorm": ActivationStats(width=2),
+    }
+    stats["down.00.Conv1d"].add(torch.tensor([[3.0, 4.0]]))
+    stats["down.00.Conv1d"].add(torch.tensor([[0.0, 4.0]]))
+    stats["down.01.GroupNorm"].add(torch.tensor([[1.0, 1.0], [-1.0, -1.0]]))
+    layers = [
+        {"name": "down.00.Conv1d", "module": "Conv1d", "output_rms": 99.0},
+        {"name": "down.01.GroupNorm", "module": "GroupNorm", "output_rms": 98.0},
+        {"name": "down.00.Conv1d", "module": "Conv1d", "output_rms": 97.0},
+    ]
+
+    result = finalize_cascade_layers(layers, stats, input_rms=1.0)
+
+    assert [item["name"] for item in result] == [
+        "down.00.Conv1d",
+        "down.01.GroupNorm",
+    ]
+    assert result[0]["output_rms"] == pytest.approx((25.0 / 4.0) ** 0.5)
+    assert result[0]["input_rms"] == pytest.approx(1.0)
+    assert result[0]["rms_gain"] == pytest.approx((25.0 / 4.0) ** 0.5)
+    assert result[1]["input_rms"] == pytest.approx(result[0]["output_rms"])
+    assert result[1]["output_rms"] == pytest.approx(1.0)
