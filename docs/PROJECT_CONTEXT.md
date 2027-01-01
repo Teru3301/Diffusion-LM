@@ -66,7 +66,7 @@
 - Perceiver Resampler с уровнями latent length 16, 32, 64, 256;
 - Multiscale Residual VQ: EMA codebooks, residual quantization, commitment loss, restart неиспользуемых кодов;
 - BPE tokenizer;
-- training pipeline: AdamW, warmup/cosine decay, gradient accumulation, bf16, TensorBoard, checkpoints/resume.
+- обучающий контур: AdamW, прогрев и cosine decay, накопление градиента, bf16, TensorBoard, сохранение и возобновление контрольных точек.
 
 Это историческая заметка, **не гарантия текущего содержимого ветки**. Перед любым анализом или изменением обязательно заново прочитай актуальные файлы и commit SHA. Не делай выводов по этому списку вместо просмотра кода.
 
@@ -126,7 +126,7 @@
 Если работа ведётся в другой dev/feature-ветке, код меняется там, но документация всё равно обновляется отдельными коммитами в `dev/docs-source-of-truth`. В сообщении о работе всегда указывать обе ветки, если они различаются: ветку кода и ветку документации.
 
 ### 10.1. Настройка локального окружения
-### 10.1. Настройка локального окружения (объединено из ENVIRONMENT.md)
+### 10.1. Настройка локального окружения (ранее описывалась в ENVIRONMENT.md)
 
 Целевая конфигурация: Arch Linux, NVIDIA RTX 4070 Laptop (8 ГБ VRAM), 16 ГБ RAM.
 
@@ -134,7 +134,7 @@
 
 ```bash
 sudo pacman -S nvidia nvidia-utils   # для стандартного ядра linux
-# для linux-zen/lts: nvidia-dkms + соответствующие headers
+# для linux-zen/lts: nvidia-dkms + соответствующие заголовочные файлы
 nvidia-smi                            # должен показать GPU и версию драйвера
 ```
 
@@ -205,7 +205,7 @@ bfloat16: OK
 Место на диске: torch+зависимости ≈ 6–8 ГБ. Кэш датасетов HF по умолчанию в `~/.cache/huggingface`.
 
 
-### 10.2. Историческая Stage 1 документация (устарела; не использовать как спецификацию)
+### 10.2. Историческая документация этапа 1 (устарела; не использовать как спецификацию)
 
 Старая `docs/STAGE1.md` описывала удалённый прототип: Transformer encoder/decoder, Perceiver Resampler с latent lengths 16/32/64/256, multiscale residual VQ с EMA codebooks, BPE pipeline и команды запуска старого `diffusion_lm` кода. Этот прототип удалён из dev-веток. Его параметры, команды, метрики, целевые значения accuracy и оценки VRAM **не являются текущими требованиями или подтверждёнными результатами**.
 
