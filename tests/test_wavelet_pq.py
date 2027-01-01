@@ -10,6 +10,7 @@ from scripts.train_wavelet_pq_decoder_only import (
     learning_rate_scale,
     parse_args,
 )
+from scripts.evaluate_wavelet_pq_decoder_only import parse_args as parse_eval_args
 
 
 def tiny_config():
@@ -130,3 +131,12 @@ def test_decoder_only_cli_defaults_and_schedule():
     assert learning_rate_scale(
         9000, total_steps=9000, warmup_steps=500, min_ratio=0.1
     ) == 0.1
+
+
+
+def test_wavelet_pq_evaluator_defaults_to_full_validation():
+    args = parse_eval_args([
+        "--checkpoint", "checkpoint.pt",
+        "--output", "validation-full.json",
+    ])
+    assert args.max_batches == 0
