@@ -225,6 +225,11 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         chunk_mask = chunk_mask.to(device=memory.device, dtype=torch.bool)
         memory_lengths = memory_mask.sum(dim=1)
         chunk_lengths = chunk_mask.sum(dim=1)
+        positions = torch.arange(length, device=memory.device).unsqueeze(0)
+        expected_memory_mask = positions < memory_lengths.unsqueeze(1)
+        expected_chunk_mask = positions < chunk_lengths.unsqueeze(1)
+        if not torch.equal(memory_mask, expected_memory_mask) or not torch.equal(chunk_mask, expected_chunk_mask):
+            raise ValueError("memory_mask and chunk_mask must be right-padded prefixes")
         if torch.any(memory_lengths == 0) or torch.any(chunk_lengths == 0):
             raise ValueError("each example must contain non-empty memory and chunk")
         if torch.any(memory_lengths + chunk_lengths > self.max_stream_length):

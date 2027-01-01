@@ -93,3 +93,13 @@ def test_srm_merge_rejects_empty_inputs():
     chunk_mask = torch.ones(1, 8, dtype=torch.bool)
     with pytest.raises(ValueError, match="non-empty"):
         model(memory, chunk, memory_mask, chunk_mask)
+
+
+def test_srm_merge_rejects_non_prefix_masks():
+    model = tiny_merge()
+    memory = torch.randn(1, 8, 32)
+    chunk = torch.randn(1, 8, 32)
+    memory_mask = torch.tensor([[True, False, True, False, False, False, False, False]])
+    chunk_mask = torch.tensor([[True, True, False, False, False, False, False, False]])
+    with pytest.raises(ValueError, match="right-padded prefixes"):
+        model(memory, chunk, memory_mask, chunk_mask)
