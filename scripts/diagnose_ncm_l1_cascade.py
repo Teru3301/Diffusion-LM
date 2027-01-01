@@ -187,7 +187,13 @@ def update_cascade_stats(
     layers: list[dict[str, Any]],
 ) -> Tensor:
     x = values.transpose(1, 2).contiguous()
-    previous_rms = float(x.float().square().mean().sqrt().item())
+    input_mask = quantizer._resize_valid_mask(valid_mask, x.shape[-1])
+    input_vectors = x.transpose(1, 2)[input_mask]
+    previous_rms = (
+        float(input_vectors.float().square().mean().sqrt().item())
+        if input_vectors.numel()
+        else 0.0
+    )
     for index, module in enumerate(cascade):
         x = module(x)
         length = x.shape[-1]
@@ -328,7 +334,7 @@ def analyze_checkpoint(args: argparse.Namespace, checkpoint_path: Path, label: s
             valid_mask = input_ids.ne(config.pad_token_id)
             padding_mask = ~valid_mask
             with torch.autocast(
-                device_type="cuda",
+                device_type=device.type,
                 dtype=torch.bfloat16,
                 enabled=amp_enabled,
             ):
@@ -357,7 +363,7 @@ def analyze_checkpoint(args: argparse.Namespace, checkpoint_path: Path, label: s
             quantized = quantized.masked_fill(~level_valid.unsqueeze(-1), 0.0)
             up_input_stats.add(quantized[level_valid])
             with torch.autocast(
-                device_type="cuda",
+                device_type=device.type,
                 dtype=torch.bfloat16,
                 enabled=amp_enabled,
             ):
@@ -405,7 +411,6 @@ def analyze_checkpoint(args: argparse.Namespace, checkpoint_path: Path, label: s
             batches_seen += 1
 
     book = quantizer.codebooks[0]
-    embedding = book.embedding.detach().float()
     result = {
         "label": label,
         "checkpoint": str(checkpoint_path),
