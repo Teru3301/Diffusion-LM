@@ -12,7 +12,7 @@ from .config import NCMTokenizerConfig
 from .model import Decoder, Encoder
 from .quantizer import EMAVectorQuantizer
 
-FOURIER_MODES = ("sequence", "features", "both")
+FOURIER_MODES = ("sequence", "channels", "both")
 
 
 def real_fourier_basis(length: int) -> Tensor:
@@ -58,7 +58,7 @@ class RealFourierTransform(nn.Module):
         if self.mode in ("sequence", "both"):
             basis = self.sequence_basis.to(device=work.device, dtype=work.dtype)
             work = torch.einsum("ij,bjd->bid", basis, work)
-        if self.mode in ("features", "both"):
+        if self.mode in ("channels", "both"):
             basis = self.feature_basis.to(device=work.device, dtype=work.dtype)
             work = torch.einsum("btd,kd->btk", work, basis)
         return work.to(original_dtype)
@@ -68,7 +68,7 @@ class RealFourierTransform(nn.Module):
             raise ValueError("expected coefficients with shape [B, sequence_length, feature_dim]")
         original_dtype = coefficients.dtype
         work = self._stable(coefficients)
-        if self.mode in ("features", "both"):
+        if self.mode in ("channels", "both"):
             basis = self.feature_basis.to(device=work.device, dtype=work.dtype)
             work = torch.einsum("btk,kd->btd", work, basis)
         if self.mode in ("sequence", "both"):
@@ -211,7 +211,7 @@ class FourierTokenizer(nn.Module):
         return attention_mask.to(device=input_ids.device, dtype=torch.bool)
 
     def coefficient_valid_mask(self, attention_mask: Tensor) -> Tensor:
-        if self.mode == "features":
+        if self.mode == "channels":
             return attention_mask
         # A sequence-frequency coefficient has global support over the chunk.
         return attention_mask.any(dim=1, keepdim=True).expand_as(attention_mask)

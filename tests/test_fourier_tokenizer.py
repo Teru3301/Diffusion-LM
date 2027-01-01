@@ -63,7 +63,7 @@ def test_coefficient_mask_matches_transform_support(mode):
     model = FourierTokenizer(tiny_config(), mode=mode, num_subspaces=4, codebook_size=8)
     attention = torch.tensor([[True, True, True, False, False, False, False, False]])
     mask = model.coefficient_valid_mask(attention)
-    if mode == "features":
+    if mode == "channels":
         assert torch.equal(mask, attention)
     else:
         assert bool(mask.all())

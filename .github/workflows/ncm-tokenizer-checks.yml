@@ -13,6 +13,7 @@ on:
       - dev/ncm-stage2-gaussian-output
       - dev/ncm-stage1-gaussian-ablation
       - dev/ncm-exp2-l1-cascade-norm
+      - dev/fourier-representation-study
   pull_request:
     branches:
       - dev/ncm-russian-tokenizer
@@ -25,6 +26,7 @@ on:
       - dev/ncm-d384-two-stage-training
       - dev/ncm-stage2-gaussian-output
       - dev/ncm-stage1-gaussian-ablation
+      - dev/fourier-representation-study
 
 jobs:
   cpu-tests:
