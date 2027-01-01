@@ -1828,16 +1828,16 @@ Quick validation codebook diagnostics на step 100 000 по этим 64 sequenc
 ~~~bash
 source .venv/bin/activate
 
-python scripts/evaluate_ncm_reconstruction.py \\
-  --checkpoint runs/ncm-russian-tokenizer-codebook4096-100k/checkpoints/best.pt \\
-  --data-dir data/ncm-wikipedia-ru --split validation \\
-  --batch-size 2 --max-batches 0 --device auto --amp bf16 \\
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-codebook4096-100k/checkpoints/best.pt \
+  --data-dir data/ncm-wikipedia-ru --split validation \
+  --batch-size 2 --max-batches 0 --device auto --amp bf16 \
   --output runs/ncm-russian-tokenizer-codebook4096-100k/full-validation-best.json
 
-python scripts/evaluate_ncm_reconstruction.py \\
-  --checkpoint runs/ncm-russian-tokenizer-codebook4096-100k/checkpoints/latest.pt \\
-  --data-dir data/ncm-wikipedia-ru --split validation \\
-  --batch-size 2 --max-batches 0 --device auto --amp bf16 \\
+python scripts/evaluate_ncm_reconstruction.py \
+  --checkpoint runs/ncm-russian-tokenizer-codebook4096-100k/checkpoints/latest.pt \
+  --data-dir data/ncm-wikipedia-ru --split validation \
+  --batch-size 2 --max-batches 0 --device auto --amp bf16 \
   --output runs/ncm-russian-tokenizer-codebook4096-100k/full-validation-latest.json
 ~~~
 
@@ -3052,29 +3052,29 @@ The article-level result refines the chunk-level quick-validation result: D384's
 
 **Stage 1 — continuous autoencoder, без квантайзера**
 
-\`\`\`text
+```text
 input token IDs -> Encoder -> continuous dense latents -> Decoder -> token logits
-\`\`\`
+```
 
-- Создаётся модель из существующих \`Encoder\` и \`Decoder\`; модуль quantizer на этом этапе не создаётся.
-- Latents имеют форму \`[batch, context_length, embed_dim]\`.
+- Создаётся модель из существующих `Encoder` и `Decoder`; модуль quantizer на этом этапе не создаётся.
+- Latents имеют форму `[batch, context_length, embed_dim]`.
 - Оптимизируются только Encoder и Decoder.
-- Основной objective: masked reconstruction cross-entropy по исходным BPE token IDs; padding исключён через \`pad_token_id\`.
-- Сохраняются \`stage1/checkpoints/best.pt\` и \`latest.pt\`. Checkpoint содержит отдельные state dict Encoder/Decoder, конфигурацию, шаг, validation metric и dataset metadata.
+- Основной objective: masked reconstruction cross-entropy по исходным BPE token IDs; padding исключён через `pad_token_id`.
+- Сохраняются `stage1/checkpoints/best.pt` и `latest.pt`. Checkpoint содержит отдельные state dict Encoder/Decoder, конфигурацию, шаг, validation metric и dataset metadata.
 
 **Stage 2 — включение residual VQ и совместное дообучение**
 
-\`\`\`text
+```text
 input -> pretrained Encoder -> continuous features
                          -> multiscale residual quantizer
                          -> cumulative quantized latents -> pretrained Decoder -> logits
-\`\`\`
+```
 
-- Создаётся полноценная \`NCMTokenizer\` с quantizer.
+- Создаётся полноценная `NCMTokenizer` с quantizer.
 - Encoder и Decoder weights строго переносятся из выбранного Stage-1 checkpoint; несовпадающая конфигурация приводит к явной ошибке, не к частичной загрузке.
 - Residual codebooks последовательно инициализируются k-means++ по остаткам, полученным от уже обученного Stage-1 Encoder. После инициализации очередного уровня его quantized contribution вычитается перед калибровкой следующего residual level.
 - После calibration совместно оптимизируются все обучаемые параметры Encoder, Decoder и quantizer (в том числе residual transforms / learned L1 sampler, если включены). EMA codebooks обновляются существующим механизмом quantizer.
-- Основной objective: reconstruction CE + существующий commitment / quantization loss; сохраняется prefix sampling, а дополнительная CE финального префикса включается параметром \`final_prefix_ce_weight\`.
+- Основной objective: reconstruction CE + существующий commitment / quantization loss; сохраняется prefix sampling, а дополнительная CE финального префикса включается параметром `final_prefix_ce_weight`.
 - Evaluation использует существующий многоуровневый evaluator, чтобы видеть качество каждого prefix, финальную CE/accuracy и codebook diagnostics.
 - Консоль во время Stage 1 печатает validation token accuracy и sequence accuracy. Во время Stage 2 печатаются token accuracy финального (полного) уровня, sequence accuracy финального уровня и `mean_prefix_token_accuracy`.
 - `val_final_token_accuracy` агрегируется по всем непаддинговым токенам финального уровня. `val_mean_prefix_token_accuracy` — невзвешенное арифметическое среднее token accuracy отдельных уровней иерархии (каждый уровень имеет одинаковый вес); метрика нужна для общей оценки качества префиксов, но не заменяет точность финального уровня.
@@ -3092,7 +3092,7 @@ input -> pretrained Encoder -> continuous features
 | Decoder Transformer layers | 1 |
 | QK-Norm | OFF |
 | Dropout | 0.1 |
-| Hierarchy | \`(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)\` |
+| Hierarchy | `(1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128)` |
 | Codebook size | 4096 на каждом из 12 уровней |
 | EMA decay | 0.9801 |
 | Commitment cost | 0.25 |
@@ -3111,34 +3111,34 @@ These are initial defaults for the controlled first run, not proven optimal valu
 
 ### Implementation
 
-- Code branch: \`dev/ncm-d384-two-stage-training\`.
-- Trainer: \`scripts/train_ncm_two_stage.py\`.
-- Tests: \`tests/test_ncm_two_stage_training.py\`.
-- CI: \`.github/workflows/ncm-tokenizer-checks.yml\` runs the existing compileall + full pytest workflow for this branch.
-- Initial implementation commit: \`78893afb20b0d9deb28482002f550e599f14dc4e\`.
-- Follow-up test-hardening commit: \`c958a08b02b9f3214e5d733664d3597f4d9d9731\`.
-- Validation accuracy output commit: \`daf51493088d1eb04c3aab8bab4a0c0514242fe1\`.
-- Validation accuracy test commit: \`883489fe0f14d4120514639cb137d5efa8a35cb8\`.
-- Expected output root: \`runs/ncm-russian-tokenizer-128-d384-two-stage/\`; separate Stage-1 and Stage-2 checkpoints and metrics are kept under \`stage1/\` and \`stage2/\`.
-- Stage-2 checkpoint stores the standard \`model\`, \`config\`, and \`data_metadata\` fields used by the existing NCM evaluation scripts, together with the source Stage-1 checkpoint path and training provenance.
+- Code branch: `dev/ncm-d384-two-stage-training`.
+- Trainer: `scripts/train_ncm_two_stage.py`.
+- Tests: `tests/test_ncm_two_stage_training.py`.
+- CI: `.github/workflows/ncm-tokenizer-checks.yml` runs the existing compileall + full pytest workflow for this branch.
+- Initial implementation commit: `78893afb20b0d9deb28482002f550e599f14dc4e`.
+- Follow-up test-hardening commit: `c958a08b02b9f3214e5d733664d3597f4d9d9731`.
+- Validation accuracy output commit: `daf51493088d1eb04c3aab8bab4a0c0514242fe1`.
+- Validation accuracy test commit: `883489fe0f14d4120514639cb137d5efa8a35cb8`.
+- Expected output root: `runs/ncm-russian-tokenizer-128-d384-two-stage/`; separate Stage-1 and Stage-2 checkpoints and metrics are kept under `stage1/` and `stage2/`.
+- Stage-2 checkpoint stores the standard `model`, `config`, and `data_metadata` fields used by the existing NCM evaluation scripts, together with the source Stage-1 checkpoint path and training provenance.
 
 ### Reproducible command
 
 With the NCM-128 dataset already prepared and the project virtual environment active:
 
-\`\`\`bash
+```bash
 source .venv/bin/activate
-python scripts/train_ncm_two_stage.py \\
-  --data-dir data/ncm-wikipedia-ru-128 \\
-  --run-dir runs/ncm-russian-tokenizer-128-d384-two-stage \\
-  --context-length 128 --embed-dim 384 \\
-  --batch-size 16 --grad-accum-steps 2 \\
+python scripts/train_ncm_two_stage.py \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --run-dir runs/ncm-russian-tokenizer-128-d384-two-stage \
+  --context-length 128 --embed-dim 384 \
+  --batch-size 16 --grad-accum-steps 2 \
   --stage1-steps 15000 --stage2-steps 30000
-\`\`\`
+```
 
 The script also exposes individual CLI options for both stages, optimizer, warmup/schedule, calibration, evaluation, and model dimensions. Do not start Stage 2 from an arbitrary or differently configured checkpoint; the trainer uses the best Stage-1 checkpoint produced in the same run and validates configuration equality before transfer.
 
-After completion, evaluate Stage-2 \`best.pt\` and \`latest.pt\` with the existing \`scripts/evaluate_ncm_reconstruction.py\` and \`scripts/evaluate_ncm_articles.py\`, comparing against the existing one-stage D384 run using the same dataset metadata / article stream. Preserve all earlier run artifacts.
+After completion, evaluate Stage-2 `best.pt` and `latest.pt` with the existing `scripts/evaluate_ncm_reconstruction.py` and `scripts/evaluate_ncm_articles.py`, comparing against the existing one-stage D384 run using the same dataset metadata / article stream. Preserve all earlier run artifacts.
 
 ### Validation status and open questions
 
@@ -3149,7 +3149,7 @@ Open empirical questions:
 2. Does Stage-1 duration 15k provide a useful initialization, or does it overfit / constrain the latent geometry?
 3. Is the initial sequential k-means calibration sample enough for stable L1 and later residual codebooks?
 4. How do token exposure and total compute compare to the one-stage 30k D384 baseline? Report Stage-1 and Stage-2 exposure separately as well as cumulative exposure.
-5. Does joint Stage-2 optimization preserve useful continuous latent structure, and which of \`best.pt\` / \`latest.pt\` is best on the full chunk-level and article-level validation streams?
+5. Does joint Stage-2 optimization preserve useful continuous latent structure, and which of `best.pt` / `latest.pt` is best on the full chunk-level and article-level validation streams?
 
 Until these evaluations are supplied, this two-stage method remains a documented and implemented experimental strategy, not an established improvement.
 
@@ -3207,10 +3207,10 @@ Gaussian не является uniform distribution. Более того, Gaussi
 
 Кодовая реализация первой экспериментальной версии находится в отдельной ветке:
 
-- Branch: \`dev/ncm-stage2-gaussian-output\`.
-- Base: \`dev/ncm-d384-two-stage-training\` at \`883489fe0f14d4120514639cb137d5efa8a35cb8\`.
-- Current implementation commit при записи этого раздела: \`fca6c87d55684a226617b53c9903c3db34d0bed7\`.
-- Файлы: \`cdlm/ncm_tokenizer/gaussian.py\`, \`cdlm/ncm_tokenizer/quantizer.py\`, \`cdlm/ncm_tokenizer/model.py\`, \`scripts/train_ncm_two_stage.py\`, \`tests/test_ncm_two_stage_training.py\`, \`.github/workflows/ncm-tokenizer-checks.yml\`.
+- Branch: `dev/ncm-stage2-gaussian-output`.
+- Base: `dev/ncm-d384-two-stage-training` at `883489fe0f14d4120514639cb137d5efa8a35cb8`.
+- Current implementation commit при записи этого раздела: `fca6c87d55684a226617b53c9903c3db34d0bed7`.
+- Файлы: `cdlm/ncm_tokenizer/gaussian.py`, `cdlm/ncm_tokenizer/quantizer.py`, `cdlm/ncm_tokenizer/model.py`, `scripts/train_ncm_two_stage.py`, `tests/test_ncm_two_stage_training.py`, `.github/workflows/ncm-tokenizer-checks.yml`.
 
 Реализован начальный **moment matching**, а не полноценное matching всей Gaussian density:
 
@@ -3222,14 +3222,14 @@ Gaussian не является uniform distribution. Более того, Gaussi
 
 CLI для Stage 2:
 
-- \`--gaussian-final-weight\`: вес moment matching финального L12 output; default \`0.0\`.
-- \`--gaussian-residual-weight\`: общий вес среднего moment loss по уровням L1–L12; default \`0.0\`.
-- \`--gaussian-ramp-steps\`: число optimizer steps для линейного включения Gaussian loss; default \`2000\`, значение \`0\` включает вес сразу.
-- \`--stage1-checkpoint\`: путь к существующему continuous Stage-1 checkpoint; при передаче этого аргумента Stage 1 пропускается. Script проверяет наличие файла, совместимость model config и совпадение dataset metadata (если оно сохранено в checkpoint).
+- `--gaussian-final-weight`: вес moment matching финального L12 output; default `0.0`.
+- `--gaussian-residual-weight`: общий вес среднего moment loss по уровням L1–L12; default `0.0`.
+- `--gaussian-ramp-steps`: число optimizer steps для линейного включения Gaussian loss; default `2000`, значение `0` включает вес сразу.
+- `--stage1-checkpoint`: путь к существующему continuous Stage-1 checkpoint; при передаче этого аргумента Stage 1 пропускается. Script проверяет наличие файла, совместимость model config и совпадение dataset metadata (если оно сохранено в checkpoint).
 
-Для controlled Stage-2 ablation следует использовать новый \`--run-dir\`, чтобы не затронуть старые checkpoints/metrics, и один и тот же Stage-1 \`best.pt\` для baseline и Gaussian variants. Сначала измерить loss/gradient scales и подобрать малый положительный weight; значение lambda в качестве оптимального не зафиксировано и не должно угадываться. Residual weight следует испытывать отдельно после проверки финального-output-only варианта.
+Для controlled Stage-2 ablation следует использовать новый `--run-dir`, чтобы не затронуть старые checkpoints/metrics, и один и тот же Stage-1 `best.pt` для baseline и Gaussian variants. Сначала измерить loss/gradient scales и подобрать малый положительный weight; значение lambda в качестве оптимального не зафиксировано и не должно угадываться. Residual weight следует испытывать отдельно после проверки финального-output-only варианта.
 
-**Проверки:** GitHub Actions run #73 для commit \`85cd9d1510fb7e7105220fdf36354b5079fc99f7\` завершился success: compileall и полный pytest прошли, включая тесты Gaussian regularizer, padding mask, accumulator, straight-through gradient path и Stage-2 smoke run с обеими Gaussian losses. После этого добавлена возможность Stage-2-only запуска с существующим Stage-1 checkpoint; GitHub Actions run #75 для commit \`fca6c87d55684a226617b53c9903c3db34d0bed7\` завершился success (run #75: dependency installation, compileall и полный pytest). Полноценное обучение на GPU и оценка реальных NCM checkpoints ещё не проводились. Успешный CPU smoke/CI не доказывает улучшение Gaussian geometry или downstream model quality.
+**Проверки:** GitHub Actions run #73 для commit `85cd9d1510fb7e7105220fdf36354b5079fc99f7` завершился success: compileall и полный pytest прошли, включая тесты Gaussian regularizer, padding mask, accumulator, straight-through gradient path и Stage-2 smoke run с обеими Gaussian losses. После этого добавлена возможность Stage-2-only запуска с существующим Stage-1 checkpoint; GitHub Actions run #75 для commit `fca6c87d55684a226617b53c9903c3db34d0bed7` завершился success (run #75: dependency installation, compileall и полный pytest). Полноценное обучение на GPU и оценка реальных NCM checkpoints ещё не проводились. Успешный CPU smoke/CI не доказывает улучшение Gaussian geometry или downstream model quality.
 
 ### Реализация Stage 1 — Gaussian ablations before quantization
 
@@ -3657,10 +3657,10 @@ Gaussian diagnostics на последней проверке (step 30,000):
 ### Источники и воспроизводимость
 
 Пользователь предоставил два training journal:
-- Stage 1 continuous: \`metrics(20270101-015700).jsonl\`, 616 записей.
-- Stage 2 quantized: \`metrics(20270101-015704).jsonl\`, 1 231 запись.
+- Stage 1 continuous: `metrics(20270101-015700).jsonl`, 616 записей.
+- Stage 2 quantized: `metrics(20270101-015704).jsonl`, 1 231 запись.
 
-Run directory: \`runs/ncm-gaussian-exp3-stage1-correlation-stage2-final/\`.
+Run directory: `runs/ncm-gaussian-exp3-stage1-correlation-stage2-final/`.
 
 Фактические журналы содержат:
 - Stage 1: 15 000 / 15 000 optimizer steps, 480 000 examples seen, 56 948 556 valid training tokens.
@@ -3668,7 +3668,7 @@ Run directory: \`runs/ncm-gaussian-exp3-stage1-correlation-stage2-final/\`.
 - Validation на каждом записанном validation event: 512 sequences и 60 154 valid tokens.
 - Конфигурация модели соответствует плану NCM-128-D384: context 128, embed dimension 384, 12 уровней и codebook size 4096.
 
-Разложение train loss согласуется с предусмотренной конфигурацией EXP-3: Stage-1 decorrelation weight 0.05 при выключенных mean/variance objective; Stage-2 final Z12 weight 0.1 при residual weight 0.0. В частности, на последнем Stage-1 train event raw correlation component 0.00248618 даёт train Gaussian loss 0.00012431 при коэффициенте 0.05. В Stage 2 на последнем train event contribution final Gaussian loss согласуется с коэффициентом 0.1. Числа lambda следует окончательно сверить с локальным \`config.json\`, который не входил в переданные файлы; здесь записана проверка по loss decomposition, а не содержимое config.json.
+Разложение train loss согласуется с предусмотренной конфигурацией EXP-3: Stage-1 decorrelation weight 0.05 при выключенных mean/variance objective; Stage-2 final Z12 weight 0.1 при residual weight 0.0. В частности, на последнем Stage-1 train event raw correlation component 0.00248618 даёт train Gaussian loss 0.00012431 при коэффициенте 0.05. В Stage 2 на последнем train event contribution final Gaussian loss согласуется с коэффициентом 0.1. Числа lambda следует окончательно сверить с локальным `config.json`, который не входил в переданные файлы; здесь записана проверка по loss decomposition, а не содержимое config.json.
 
 ### Stage 1 — continuous validation
 
@@ -3708,7 +3708,7 @@ Mean и variance diagnostics вычисляются и записываются,
 
 ### Stage 2 — per-level reconstruction на step 27 000
 
-Все показатели ниже рассчитаны на одном validation subset: 512 sequences / 60 154 valid tokens. Ошибки по каждому уровню — округление \`(1 - token_accuracy) × 60 154\`.
+Все показатели ниже рассчитаны на одном validation subset: 512 sequences / 60 154 valid tokens. Ошибки по каждому уровню — округление `(1 - token_accuracy) × 60 154`.
 
 | Уровень | CE ↓ | Token accuracy ↑ | Ошибок, примерно | Sequence accuracy |
 |---:|---:|---:|---:|---:|
@@ -3810,7 +3810,7 @@ EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704
 | C | EXP-2 | Continuous 15k + quantized 30k | Stage 1 mean + variance; Stage 2 final Z12 |
 | D | EXP-3 | Continuous 15k + quantized 30k | Stage 1 decorrelation; Stage 2 final Z12 |
 
-Вариант A взят из §13.26: run \`runs/ncm-russian-tokenizer-128-d384-learned-l1-prefixce1-batch16-30k/\`. Его финальный validation — 512 sequences / 60 154 valid tokens, step 30 000. Вариант B — предварительный двухстадийный baseline из §13.28. Варианты C и D — EXP-2 (§13.30) и EXP-3 (§13.31).
+Вариант A взят из §13.26: run `runs/ncm-russian-tokenizer-128-d384-learned-l1-prefixce1-batch16-30k/`. Его финальный validation — 512 sequences / 60 154 valid tokens, step 30 000. Вариант B — предварительный двухстадийный baseline из §13.28. Варианты C и D — EXP-2 (§13.30) и EXP-3 (§13.31).
 
 ### Сводные метрики — лучший доступный validation snapshot
 
@@ -4333,20 +4333,20 @@ source .venv/bin/activate
 OLD_RUN=runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final
 NEW_RUN=runs/ncm-gaussian-exp2-l1norm-stage2-final
 
-python scripts/train_ncm_two_stage.py \\
-  --data-dir data/ncm-wikipedia-ru-128 \\
-  --run-dir "$NEW_RUN" \\
-  --stage1-checkpoint "$OLD_RUN/stage1/checkpoints/best.pt" \\
-  --context-length 128 --embed-dim 384 \\
-  --batch-size 16 --grad-accum-steps 2 --seed 42 \\
-  --stage2-steps 30000 \\
-  --gaussian-final-weight 0.1 \\
-  --gaussian-residual-weight 0.0 \\
-  --gaussian-ramp-steps 2000 \\
-  --learned-l1-sampling \\
-  --learned-l1-cascade \\
-  --learned-l1-cascade-base 4 \\
-  --learned-l1-cascade-norm \\
+python scripts/train_ncm_two_stage.py \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --run-dir "$NEW_RUN" \
+  --stage1-checkpoint "$OLD_RUN/stage1/checkpoints/best.pt" \
+  --context-length 128 --embed-dim 384 \
+  --batch-size 16 --grad-accum-steps 2 --seed 42 \
+  --stage2-steps 30000 \
+  --gaussian-final-weight 0.1 \
+  --gaussian-residual-weight 0.0 \
+  --gaussian-ramp-steps 2000 \
+  --learned-l1-sampling \
+  --learned-l1-cascade \
+  --learned-l1-cascade-base 4 \
+  --learned-l1-cascade-norm \
   --learned-l1-cascade-norm-final
 ```
 
@@ -4556,9 +4556,9 @@ The reconstruction evaluator processes the complete validation split (`--max-bat
 
 The user completed the previously requested three diagnostic groups for the original EXP-2 and the L1-normalized EXP-2 checkpoints:
 
-- Original run: \`runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final\`.
-- Normalized run: \`runs/ncm-gaussian-exp2-l1norm-stage2-final\`.
-- Dataset: \`data/ncm-wikipedia-ru-128\`.
+- Original run: `runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final`.
+- Normalized run: `runs/ncm-gaussian-exp2-l1norm-stage2-final`.
+- Dataset: `data/ncm-wikipedia-ru-128`.
 - Full validation: 424 batches, 6,771 sequences, 802,310 valid tokens, batch size 16.
 - Full reconstruction: CUDA + BF16 autocast.
 - Residual flow: full validation split, 8,192 rank samples.
@@ -4629,9 +4629,9 @@ On the same deterministic 1,024-sequence training sample:
 | Random-normal codebook used entries | 831 | 820 | 305 |
 | Random-normal codebook perplexity | 770.15 | 758.17 | 160.56 |
 
-For the normalized L1 codebook, the sampled embedding norm distribution reported p50 = 0.000 and maximum = 16.621. This is consistent with many entries having zero or nearly zero norm, but the EMA state itself has not yet been inspected in the reported run. The new diagnostic script below explicitly reports the stored \`ema_count\` and \`ema_sum\` distributions, the number of near-zero embedding vectors, and validation assignment counts.
+For the normalized L1 codebook, the sampled embedding norm distribution reported p50 = 0.000 and maximum = 16.621. This is consistent with many entries having zero or nearly zero norm, but the EMA state itself has not yet been inspected in the reported run. The new diagnostic script below explicitly reports the stored `ema_count` and `ema_sum` distributions, the number of near-zero embedding vectors, and validation assignment counts.
 
-**Diagnostic print correction:** the previous \`diagnose_ncm_tokenizer.py\` printed the effective-rank denominator as \`/256\` even for D384 checkpoints. The eigenvalue calculation used the configured 384-dimensional vectors; only the displayed denominator was stale. The display is corrected in code commit \`011d4912595ecfd2b805318bcdf69580216a1860\`. The rank values in the table above are therefore reported as /384.
+**Diagnostic print correction:** the previous `diagnose_ncm_tokenizer.py` printed the effective-rank denominator as `/256` even for D384 checkpoints. The eigenvalue calculation used the configured 384-dimensional vectors; only the displayed denominator was stale. The display is corrected in code commit `011d4912595ecfd2b805318bcdf69580216a1860`. The rank values in the table above are therefore reported as /384.
 
 ### Interpretation
 
@@ -4649,12 +4649,12 @@ Do not disable ResidualPhi or replace it with a scalar identity as an inference-
 
 A read-only script was added:
 
-- \`scripts/diagnose_ncm_l1_cascade.py\`
-- Code branch: \`dev/ncm-exp2-l1-cascade-norm\`.
-- Current code HEAD at this update: \`5cb33eb1533ab6a17ac986e49f5513ffce7a2aeb\`.
-- Script addition: \`c8b54eba286355e191735941147b9385f08ac1a4\`.
-- Follow-up fixes: \`52bce1654f9b444cdc198c270d63d877d03f3c85\`, \`5cb33eb1533ab6a17ac986e49f5513ffce7a2aeb\`.
-- Tests: \`tests/test_ncm_l1_cascade_diagnostics.py\` (effective-rank bounds, rank-1 detection, activation-stat aggregation).
+- `scripts/diagnose_ncm_l1_cascade.py`
+- Code branch: `dev/ncm-exp2-l1-cascade-norm`.
+- Current code HEAD at this update: `5cb33eb1533ab6a17ac986e49f5513ffce7a2aeb`.
+- Script addition: `c8b54eba286355e191735941147b9385f08ac1a4`.
+- Follow-up fixes: `52bce1654f9b444cdc198c270d63d877d03f3c85`, `5cb33eb1533ab6a17ac986e49f5513ffce7a2aeb`.
+- Tests: `tests/test_ncm_l1_cascade_diagnostics.py` (effective-rank bounds, rank-1 detection, activation-stat aggregation).
 
 The script loads checkpoints in evaluation/inference mode and does not update model parameters, codebooks, EMA state or checkpoints. It reports:
 - RMS, sampled p99 absolute activation, effective rank, per-channel RMS spread and RMS gain after every Conv1d / GroupNorm / ConvTranspose1d child in the learned down/up cascades;
@@ -4666,7 +4666,7 @@ The script loads checkpoints in evaluation/inference mode and does not update mo
 
 Run the diagnostic against all four existing checkpoints; separate labels create separate JSON reports:
 
-\`\`\`bash
+```bash
 cd ~/Diffusion-LM
 source .venv/bin/activate
 set -o pipefail
@@ -4676,30 +4676,30 @@ NEW=runs/ncm-gaussian-exp2-l1norm-stage2-final
 DIAG="$NEW/diagnostics/l1-cascade"
 mkdir -p "$DIAG"
 
-python scripts/diagnose_ncm_l1_cascade.py \\
-  --checkpoint "$OLD/stage2/checkpoints/best.pt" --label old-best \\
-  --checkpoint "$OLD/stage2/checkpoints/latest.pt" --label old-latest \\
-  --checkpoint "$NEW/stage2/checkpoints/best.pt" --label l1norm-best \\
-  --checkpoint "$NEW/stage2/checkpoints/latest.pt" --label l1norm-latest \\
-  --data-dir data/ncm-wikipedia-ru-128 \\
-  --split validation \\
-  --device cuda \\
-  --amp bf16 \\
-  --batch-size 16 \\
-  --max-batches 0 \\
+python scripts/diagnose_ncm_l1_cascade.py \
+  --checkpoint "$OLD/stage2/checkpoints/best.pt" --label old-best \
+  --checkpoint "$OLD/stage2/checkpoints/latest.pt" --label old-latest \
+  --checkpoint "$NEW/stage2/checkpoints/best.pt" --label l1norm-best \
+  --checkpoint "$NEW/stage2/checkpoints/latest.pt" --label l1norm-latest \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --split validation \
+  --device cuda \
+  --amp bf16 \
+  --batch-size 16 \
+  --max-batches 0 \
   --output-dir "$DIAG"
 
 echo "L1 cascade diagnostics completed: $DIAG"
-\`\`\`
+```
 
-This is a full-validation, inference-only pass. It can take longer than the 64-batch tokenizer sample because the default \`--max-batches 0\` means all 424 validation batches. Preserve the existing run directories and all checkpoints.
+This is a full-validation, inference-only pass. It can take longer than the 64-batch tokenizer sample because the default `--max-batches 0` means all 424 validation batches. Preserve the existing run directories and all checkpoints.
 
 ### Decision gate after the next diagnostic
 
 Before changing architecture or starting another full training run, inspect:
 
 1. Whether activations lose effective rank abruptly at a specific GroupNorm/Conv stage, especially the final downsample GroupNorm on length-1 vectors.
-2. Whether the L1 codebook \`ema_count\` distribution contains many near-zero entries or whether embeddings are near-zero despite non-negligible EMA counts.
+2. Whether the L1 codebook `ema_count` distribution contains many near-zero entries or whether embeddings are near-zero despite non-negligible EMA counts.
 3. Whether codebook entries are unused on validation because of geometry/nearest-neighbor assignments, or because EMA state itself collapsed.
 4. Whether the upsampling cascade and ResidualPhi preserve the normalized L1 signal without a new cancellation or gain pathology.
 
