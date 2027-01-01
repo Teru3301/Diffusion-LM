@@ -3639,7 +3639,7 @@ Gaussian diagnostics на последней проверке (step 30,000):
 
 ### Обязательное продолжение фиксации — EXP-3
 
-**TODO: когда пользователь пришлёт результаты следующего эксперимента EXP-3 (Stage 1 decorrelation; Stage 2 тот же final Z12 objective), обязательно дополнить этот раздел результатами EXP-3 в этом же файле `docs/PROJECT_CONTEXT.md`.**
+**Результаты EXP-3 добавлены в §13.31 на основании предоставленных пользователем Stage-1 и Stage-2 JSONL.**
 
 При фиксации EXP-3:
 - записать фактические веса, run/config metadata, число шагов, token exposure и validation sample;
@@ -3650,3 +3650,142 @@ Gaussian diagnostics на последней проверке (step 30,000):
 - обновить сравнительную таблицу EXP-2 vs EXP-3 и сформулировать вывод только после проверки одинаковости dataset revision/splits, seed, training recipe и evaluation protocol.
 
 До получения EXP-3 не объявлять победителя между двумя вариантами и не менять задним числом зафиксированные метрики EXP-2.
+
+
+## 13.31. Результаты NCM Gaussian EXP-3 — Stage 1 decorrelation + Stage 2 final Z12 (2027-01-01)
+
+### Источники и воспроизводимость
+
+Пользователь предоставил два training journal:
+- Stage 1 continuous: \`metrics(20270101-015700).jsonl\`, 616 записей.
+- Stage 2 quantized: \`metrics(20270101-015704).jsonl\`, 1 231 запись.
+
+Run directory: \`runs/ncm-gaussian-exp3-stage1-correlation-stage2-final/\`.
+
+Фактические журналы содержат:
+- Stage 1: 15 000 / 15 000 optimizer steps, 480 000 examples seen, 56 948 556 valid training tokens.
+- Stage 2: 30 000 / 30 000 optimizer steps, 960 000 examples seen, 113 884 437 valid training tokens.
+- Validation на каждом записанном validation event: 512 sequences и 60 154 valid tokens.
+- Конфигурация модели соответствует плану NCM-128-D384: context 128, embed dimension 384, 12 уровней и codebook size 4096.
+
+Разложение train loss согласуется с предусмотренной конфигурацией EXP-3: Stage-1 decorrelation weight 0.05 при выключенных mean/variance objective; Stage-2 final Z12 weight 0.1 при residual weight 0.0. В частности, на последнем Stage-1 train event raw correlation component 0.00248618 даёт train Gaussian loss 0.00012431 при коэффициенте 0.05. В Stage 2 на последнем train event contribution final Gaussian loss согласуется с коэффициентом 0.1. Числа lambda следует окончательно сверить с локальным \`config.json\`, который не входил в переданные файлы; здесь записана проверка по loss decomposition, а не содержимое config.json.
+
+### Stage 1 — continuous validation
+
+На step 15 000:
+| Метрика | EXP-3 |
+|---|---:|
+| Validation CE | 0.00000133331 |
+| Token accuracy | 100.00% |
+| Exact-sequence accuracy | 100.00% (512/512) |
+| Latent mean RMS | 0.0852600 |
+| Средняя latent variance | 1.01650385 |
+| Mean component diagnostic | 0.00726927 |
+| Variance component diagnostic | 0.00699391 |
+| Correlation component diagnostic | 0.00256578 |
+| Суммарный диагностический moment loss | 0.01682895 |
+
+Mean и variance diagnostics вычисляются и записываются, хотя в EXP-3 эти компоненты не являются активными Stage-1 loss terms. По сравнению с EXP-2 Stage 1 сохраняет практически идеальную реконструкцию, но latent mean RMS заметно выше; это ожидаемо при decorrelation-only objective и не означает ошибку реализации.
+
+### Stage 2 — best observed validation и last validation
+
+Лучший по final L12 CE среди 30 validation snapshots — step 27 000. На нём также наблюдается максимальная exact-sequence accuracy среди поздних точек training journal.
+
+| Метрика | Step 27 000 (best CE) | Step 30 000 (last) |
+|---|---:|---:|
+| Final L12 CE ↓ | **0.06583470** | 0.06626611 |
+| Final L12 token accuracy ↑ | 98.56535% | 98.56701% |
+| Final L12 exact-sequence accuracy ↑ | **24.21875% (124/512)** | 22.46094% (115/512) |
+| Mean prefix CE ↓ | 3.78386282 | **3.76976380** |
+| Mean prefix token accuracy ↑ | 42.13643% | **42.29921%** |
+| Z12 mean RMS | 0.03299603 | 0.03110696 |
+| Z12 average variance | 0.95557313 | 0.94943726 |
+| Z12 variance component | 0.00331020 | 0.00416677 |
+| Z12 correlation component | 0.00408472 | 0.00386643 |
+| Z12 total moment loss | 0.00848366 | 0.00900085 |
+
+На best-CE validation sample (60 154 tokens) token accuracy соответствует приблизительно 863 ошибочным токенам. Это оценка числа ошибок, округлённая из агрегированной accuracy.
+
+### Stage 2 — per-level reconstruction на step 27 000
+
+Все показатели ниже рассчитаны на одном validation subset: 512 sequences / 60 154 valid tokens. Ошибки по каждому уровню — округление \`(1 - token_accuracy) × 60 154\`.
+
+| Уровень | CE ↓ | Token accuracy ↑ | Ошибок, примерно | Sequence accuracy |
+|---:|---:|---:|---:|---:|
+| L1 | 7.954247 | 4.3588% | 57 532 | 0.0000% |
+| L2 | 7.187654 | 7.2913% | 55 768 | 0.0000% |
+| L3 | 6.620302 | 11.7266% | 53 100 | 0.0000% |
+| L4 | 5.818897 | 17.9074% | 49 382 | 0.0000% |
+| L5 | 4.829330 | 25.4081% | 44 870 | 0.0000% |
+| L6 | 3.958429 | 31.0536% | 41 474 | 0.1953% |
+| L7 | 3.185728 | 38.9467% | 36 726 | 0.1953% |
+| L8 | 2.212774 | 55.7303% | 26 630 | 0.1953% |
+| L9 | 1.625425 | 63.5220% | 21 943 | 0.1953% |
+| L10 | 1.151817 | 71.8639% | 16 925 | 0.1953% |
+| L11 | 0.795916 | 79.2632% | 12 474 | 0.3906% |
+| L12 | 0.065835 | 98.5653% | 863 | 24.2188% |
+
+### Codebook diagnostics — best step 27 000
+
+Размер каждого codebook — 4096 entries. Validation subset — тот же набор из 512 sequences.
+
+| Уровень | Used entries | Utilization | Perplexity | Effective utilization |
+|---:|---:|---:|---:|---:|
+| L1 | 205 | 5.0049% | 115.48 | 2.8193% |
+| L2 | 260 | 6.3477% | 62.48 | 1.5253% |
+| L3 | 446 | 10.8887% | 152.41 | 3.7210% |
+| L4 | 753 | 18.3838% | 337.46 | 8.2388% |
+| L5 | 1 498 | 36.5723% | 710.33 | 17.3421% |
+| L6 | 1 896 | 46.2891% | 657.14 | 16.0434% |
+| L7 | 2 148 | 52.4414% | 614.48 | 15.0020% |
+| L8 | 2 480 | 60.5469% | 762.14 | 18.6069% |
+| L9 | 1 910 | 46.6309% | 350.25 | 8.5510% |
+| L10 | 1 974 | 48.1934% | 370.97 | 9.0569% |
+| L11 | 1 944 | 47.4609% | 417.55 | 10.1941% |
+| L12 | 2 993 | 73.0713% | 708.50 | 17.2973% |
+
+### Сравнение трёх основных двухстадийных экспериментов
+
+Доступные сопоставимые агрегированные результаты:
+
+| Эксперимент | Stage-1 val CE | Stage-2 L12 CE | L12 token accuracy | Exact-sequence accuracy | Mean prefix CE |
+|---|---:|---:|---:|---:|---:|
+| Two-stage baseline, без Gaussian | 0.000001321 | **0.065086** | не сохранена в сводке | 22.07% | 3.79129 |
+| EXP-2: Stage-1 mean + variance, Stage-2 final Gaussian | 0.0000012957 | 0.0669232 (step 29k) | 98.5637% | **25.1953%** | 3.7906694 |
+| EXP-3: Stage-1 decorrelation, Stage-2 final Gaussian | 0.00000133331 | 0.06583470 (step 27k) | 98.56535% | 24.21875% | **3.7838628** |
+
+Для EXP-2 также сохранена последняя точка step 30 000: L12 CE 0.0695989, token accuracy 98.5205%, exact-sequence accuracy 20.3125%, mean prefix CE 3.7765222. Для EXP-3 последняя точка — значения в таблице предыдущего подраздела. Сравнение best checkpoints использует минимальный записанный validation CE для каждого запуска, но соответствующие steps различаются (baseline step не указан в сводке, EXP-2 29k, EXP-3 27k).
+
+Предварительное наблюдение: EXP-3 улучшает mean prefix CE относительно baseline и EXP-2 в их best-CE точках; EXP-2 имеет наивысшую записанную exact-sequence accuracy; baseline имеет наименьший записанный L12 CE. Это разные критерии и не дают единственного победителя.
+
+### Сравнение codebook utilization EXP-2 vs EXP-3 на step 30 000
+
+EXP-2 values взяты из §13.30; EXP-3 — из последнего validation event в предоставленном JSONL. Сопоставление на одинаковой validation sample и одинаковом шаге.
+
+| Уровень | EXP-2 used | EXP-2 utilization | EXP-3 used | EXP-3 utilization |
+|---:|---:|---:|---:|---:|
+| L1 | 238 | 5.81% | 205 | 5.0049% |
+| L2 | 294 | 7.18% | 276 | 6.7383% |
+| L3 | 476 | 11.62% | 469 | 11.4502% |
+| L4 | 798 | 19.48% | 769 | 18.7744% |
+| L5 | 1 475 | 36.01% | 1 502 | 36.6699% |
+| L6 | 1 902 | 46.44% | 1 915 | 46.7529% |
+| L7 | 2 162 | 52.78% | 2 178 | 53.1738% |
+| L8 | 2 388 | 58.30% | 2 424 | 59.1797% |
+| L9 | 1 946 | 47.51% | 1 873 | 45.7275% |
+| L10 | 1 927 | 47.05% | 1 972 | 48.1445% |
+| L11 | 1 877 | 45.83% | 1 912 | 46.6797% |
+| L12 | 2 952 | 72.07% | 2 968 | 72.4609% |
+
+EXP-3 perplexity на step 30 000: L1–L12 = 133.90, 68.77, 157.20, 340.01, 704.60, 665.95, 612.04, 745.81, 340.63, 363.55, 389.99, 692.80. EXP-2 per-level perplexity и baseline per-level codebook diagnostics в сохранённой сводке отсутствуют. Utilization — диагностическая метрика, а не самостоятельный критерий качества.
+
+### Ограничения сравнения и необходимые продолжения
+
+1. Для baseline без Gaussian в текущей документации есть только агрегированные Stage-2 показатели; per-level CE/accuracy и per-level codebook assignments отсутствуют.
+2. Для EXP-2 имеются агрегаты Stage-1/Stage-2 и per-level codebook used/utilization, но исходный JSONL не был повторно приложен к этому сравнению; per-level CE/accuracy и perplexity в сводке отсутствуют.
+3. Поэтому не строить и не публиковать фиктивные трёхсерийные per-level curves. Полное сравнение L1–L12 для всех трёх запусков требует исходных Stage-2 journals baseline и EXP-2.
+4. Полная chunk-level validation на 3 654 sequences и article-level evaluation для EXP-2/EXP-3 ещё не представлены; текущие результаты относятся к subset из 512 sequences / 60 154 tokens.
+5. Эти логи не доказывают, что эмпирическое распределение стало полноценным Gaussian, и не показывают downstream benefit для следующей модели.
+6. Для полного закрытия сравнения запросить/сохранить исходные Stage-2 JSONL baseline и EXP-2, локальные config.json всех run directories, затем выполнить одинаковые full chunk-level и article-level evaluations.
+
+**Итог:** EXP-3 обучен на полном запланированном бюджете. Результаты per-level reconstruction и codebook diagnostics внесены в этот раздел. До получения отсутствующих baseline/EXP-2 журналов выводы по каждому из 12 уровней для всех трёх двухстадийных экспериментов остаются неполными.
