@@ -11,7 +11,7 @@
 | Направление | Что хранится | Документ |
 |---|---|---|
 | **Энкодер** | Первый прототип, обучающий контур, исправления attention и диагностика энкодера. | [experiments/ENCODER.md](experiments/ENCODER.md) |
-| **NCM-токенизатор / остаточная иерархия** | Стратегии выбора префиксов, VQ-кодовые книги, обучаемый L1-уровень, согласование с гауссовским распределением, GroupNorm, метрики и абляции. | [experiments/NCM_TOKENIZER.md](experiments/NCM_TOKENIZER.md) |
+| **NCM-токенизатор и остаточная иерархия** | Базовая разработка токенизатора, выбор префиксов, ёмкость кодовых книг, двухэтапное обучение и отдельная серия Gaussian/L1. | [Индекс NCM](experiments/NCM_TOKENIZER.md), [базовые NCM-эксперименты](experiments/NCM_BASELINE.md), [Gaussian/L1](experiments/NCM_GAUSSIAN_L1.md) |
 | **Вейвлет-разложение / Haar** | Проверки Haar, квантование частотных полос, адаптация декодера и архивирование направления. | [experiments/WAVELET.md](experiments/WAVELET.md) |
 | **Fourier** | Варианты Sequence / Channels / Both, общий протокол, полная валидация и предварительный лидер Channels. | [experiments/FOURIER.md](experiments/FOURIER.md) |
 
