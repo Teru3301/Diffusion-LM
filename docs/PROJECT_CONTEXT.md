@@ -5241,13 +5241,14 @@ Reopening this direction would require a materially different hypothesis and a s
 - Base commit: `b5b5a67735009456c84c2af6e914856868dbbcab`.
 - Implementation commit: `c26cad520eb0185136f6f2937151904431c75dc9`.
 - Follow-up naming/CI commit: `668637d6697d0b9ca06c514ac07ba8cf5b5d6741`.
+- FFT-kernel optimization and explicit basis-equivalence test: `76773cc29c3a6df0e2bcbd369ba2daa7f64b834d`.
 - Canonical documentation remains this file in `dev/docs-source-of-truth`.
 
 Это исследование проверяет альтернативное компактное латентное представление на Stage 2. Оно **не реализует Diffusion Decoder, semantic merge или cyclic refinement** и пока не меняет целевую архитектуру CDLM за пределами экспериментального пути представления латентов.
 
 ### Три сравниваемых варианта
 
-В модуле `cdlm/ncm_tokenizer/fourier.py` реализован shape-preserving ортонормированный вещественный Fourier basis. Он эквивалентен вещественной форме DFT: коэффициенты расположены как DC, пары cosine/sine для частот и Nyquist-компонента для чётных размеров. Преобразование остаётся вещественным, не хранит дублирующие комплексно-сопряжённые коэффициенты и имеет точное обратное преобразование с точностью до численной ошибки.
+В модуле `cdlm/ncm_tokenizer/fourier.py` реализован shape-preserving ортонормированный вещественный Fourier basis на основе `torch.fft.rfft/irfft`. Он эквивалентен вещественной форме DFT: коэффициенты расположены как DC, пары cosine/sine для частот и Nyquist-компонента для чётных размеров. Преобразование остаётся вещественным, не хранит дублирующие комплексно-сопряжённые коэффициенты, сохраняет исходную форму и имеет точное обратное преобразование с точностью до численной ошибки. Плотная матрица базиса оставлена только как reference implementation для теста соответствия коэффициентов.
 
 Вход и выход transform имеют одинаковую форму `[B,T,D]`. Проверяются три режима:
 
@@ -5393,5 +5394,5 @@ The Fourier transform itself is invertible and norm-preserving; it does not guar
 
 ### Verification status
 
-At documentation time, GitHub Actions run `53192691623` for commit `668637d6697d0b9ca06c514ac07ba8cf5b5d6741` was in progress. Do not treat compileall or pytest as passed until the run reports success. No GPU calibration, training, or full validation has been run by the assistant. The three experiments require the user's local dataset and Stage-1 checkpoint and must be run sequentially on the available GPU.
+GitHub Actions run `53192691623` for commit `668637d6697d0b9ca06c514ac07ba8cf5b5d6741` completed successfully: Python compileall passed and pytest reported **100 passed in 3.07s**. That run validated the preceding dense-matrix transform implementation. The subsequent FFT-kernel commit `76773cc29c3a6df0e2bcbd369ba2daa7f64b834d` adds the FFT/explicit-basis equivalence test and is being checked separately by GitHub Actions run `53192925968`; at this documentation update, that latest run is still in progress. Therefore do not yet describe the newest FFT commit as CI-green. No GPU calibration, training, or full validation has been run by the assistant. The three experiments require the user's local dataset and Stage-1 checkpoint and must be run sequentially on the available GPU.
 
