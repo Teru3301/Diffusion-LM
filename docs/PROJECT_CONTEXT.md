@@ -4854,3 +4854,157 @@ Code changes:
 - b5b5a67735009456c84c2af6e914856868dbbcab — correct the regression test's aggregate RMS expectation.
 
 The latest code commit b5b5a67735009456c84c2af6e914856868dbbcab passed the complete GitHub Actions workflow: compileall succeeded and 84 tests passed in 3.18 seconds.
+
+
+## 13.38. Wavelet-based alternative to NCM Stage 2 (2027-01-01)
+
+### Назначение и границы эксперимента
+
+По запросу пользователя подготовлена отдельная экспериментальная реализация Stage 2, в которой многоуровневое разложение NCM residual hierarchy заменено фиксированным ортонормальным Haar wavelet transform.
+
+Это **альтернативная ветка исследования, а не утверждённая замена NCM в основной архитектуре CDLM**. Эксперимент использует уже существующие Stage-1 Encoder/Decoder и их continuous checkpoint, чтобы изолировать изменение Stage-2 представления/квантования. Stage 1 не переобучается с нуля, но Encoder и Decoder продолжают совместно оптимизироваться на Stage 2.
+
+Эксперимент не реализует CDLM Diffusion Decoder, semantic merge или cyclic refinement. Он не меняет утверждённую последовательность этапов CDLM и не доказывает, что волновые полосы автоматически соответствуют семантическим компонентам текста.
+
+### 13.38.1. Выбранное wavelet-разложение
+
+Вход Encoder:
+\[
+Z \in \mathbb{R}^{B \times T \times D}.
+\]
+
+Используется однострочное, критически дискретизированное ортонормальное Haar DWT вдоль оси последовательности \(T\), независимо для каждого канала \(D\). Для каждой пары позиций:
+
+\[
+a_j = \frac{x_{2j}+x_{2j+1}}{\sqrt{2}},
+\qquad
+d_j = \frac{x_{2j}-x_{2j+1}}{\sqrt{2}}.
+\]
+
+Низкочастотное приближение рекурсивно раскладывается дальше. Выходные полосы расположены coarse-to-fine:
+
+\[
+[A_L,\ D_L,\ D_{L-1},\ldots,D_1].
+\]
+
+Для текущего контекста \(T=128\) и трёх уровней получаются четыре полосы с длинами 16, 16, 32 и 64; суммарное число коэффициентных векторов остаётся равным 128. Само DWT не сжимает и не удаляет информацию: до квантования обратное Haar-преобразование восстанавливает вход с точностью float arithmetic. Потери появляются при последующем VQ.
+
+Обратное преобразование строит представление из квантованных полос. Поддерживаются частичные coarse-to-fine префиксы: сначала только \(A_L\), затем добавляется \(D_L\), далее \(D_{L-1}\), затем \(D_1\). Для отсутствующих detail-полос при частичной реконструкции используются нулевые коэффициенты.
+
+Требование к длине: \(T\) должно делиться на \(2^L\). Текущий эксперимент использует контекст 128 и \(L=3\). Валидность коэффициента распространяется по receptive pair: коэффициент считается валидным, если исходный интервал содержит хотя бы один непаддинговый токен; padded encoder positions предварительно зануляются.
+
+### 13.38.2. Квантование и обучение Stage 2
+
+Каждая wavelet-полоса имеет **собственный независимый EMA Vector Quantizer / codebook**. Текущий default — 4096 entries на каждую из четырёх полос.
+
+Отличия от NCM tokenizer:
+- нет последовательной residual-декомпозиции между уровнями;
+- нет вычитания вклада предыдущего уровня перед квантованием следующего;
+- нет NCM learned L1 down/up cascade;
+- каждая полоса квантуется независимо в своём коэффициентном пространстве;
+- итоговый непрерывный latent восстанавливается суммирующим inverse DWT, а не сложением upsampled residual contributions.
+
+Каждый codebook независимо инициализируется k-means++ по коэффициентам соответствующей полосы, полученным из Stage-1 Encoder. В отличие от sequential NCM k-means calibration, при инициализации одной полосы не вычитается contribution из входа следующей.
+
+Во время Stage 2:
+- Encoder → Haar DWT → independent EMA VQ per band → inverse DWT → общий исходный Decoder;
+- reconstruction objective — token-level cross-entropy;
+- commitment loss усредняется по всем валидным коэффициентным полосам;
+- EMA каждого codebook обновляется на всех полосах;
+- для text reconstruction равномерно выбирается префикс от 1 до \(L+1\) полос, если --prefix-sampling uniform; full всегда использует все полосы;
+- опционально сохраняется Gaussian moment regularization фактического полного восстановленного latent \(Z_{\text{hat}}\), по умолчанию вес 0.1 и ramp 2000 шагов, чтобы сопоставлять этот интерфейс с текущими Gaussian Stage-2 экспериментами.
+
+Текущие стартовые defaults (экспериментальные, не утверждённые архитектурные константы): Haar levels 3, 4 codebooks × 4096 entries, EMA decay берётся из Stage-1 config (если не переопределён), commitment cost берётся из Stage-1 config, restart threshold 0.0, batch 16, gradient accumulation 2, 30 000 Stage-2 optimizer steps, AdamW LR 3e-4, warmup 2 000, schedule horizon 200 000, seed 42, k-means calibration 512 batches / не более 8 192 vectors на каждую полосу.
+
+### 13.38.3. Реализация и проверки
+
+- Кодовая ветка: dev/wavelet-stage2.
+- База: dev/ncm-exp2-l1-cascade-norm at b5b5a67735009456c84c2af6e914856868dbbcab.
+- Текущий HEAD на момент фиксации: b2498f8d78afc0f33bab1942704304777cf078cf.
+- Wavelet transform и модель: cdlm/ncm_tokenizer/wavelet.py.
+- Stage-2 trainer: scripts/train_wavelet_stage2.py.
+- Full-split evaluator: scripts/evaluate_wavelet_stage2.py.
+- Unit tests: tests/test_wavelet_stage2.py.
+- CI workflow NCM tokenizer checks расширен для push и pull request в dev/wavelet-stage2.
+
+Проверено GitHub Actions для трёх последовательных коммитов wavelet-ветки:
+- run #91 / commit 52a65208f11133efc18e3bb74f0008a3bad5a4ff: compileall успешно, 91 tests passed;
+- run #92 / commit 79c40030ada33ecd601131534dda9b42bff688d8: compileall успешно, 91 tests passed;
+- run #93 / HEAD b2498f8d78afc0f33bab1942704304777cf078cf: compileall успешно, 91 tests passed in 3.12s.
+
+Эти проверки выполнялись в GitHub Actions на CPU. Полное обучение, k-means calibration на пользовательской машине, CUDA/BF16 run и полная validation wavelet-модели **ещё не запускались**. CI подтверждает unit-level transform/model behavior и корректность Python-кода, но не подтверждает качество текстовой реконструкции или полезность разложения.
+
+### 13.38.4. Получение ветки и Stage-2 training
+
+Dataset data/ncm-wikipedia-ru-128 и Stage-1 continuous checkpoint от Gaussian EXP-2 должны уже существовать. Не переключать ветку при наличии незакоммиченных изменений.
+
+~~~bash
+git status --short --branch
+git fetch origin
+git switch --track -c dev/wavelet-stage2 origin/dev/wavelet-stage2
+~~~
+
+В новом терминале активировать окружение:
+
+~~~bash
+source .venv/bin/activate
+~~~
+
+Запуск Stage 2:
+
+~~~bash
+source .venv/bin/activate
+
+python scripts/train_wavelet_stage2.py \
+  --stage1-checkpoint runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --run-dir runs/wavelet-haar-d384-stage2 \
+  --wavelet-levels 3 \
+  --codebook-size 4096 \
+  --batch-size 16 \
+  --grad-accum-steps 2 \
+  --steps 30000 \
+  --schedule-steps 200000 \
+  --warmup-steps 2000 \
+  --eval-steps 1000 \
+  --eval-batches 32 \
+  --kmeans-init-batches 512 \
+  --kmeans-max-vectors 8192 \
+  --gaussian-final-weight 0.1 \
+  --gaussian-ramp-steps 2000
+~~~
+
+Trainer проверяет совместимость Stage-1 checkpoint с dataset metadata и строго загружает Encoder/Decoder. Он отказывается использовать непустую --run-dir, чтобы не перезаписывать существующие результаты. Выбрать новый путь для каждого отдельного запуска.
+
+### 13.38.5. Полная evaluation после обучения
+
+После завершения обучения выполнить отдельную полную evaluation без повторного обучения и без EMA updates:
+
+~~~bash
+source .venv/bin/activate
+
+python scripts/evaluate_wavelet_stage2.py \
+  --checkpoint runs/wavelet-haar-d384-stage2/stage2/checkpoints/best.pt \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --split validation \
+  --max-batches 0 \
+  --batch-size 16 \
+  --device cuda \
+  --amp bf16 \
+  --output runs/wavelet-haar-d384-stage2/validation-full.json
+~~~
+
+Evaluator сохраняет CE, token accuracy и exact-sequence accuracy для каждого wavelet prefix, final full-band metrics, per-band codebook utilization/perplexity и Gaussian moment diagnostics полного восстановленного latent. --max-batches 0 означает весь split. Output-файл не перезаписывается, если уже существует.
+
+### 13.38.6. Что необходимо установить экспериментально
+
+Основная гипотеза — заранее заданный ортогональный frequency/scale basis может сделать разделение coarse и detail информации более устойчивым, чем обучаемая NCM residual hierarchy. Но Haar DWT разделяет изменения по позиции, а не по гарантированным семантическим категориям. Низкие частоты не следует заранее трактовать как «тему», а высокие — как «слова» или «детали смысла».
+
+После запуска сравнить с NCM Stage 2 на том же Stage-1 checkpoint, tokenizer, dataset revision/splits, seed, optimizer, token exposure и validation protocol:
+1. Full-band L4 CE / token accuracy / exact-sequence accuracy.
+2. CE и accuracy каждого из четырёх coarse-to-fine prefixes.
+3. Per-band input RMS, coefficient variance/effective rank и codebook utilization/perplexity.
+4. Финальные Gaussian moments и сохранность информации в полном восстановленном \(Z_{\text{hat}}\).
+5. Устойчивость обучения и наличие dead/underflowed EMA entries.
+
+Не объявлять wavelet-вариант лучше NCM только по обратимости DWT или низкому moment loss. Решение зависит прежде всего от реконструкции и от качества интерфейсного представления для следующей модели. NCM baseline и его checkpoints сохраняются неизменными.
