@@ -5144,6 +5144,19 @@ Interpretation:
 2. Compare step-0 and best mean-prefix CE. Since this is the optimized metric, improvement should appear here as well.
 3. Check all four prefix metrics. Full-band progress with no coarse-prefix improvement means the desired hierarchy remains weak.
 4. Check per-band relative quantization RMSE and subspace perplexity. If PQ still has large distortion or collapsed subspaces, consider changing the quantizer before any encoder unfreezing.
-5. The script's bounded validation (32 batches by default) is for iteration speed. A final architectural decision requires full validation with a separate full-split evaluation pass or by rerunning the trainer with `--eval-batches 0` for the final run.
+5. The script's bounded validation (32 batches by default) is for iteration speed. After training, use `scripts/evaluate_wavelet_pq_decoder_only.py` with `--max-batches 0` for full-split validation without further optimization.
+
+Full validation command:
+
+~~~bash
+python scripts/evaluate_wavelet_pq_decoder_only.py \
+  --checkpoint runs/wavelet-pq-decoder-only-d384/stage2/checkpoints/best.pt \
+  --data-dir data/ncm-wikipedia-ru-128 \
+  --output runs/wavelet-pq-decoder-only-d384/validation-full.json \
+  --device cuda \
+  --amp bf16 \
+  --batch-size 16 \
+  --max-batches 0
+~~~
 
 CI validates CPU unit tests and Python compilation only. It does not execute this calibration/training workload or establish GPU memory/runtime behavior. No claim of successful training or improved reconstruction is made until the user's CUDA run completes.
