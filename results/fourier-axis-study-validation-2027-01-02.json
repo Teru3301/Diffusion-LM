@@ -1,0 +1,284 @@
+{
+  "schema_version": 1,
+  "experiment": "fourier_axis_representation_comparison",
+  "recorded_at": "2027-01-02",
+  "source": "User-provided local training logs and full-validation evaluation output.",
+  "code_branch": "dev/fourier-representation-study",
+  "protocol": {
+    "stage1_checkpoint": "runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt",
+    "dataset": "data/ncm-wikipedia-ru-128",
+    "split": "validation",
+    "context_length": 128,
+    "embed_dim": 384,
+    "seed": 42,
+    "device": "cuda",
+    "amp": "bf16",
+    "batch_size": 16,
+    "grad_accum_steps": 2,
+    "optimizer": "AdamW",
+    "learning_rate": 0.0003,
+    "min_learning_rate": 0.00003,
+    "weight_decay": 0.01,
+    "steps": 30000,
+    "schedule_steps": 30000,
+    "warmup_steps": 2000,
+    "num_subspaces": 8,
+    "codebook_size": 256,
+    "kmeans_init_batches": 512,
+    "kmeans_max_vectors": 8192,
+    "kmeans_iterations": 10,
+    "gaussian_final_weight": 0.1,
+    "gaussian_ramp_steps": 2000
+  },
+  "evaluation": {
+    "batches_evaluated": 424,
+    "evaluation_sequences": 6771,
+    "valid_tokens": 802310,
+    "nominal_bits_per_sequence": 8192
+  },
+  "runs": {
+    "sequence": {
+      "checkpoint_global_step": 30000,
+      "checkpoint": "runs/fourier-sequence/stage2/checkpoints/best.pt",
+      "metrics": {
+        "val_ce": 0.0008240843300820957,
+        "val_token_accuracy": 0.9998579102840548,
+        "val_sequence_accuracy": 0.9864126421503471,
+        "valid_tokens": 802310,
+        "evaluation_sequences": 6771,
+        "nominal_bits_per_sequence": 8192,
+        "quantization_relative_rmse": 0.6981487496424507,
+        "subspaces": [
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 252.80614808717934,
+            "effective_utilization": 0.9875240159655443
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 254.02282151306576,
+            "effective_utilization": 0.9922766465354131
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 251.6925076958419,
+            "effective_utilization": 0.9831738581868824
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 254.50577596648958,
+            "effective_utilization": 0.9941631873690999
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 252.3656529656751,
+            "effective_utilization": 0.9858033318971684
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 251.71891254226105,
+            "effective_utilization": 0.9832770021182072
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 254.50190873840853,
+            "effective_utilization": 0.9941480810094083
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 252.85312380513378,
+            "effective_utilization": 0.9877075148638038
+          }
+        ],
+        "gaussian": {
+          "moment_loss": 0.47884541087520766,
+          "mean_loss": 0.0003808287506236305,
+          "mean_rms": 0.01951483411724605,
+          "variance_mean": 0.5369312320010632,
+          "target_variance": 1,
+          "variance_loss": 0.39086494551295964,
+          "correlation_loss": 0.0875996366116244,
+          "count": 802310
+        }
+      }
+    },
+    "channels": {
+      "checkpoint_global_step": 30000,
+      "checkpoint": "runs/fourier-channels/stage2/checkpoints/best.pt",
+      "metrics": {
+        "val_ce": 0.00002243053594936884,
+        "val_token_accuracy": 0.9999987535989829,
+        "val_sequence_accuracy": 0.9998523113277211,
+        "valid_tokens": 802310,
+        "evaluation_sequences": 6771,
+        "nominal_bits_per_sequence": 8192,
+        "quantization_relative_rmse": 0.3699094741827674,
+        "subspaces": [
+          {
+            "assignments": 802310,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 190.56187509528723,
+            "effective_utilization": 0.7443823245909658
+          },
+          {
+            "assignments": 802310,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 198.98316846173037,
+            "effective_utilization": 0.7772780018036343
+          },
+          {
+            "assignments": 802310,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 196.31470647276515,
+            "effective_utilization": 0.7668543221592389
+          },
+          {
+            "assignments": 802310,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 170.52705670856588,
+            "effective_utilization": 0.6661213152678355
+          },
+          {
+            "assignments": 802310,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 151.28220354857572,
+            "effective_utilization": 0.5909461076116239
+          },
+          {
+            "assignments": 802310,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 183.40737955446983,
+            "effective_utilization": 0.7164350763846478
+          },
+          {
+            "assignments": 802310,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 172.88680776989298,
+            "effective_utilization": 0.6753390928511445
+          },
+          {
+            "assignments": 802310,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 150.71557785573086,
+            "effective_utilization": 0.5887327259989487
+          }
+        ],
+        "gaussian": {
+          "moment_loss": 0.07477271288616907,
+          "mean_loss": 0.00024707248827933367,
+          "mean_rms": 0.015718539635708326,
+          "variance_mean": 0.8507156378879569,
+          "target_variance": 1,
+          "variance_loss": 0.026600342515041342,
+          "correlation_loss": 0.04792529788284839,
+          "count": 802310
+        }
+      }
+    },
+    "both": {
+      "checkpoint_global_step": 28000,
+      "checkpoint": "runs/fourier-both/stage2/checkpoints/best.pt",
+      "metrics": {
+        "val_ce": 0.0007177021173898882,
+        "val_token_accuracy": 0.9998840847054131,
+        "val_sequence_accuracy": 0.9877418402008566,
+        "valid_tokens": 802310,
+        "evaluation_sequences": 6771,
+        "nominal_bits_per_sequence": 8192,
+        "quantization_relative_rmse": 0.6930294396139784,
+        "subspaces": [
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 252.9911614700102,
+            "effective_utilization": 0.9882467244922274
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 252.77705612292738,
+            "effective_utilization": 0.9874103754801851
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 251.83353914030175,
+            "effective_utilization": 0.9837247622668037
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 254.75677809517316,
+            "effective_utilization": 0.9951436644342702
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 252.67413894826942,
+            "effective_utilization": 0.9870083552666774
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 250.9995840176321,
+            "effective_utilization": 0.9804671250688753
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 254.1471977360911,
+            "effective_utilization": 0.9927624911566059
+          },
+          {
+            "assignments": 866688,
+            "used_codes": 256,
+            "codebook_size": 256,
+            "perplexity": 253.1147276089457,
+            "effective_utilization": 0.9887294047224442
+          }
+        ],
+        "gaussian": {
+          "moment_loss": 0.47286837353500955,
+          "mean_loss": 0.00038592628552123136,
+          "mean_rms": 0.019645006630725055,
+          "variance_mean": 0.5457432148348813,
+          "target_variance": 1,
+          "variance_loss": 0.3828588297726791,
+          "correlation_loss": 0.08962361747680918,
+          "count": 802310
+        }
+      }
+    }
+  }
+}
