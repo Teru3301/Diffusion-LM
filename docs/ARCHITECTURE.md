@@ -421,7 +421,7 @@ Conditioning в Dory инициализируется как identity/no-op, ч�
 
 | Блок или направление | Журнал | Содержание |
 |---|---|---|
-| Энкодер и первый прототип | [experiments/ENCODER.md](experiments/ENCODER.md) | Первый encoder-only прототип, обучающий контур и диагностика внимания по запросам. |
+| Энкодер и первый прототип | [experiments/ENCODER.md](experiments/ENCODER.md) | Первый прототип только энкодера, обучающий контур и диагностика внимания по запросам. |
 | NCM-энкодер, остаточная иерархия и квантование | [experiments/NCM_TOKENIZER.md](experiments/NCM_TOKENIZER.md) | Prefix sampling, VQ, learned L1, гауссовская регуляризация, нормализация, кодовые книги и сравнения конфигураций. |
 | Альтернативное Wavelet/Haar-представление | [experiments/WAVELET.md](experiments/WAVELET.md) | Проверки Haar, квантование полос, адаптация декодера и решение об архивировании. |
 | Альтернативное Fourier-представление | [experiments/FOURIER.md](experiments/FOURIER.md) | Сравнение преобразования по осям последовательности, признаков и обеих осей. |
