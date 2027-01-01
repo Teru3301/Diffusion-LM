@@ -37,7 +37,7 @@
 
 Это три альтернативных режима одного transform, а не три последовательных стадии одной модели. Никакая residual hierarchy или обязательное от грубого к точному расписание уровней здесь не используется.
 
-### Общая quantization interface и сопоставимость
+### Общий интерфейс квантования и сопоставимость
 
 После transform каждый coefficient row имеет размерность `D` и квантуется одной и той же Product Quantization схемой:
 
@@ -66,7 +66,7 @@ Padding semantics:
 
 Stage-1 continuous контрольная точка используется как одинаковая начальная точка во всех трёх запусках. Энкодер и Декодер переносятся строго; PQ кодовая книгаs заново калибруются k-means++ по Fourier coefficients train split. Затем Энкодер и Декодер совместно обучаются через straight-through quantization; кодовая книгаs обновляются EMA.
 
-### Сопоставимый экспериментal protocol
+### Сопоставимый протокол эксперимента
 
 Источник для всех трёх запусков:
 
@@ -80,10 +80,10 @@ Stage-1 continuous контрольная точка используется к
 - Stage-2 optimizer: AdamW, LR 3e-4, weight decay 0.01, betas 0.9/0.999;
 - 30,000 optimizer steps; cosine расписание горизонт 30,000; warmup 2,000; LR floor 3e-5;
 - PQ: 8 subspaces × 256 codes;
-- EMA decay/epsilon/restart threshold are taken from the same Stage-1 config unless explicitly overridden;
-- sequential k-means++ initialization: 512 train batches, maximum 8,192 vectors per subspace, 10 iterations;
+- Значения `EMA decay`, `epsilon` и `restart threshold` берутся из той же конфигурации Stage 1, если явно не переопределены;
+- Последовательная инициализация k-means++: 512 обучающих пакетов, не более 8 192 векторов на подпространство, 10 итераций;
 - реконструкция целевая функция: token CE + commitment cost from the shared model config;
-- Gaussian regularization on reconstructed continuous latent: weight 0.1, linear ramp 2,000 steps;
+- Гауссовская регуляризация восстановленного непрерывного латента: вес 0.1, линейное нарастание в течение 2 000 шагов;
 - быстрая валидация: 32 batches each 1,000 steps; контрольная точка selection by validation CE.
 
 Only `--mode` differs between the three runs. Do not change data, контрольная точка, seed, optimizer, quantizer, loss weights, or обучение budget between variants. Use a distinct run directory for each эксперимент; never overwrite existing контрольная точкаs.
@@ -157,13 +157,13 @@ python scripts/evaluate_fourier_tokenizer.py \\
 
 Repeat the same command for `fourier-channels` and `fourier-both`, changing only the контрольная точка/output paths. The current валидационная выборка has 6,771 sequences and 802,310 valid tokens (424 batches at batch size 16).
 
-### Evaluation criteria
+### Критерии оценки
 
 Compare the three Fourier variants on the same complete валидационная выборка:
 
 1. final реконструкция CE, точность токенов and точность совпадения всей последовательности;
 2. full quantization relative RMSE;
-3. used-code counts, perplexity and effective utilization for each of the eight PQ subspaces;
+3. число использованных кодов, перплексия и эффективная доля использования в каждом из восьми подпространств PQ;
 4. Gaussian moments of the reconstructed `Z_hat`;
 5. stability of the обучение curve and consistency between best and latest контрольная точкаs.
 
@@ -171,7 +171,7 @@ Compare the three Fourier variants on the same complete валидационна
 
 Само преобразование Фурье обратимо и сохраняет норму, но это не гарантирует, что семантическая информация локализуется на низких или высоких частотах либо что строки коэффициентов имеют полезную семантическую интерпретацию. Это необходимо установить экспериментально.
 
-### Verification статус
+### Статус проверки
 
 Запуск GitHub Actions `53192691623` для коммита `668637d6697d0b9ca06c514ac07ba8cf5b5d6741` завершился успешно: компиляция Python прошла, pytest сообщил **100 успешных тестов за 3.07 с**. Этот запуск проверял предыдущую реализацию преобразования через плотную матрицу. Последующий коммит с FFT-ядрами `76773cc29c3a6df0e2bcbd369ba2daa7f64b834d` добавил тест эквивалентности FFT и явного базиса. Запуск GitHub Actions `53192925968` также завершился успешно: компиляция прошла, pytest сообщил **103 успешных теста за 3.55 с**. Таким образом, последняя реализация Fourier проходит CI на CPU. Ассистент не выполнял калибровку, обучение или полную оценку на GPU. Для трёх экспериментов требуются локальные данные пользователя и контрольная точка Stage 1; запуски следует выполнять последовательно на доступном GPU.
 
@@ -194,7 +194,7 @@ Compare the three Fourier variants on the same complete валидационна
 
 На этом валидационная выборка Channels имеет примерно в 36.7 раза меньший CE, чем Sequence, и в 32.0 раза меньший CE, чем Both. Он также показывает меньшую coefficient quantization RMSE и лучшее соответствие указанным Gaussian moments.
 
-### Кодовая книга behavior и padding
+### Поведение кодовых книг и обработка дополнения
 
 | Mode | Per-subspace perplexity range | Effective utilization range | Assignments per subspace |
 |---|---:|---:|---:|
