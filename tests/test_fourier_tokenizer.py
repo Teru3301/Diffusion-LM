@@ -18,6 +18,18 @@ def test_real_fourier_basis_is_orthonormal(length):
 
 
 @pytest.mark.parametrize("mode", FOURIER_MODES)
+def test_fourier_transform_matches_explicit_real_basis(mode):
+    transform = RealFourierTransform(8, 16, mode)
+    values = torch.randn(2, 8, 16)
+    expected = values
+    if mode in ("sequence", "both"):
+        expected = torch.einsum("ij,bjd->bid", real_fourier_basis(8), expected)
+    if mode in ("channels", "both"):
+        expected = torch.einsum("btd,kd->btk", expected, real_fourier_basis(16))
+    torch.testing.assert_close(transform(values), expected, atol=2e-6, rtol=2e-6)
+
+
+@pytest.mark.parametrize("mode", FOURIER_MODES)
 def test_fourier_transform_round_trip(mode):
     transform = RealFourierTransform(8, 16, mode)
     values = torch.randn(3, 8, 16)

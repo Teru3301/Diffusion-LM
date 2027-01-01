@@ -34,21 +34,62 @@ def real_fourier_basis(length: int) -> Tensor:
 
 
 class RealFourierTransform(nn.Module):
-    """Orthonormal transform over sequence, feature channels, or both axes."""
+    """Fast orthonormal real DFT on sequence, channel, or both axes.
+
+    Internally uses torch.fft.rfft/irfft and packs real/imaginary components
+    into a real coefficient axis. This is equivalent to real_fourier_basis()
+    but avoids dense O(N^2) basis multiplication during GPU training.
+    """
 
     def __init__(self, sequence_length: int, feature_dim: int, mode: str):
         super().__init__()
         if mode not in FOURIER_MODES:
             raise ValueError(f"mode must be one of {FOURIER_MODES}")
+        if sequence_length <= 0 or feature_dim <= 0:
+            raise ValueError("transform dimensions must be positive")
         self.sequence_length = int(sequence_length)
         self.feature_dim = int(feature_dim)
         self.mode = mode
-        self.register_buffer("sequence_basis", real_fourier_basis(sequence_length))
-        self.register_buffer("feature_basis", real_fourier_basis(feature_dim))
 
     @staticmethod
     def _stable(values: Tensor) -> Tensor:
         return values.float() if values.dtype in (torch.float16, torch.bfloat16) else values
+
+    @staticmethod
+    def _rfft_real(values: Tensor, dim: int) -> Tensor:
+        length = values.shape[dim]
+        spectrum = torch.fft.rfft(values, dim=dim, norm="ortho")
+        parts = [spectrum.select(dim, 0).real]
+        scale = math.sqrt(2.0)
+        for frequency in range(1, (length + 1) // 2):
+            component = spectrum.select(dim, frequency)
+            parts.extend((component.real * scale, -component.imag * scale))
+        if length % 2 == 0:
+            parts.append(spectrum.select(dim, length // 2).real)
+        return torch.stack(parts, dim=dim)
+
+    @staticmethod
+    def _irfft_real(coefficients: Tensor, dim: int, length: int) -> Tensor:
+        parts = list(coefficients.unbind(dim=dim))
+        spectrum_parts = [
+            torch.complex(parts[0], torch.zeros_like(parts[0]))
+        ]
+        scale = math.sqrt(2.0)
+        cursor = 1
+        for _ in range(1, (length + 1) // 2):
+            real = parts[cursor] / scale
+            imag = -parts[cursor + 1] / scale
+            spectrum_parts.append(torch.complex(real, imag))
+            cursor += 2
+        if length % 2 == 0:
+            spectrum_parts.append(
+                torch.complex(parts[cursor], torch.zeros_like(parts[cursor]))
+            )
+            cursor += 1
+        if cursor != len(parts):
+            raise ValueError("Fourier coefficient axis has an invalid length")
+        spectrum = torch.stack(spectrum_parts, dim=dim)
+        return torch.fft.irfft(spectrum, n=length, dim=dim, norm="ortho")
 
     def forward(self, values: Tensor) -> Tensor:
         if values.ndim != 3 or values.shape[1:] != (self.sequence_length, self.feature_dim):
@@ -56,11 +97,9 @@ class RealFourierTransform(nn.Module):
         original_dtype = values.dtype
         work = self._stable(values)
         if self.mode in ("sequence", "both"):
-            basis = self.sequence_basis.to(device=work.device, dtype=work.dtype)
-            work = torch.einsum("ij,bjd->bid", basis, work)
+            work = self._rfft_real(work, dim=1)
         if self.mode in ("channels", "both"):
-            basis = self.feature_basis.to(device=work.device, dtype=work.dtype)
-            work = torch.einsum("btd,kd->btk", work, basis)
+            work = self._rfft_real(work, dim=2)
         return work.to(original_dtype)
 
     def inverse(self, coefficients: Tensor) -> Tensor:
@@ -69,13 +108,10 @@ class RealFourierTransform(nn.Module):
         original_dtype = coefficients.dtype
         work = self._stable(coefficients)
         if self.mode in ("channels", "both"):
-            basis = self.feature_basis.to(device=work.device, dtype=work.dtype)
-            work = torch.einsum("btk,kd->btd", work, basis)
+            work = self._irfft_real(work, dim=2, length=self.feature_dim)
         if self.mode in ("sequence", "both"):
-            basis = self.sequence_basis.to(device=work.device, dtype=work.dtype)
-            work = torch.einsum("ij,bid->bjd", basis, work)
+            work = self._irfft_real(work, dim=1, length=self.sequence_length)
         return work.to(original_dtype)
-
 
 @dataclass
 class FourierTokenizerOutput:
