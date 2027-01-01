@@ -7,7 +7,7 @@
 Здесь собраны Haar/Wavelet Stage-2 пробы, квантование полос, адаптация декодера и итоговое решение об архивировании направления. Исходная нумерация сохранена (§§13.38–13.43).
 
 ---
-## 13.38. Вейвлет-альтернатива для Stage 2 NCM (2027-01-01)
+## 13.38. Вейвлет-альтернатива для этапа 2 NCM (2027-01-01)
 
 ### Назначение и границы эксперимента
 
@@ -345,7 +345,7 @@ CI проверяет только модульные тесты на CPU и к�
 - The current result proves that fixed Haar + PQ has a learnable декодер interface and preserves some useful information; it does **not** prove competitive токенизатор quality or semantic от грубого к точному organization.
 
 
-## 13.43. Итоговое решение: архивировать направление Stage 2 с фиксированным разложением Haar (2027-01-01)
+## 13.43. Итоговое решение: архивировать направление этапа 2 с фиксированным разложением Haar (2027-01-01)
 
 **Статус: CLOSED / ARCHIVED. No further Wavelet запуск обученияs are planned for this project line.**
 
