@@ -5396,3 +5396,52 @@ The Fourier transform itself is invertible and norm-preserving; it does not guar
 
 GitHub Actions run `53192691623` for commit `668637d6697d0b9ca06c514ac07ba8cf5b5d6741` completed successfully: Python compileall passed and pytest reported **100 passed in 3.07s**. That run validated the preceding dense-matrix transform implementation. The subsequent FFT-kernel commit `76773cc29c3a6df0e2bcbd369ba2daa7f64b834d` adds the FFT/explicit-basis equivalence test. GitHub Actions run `53192925968` completed successfully: compileall passed and pytest reported **103 passed in 3.55s**. The latest Fourier implementation is therefore CI-green on CPU. No GPU calibration, training, or full validation has been run by the assistant. No GPU calibration, training, or full validation has been run by the assistant. The three experiments require the user's local dataset and Stage-1 checkpoint and must be run sequentially on the available GPU.
 
+
+## 13.45. Fourier axis comparison: full validation results (2027-01-02)
+
+### Статус и происхождение результатов
+
+**Эксперименты завершены пользователем локально; результаты записаны по предоставленному терминальному выводу.** Это три полных validation evaluation для единого matched Fourier-протокола из §13.44. Assistant не запускал GPU training/evaluation и не имеет прямого доступа к локальным checkpoints/dataset.
+
+Все три запуска использовали один Stage-1 checkpoint, один dataset, `seed 42`, CUDA BF16, batch 16 × gradient accumulation 2, 30,000 optimizer steps, AdamW (LR 3e-4, floor 3e-5, weight decay 0.01), PQ 8 × 256 и Gaussian final regularizer 0.1 с ramp 2,000 шагов. Полная validation оценка выполнена на 424 batches, 6,771 sequences и 802,310 valid tokens. Best checkpoints: `sequence` — step 30,000; `channels` — step 30,000; `both` — step 28,000.
+
+### Сводные результаты
+
+| Fourier mode | Validation CE ↓ | Token accuracy ↑ | Exact-sequence accuracy ↑ | Quantization relative RMSE ↓ | Gaussian moment loss ↓ | Mean variance (target 1.0) |
+|---|---:|---:|---:|---:|---:|---:|
+| sequence | 0.0008240843 | 99.98579% | 98.64126% | 0.698149 | 0.478845 | 0.536931 |
+| channels | **0.0000224305** | **99.99988%** | **99.98523%** | **0.369909** | **0.074773** | **0.850716** |
+| both | 0.0007177021 | 99.98841% | 98.77418% | 0.693029 | 0.472868 | 0.545743 |
+
+На этом validation split Channels имеет примерно в 36.7 раза меньший CE, чем Sequence, и в 32.0 раза меньший CE, чем Both. Он также показывает меньшую coefficient quantization RMSE и лучшее соответствие указанным Gaussian moments.
+
+### Codebook behavior и padding
+
+| Mode | Per-subspace perplexity range | Effective utilization range | Assignments per subspace |
+|---|---:|---:|---:|
+| sequence | 251.69–254.51 | 98.32–99.42% | 866,688 |
+| channels | 150.72–198.98 | 58.87–77.73% | 802,310 |
+| both | 251.00–254.76 | 98.05–99.51% | 866,688 |
+
+Во всех трёх режимах все 256 code IDs встречаются в каждом из восьми PQ subspaces. Однако Channels использует codebook менее равномерно, чем Sequence и Both. В этой оценке нет dead code IDs: каждый из 256 кодов был задействован в каждом subspace. Поэтому lower utilization здесь нельзя автоматически трактовать как codebook collapse. Sequence и Both демонстрируют высокую utilization, но заметно хуже восстанавливают текст; utilization сама по себе не является критерием выбора tokenizer.
+
+Разница в assignments связана с padding semantics из §13.44: Channels сохраняет локальную поддержку по позициям последовательности и исключает padded rows; Sequence/Both создают frequency rows с глобальной поддержкой по chunk и квантуют все 128 rows непустых примеров. Фактический сериализованный bitrate с учётом длины и mask ещё отдельно не измерялся.
+
+### Эмпирическая интерпретация
+
+1. В рамках этих трёх запусков **Channels — явный лидер по reconstruction quality**: лучший full-validation CE, token accuracy, exact-sequence accuracy и quantization relative RMSE.
+2. Channels также ближе к target variance 1.0 и имеет наименьший Gaussian moment loss.
+3. Его PQ assignments распределены менее равномерно, но все 256 code IDs используются в каждом subspace. Это наблюдение, а не доказательство того, что менее равномерное распределение в целом предпочтительно.
+4. Sequence и Both имеют почти максимальную effective utilization, но их reconstruction результаты близки друг к другу и существенно хуже Channels.
+5. Результаты не показывают сами по себе, что частотные компоненты имеют семантический coarse-to-fine порядок или что Channels уже является подходящим latent для Diffusion Decoder.
+
+### Ограничения и статус решения
+
+- Это **один seed (42)** и один validation split; multi-seed stability и независимый test split не проверены.
+- Fourier PQ nominal payload составляет 8,192 bits/sequence против 7,692 bits/sequence у записанной NCM reference-конфигурации (§13.44), то есть примерно на 6.5% больше. Сравнение между Fourier-вариантами matched по номинальному bitrate; прямое сравнение с NCM не является строго rate-matched.
+- Не оценивались фактическое entropy-coded/serialized bitrate, downstream Diffusion Decoder, semantic merge или cyclic refinement.
+- Следующие необходимые проверки перед архитектурным выбором: повторить Channels с несколькими seed, проверить независимый test split и провести сравнение с NCM при matched фактическом bitrate. Отдельно исследовать спектральные статистики и корреляции каналов, чтобы объяснить наблюдаемое преимущество.
+
+**Текущий статус:** Channels фиксируется как *предварительный эмпирический лидер данного Fourier ablation*, а не как утверждённая замена NCM или окончательное архитектурное решение CDLM. Архитектуру CDLM не менять на основании только этих трёх запусков.
+
+Полные per-subspace и Gaussian metrics сохранены в `results/fourier-axis-study-validation-2027-01-02.json` на ветке `dev/fourier-representation-study`. Кодовая ветка сохраняет training/evaluation implementation; настоящий раздел остаётся канонической записью результатов.
