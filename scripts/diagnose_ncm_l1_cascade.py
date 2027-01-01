@@ -506,18 +506,38 @@ def main() -> int:
                 f"  {stage['name']:<22s} len={stage['length']:>3d} "
                 f"rms={activation.get('rms', 0.0):>10.5f} "
                 f"p99|x|={activation.get('p99_abs_sampled', 0.0):>10.5f} "
+                f"rank={activation.get('effective_rank_sampled', 0.0):>6.1f}/"
+                f"{result['config']['embed_dim']} "
                 f"gain={stage['rms_gain']:>9.4f} "
                 f"W_rms={stage.get('weight_rms', 0.0):>9.5f}"
             )
+        codebook = result["codebook"]
+        ema_quantiles = codebook["ema_count_quantiles_p0_p10_p50_p90_p99_p100"]
+        down_output = result["l1_downsample_output"]
+        print(
+            "L1 downsample output: "
+            f"rms={down_output.get('rms', 0.0):.6f} "
+            f"rank={down_output.get('effective_rank_sampled', 0.0):.2f}/"
+            f"{result['config']['embed_dim']} "
+            f"rank_samples={down_output.get('rank_sample_vectors', 0)}"
+        )
         print(
             "L1 codebook: "
-            f"used={result['codebook']['validation_used']}/"
-            f"{result['codebook']['codebook_size']} "
-            f"ppl={result['codebook']['validation_perplexity']:.2f} "
-            f"rank={result['codebook']['embedding']['effective_rank']:.2f}/"
-            f"{result['codebook']['embed_dim']} "
-            f"zero_norm={result['codebook']['embedding']['near_zero_norm_lt_1e-6']} "
-            f"EMA count p50={result['codebook']['ema_count_quantiles_p0_p10_p50_p90_p99_p100'][2]:.4f}"
+            f"used={codebook['validation_used']}/{codebook['codebook_size']} "
+            f"ppl={codebook['validation_perplexity']:.2f} "
+            f"rank={codebook['embedding']['effective_rank']:.2f}/"
+            f"{codebook['embed_dim']} "
+            f"centered_rms={codebook['embedding']['centered_rms']:.5f} "
+            f"norm_p50={codebook['embedding']['norm_p50']:.5f} "
+            f"norm_max={codebook['embedding']['norm_max']:.5f} "
+            f"zero_norm={codebook['embedding']['near_zero_norm_lt_1e-6']}"
+        )
+        print(
+            "EMA: "
+            f"count[p0,p10,p50,p90,p99,max]="
+            f"{[round(value, 5) for value in ema_quantiles]} "
+            f"count_lt_0.1={codebook['ema_count_below_0_1']} "
+            f"sum_rms={codebook['ema_sum_rms']:.6f}"
         )
         print("Upsample cascade:")
         for stage in result["upsample_stages"]:
