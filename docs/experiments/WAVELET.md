@@ -107,15 +107,15 @@ source .venv/bin/activate
 source .venv/bin/activate
 
 python scripts/train_wavelet_stage2.py \
-  --stage1-контрольная точка runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \
+  --stage1-checkpoint runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \
   --data-dir data/ncm-wikipedia-ru-128 \
   --run-dir runs/wavelet-haar-d384-stage2 \
   --wavelet-levels 3 \
-  --кодовая книга-size 4096 \
+  --codebook-size 4096 \
   --batch-size 16 \
   --grad-accum-steps 2 \
   --steps 30000 \
-  --расписание-steps 200000 \
+  --schedule-steps 200000 \
   --warmup-steps 2000 \
   --eval-steps 1000 \
   --eval-batches 32 \
@@ -129,7 +129,7 @@ Trainer проверяет совместимость Stage-1 контрольн
 
 ### 13.38.5. Полная проверка после обучения
 
-После завершения обучения выполнить отдельную полную evaluation без повторного обучения и без EMA updates:
+После завершения обучения выполнить отдельную полную оценку без дополнительного обучения и без обновления EMA:
 
 ~~~bash
 source .venv/bin/activate
@@ -145,37 +145,37 @@ python scripts/evaluate_wavelet_stage2.py \
   --output runs/wavelet-haar-d384-stage2/validation-full.json
 ~~~
 
-Evaluator сохраняет CE, точность токенов и точность совпадения всей последовательности для каждого wavelet префикс, final full-band metrics, per-band кодовая книга utilization/perplexity и Gaussian moment диагностика полного восстановленного latent. --max-batches 0 означает весь split. Output-файл не перезаписывается, если уже существует.
+Оценщик сохраняет CE, точность токенов и точность полного совпадения последовательности для каждого вейвлет-префикса, метрики полного набора полос, использование/перплексию кодовых книг для каждой полосы, а также диагностику гауссовских моментов полностью восстановленного латентного представления. Значение `--max-batches 0` означает обработку всей выборки. Существующий выходной файл не перезаписывается.
 
 ### 13.38.6. Что необходимо установить экспериментально
 
-Основная гипотеза — заранее заданный ортогональный frequency/scale basis может сделать разделение coarse и detail информации более устойчивым, чем обучаемая NCM residual hierarchy. Но Haar DWT разделяет изменения по позиции, а не по гарантированным семантическим категориям. Низкие частоты не следует заранее трактовать как «тему», а высокие — как «слова» или «детали смысла».
+Основная гипотеза состоит в том, что заранее заданный ортогональный базис частот и масштабов может обеспечить более устойчивое разделение общей и детальной информации, чем обучаемая остаточная иерархия NCM. Однако Haar DWT разделяет изменения по позициям, а не по гарантированным семантическим категориям. Низкие частоты нельзя заранее трактовать как «тему», а высокие — как «слова» или «детали смысла».
 
-После запуска сравнить с NCM Stage 2 на том же Stage-1 контрольная точка, токенизатор, dataset revision/splits, seed, optimizer, token exposure и validation protocol:
-1. Full-band L4 CE / точность токенов / точность совпадения всей последовательности.
-2. CE и accuracy каждого из четырёх от грубого к точному префиксes.
-3. Per-band input RMS, coefficient variance/эффективный ранг и кодовая книга utilization/perplexity.
-4. Финальные Gaussian moments и сохранность информации в полном восстановленном \(Z_{\text{hat}}\).
-5. Устойчивость обучения и наличие dead/underflowed EMA entries.
+После запуска сравнить результат с NCM Stage 2 при одинаковых контрольной точке Stage 1, токенизаторе, версии и разбиении набора данных, seed, оптимизаторе, числе предъявленных токенов и протоколе валидации:
+1. CE, точность токенов и точность полного совпадения последовательности для всех полос (L4).
+2. CE и точность для каждого из четырёх префиксов — от грубого представления к детальному.
+3. RMS входных данных каждой полосы, дисперсия/эффективный ранг коэффициентов и использование/перплексия кодовой книги.
+4. Гауссовские моменты итогового представления и сохранность информации в полностью восстановленном \(Z_{\text{hat}}\).
+5. Устойчивость обучения и наличие неиспользуемых элементов кодовой книги или элементов с переполнением вниз в EMA.
 
-Не объявлять wavelet-вариант лучше NCM только по обратимости DWT или низкому moment loss. Решение зависит прежде всего от реконструкции и от качества интерфейсного представления для следующей модели. NCM базовый вариант и его контрольные точки сохраняются неизменными.
+Не объявлять вейвлет-вариант лучше NCM только на основании обратимости DWT или низких потерь по моментам распределения. Решение должно определяться прежде всего качеством реконструкции и пригодностью представления для следующей модели. Базовый вариант NCM и его контрольные точки сохраняются без изменений.
 
 
 ## 13.39. Исправления целевой функции и расписания обучения для вейвлет-варианта (2027-01-01)
 
-A post-run review of the first 30k-step Haar Stage 2 эксперимент identified two обучение-configuration defects. The original run reached best validation CE 3.2558, but coarse-префикс реконструкция remained weak and the final accuracy degraded after its early plateau. Those metrics are диагностический only and must not be interpreted as a controlled сравнение with NCM.
+При разборе первого запуска Haar Stage 2 на 30 000 шагов обнаружились две ошибки в конфигурации обучения. В исходном запуске лучшая validation CE достигла 3.2558, однако реконструкция грубых префиксов оставалась слабой, а итоговая точность ухудшилась после раннего выхода на плато. Эти метрики служат только диагностикой и не должны трактоваться как контролируемое сравнение с NCM.
 
 Corrections on `dev/wavelet-stage2`:
 
-1. **Commitment weighting.** `WaveletQuantizedAutoencoder.commitment_loss` remains the raw mean squared distance between valid энкодер coefficients and their assigned EMA code vectors, averaged across bands. The trainer now applies `model.commitment_cost` when composing the total loss:
+1. **Вес потерь привязки.** `WaveletQuantizedAutoencoder.commitment_loss` по-прежнему представляет собой средний квадрат расстояния между допустимыми коэффициентами энкодера и назначенными им векторами кодовой книги EMA, усреднённый по полосам. При формировании полной функции потерь обучающий скрипт теперь умножает его на `model.commitment_cost`:
    `CE + commitment_cost * commitment_loss + ramped_gaussian_weight * gaussian_loss`.
-   The value comes from the reused Stage-1 config (0.25 in the current контрольная точка), unless explicitly overridden with `--commitment-cost`. The metrics log both the raw `train_commitment_loss` and its weighted contribution `train_weighted_commitment_loss`.
+   Значение берётся из повторно используемой конфигурации Stage 1 (0.25 для текущей контрольной точки), если явно не переопределено аргументом `--commitment-cost`. В журнал метрик записываются как исходная величина `train_commitment_loss`, так и её взвешенный вклад `train_weighted_commitment_loss`.
 
-2. **Learning-rate расписание горизонт.** `--schedule-steps` now defaults to `--steps`, rather than a fixed 200,000 steps. An explicitly supplied larger горизонт remains supported for экспериментs that intentionally want a slower LR decay. For a 30,000-step run, the default cosine расписание now spans 30,000 steps.
+2. **Горизонт расписания скорости обучения.** По умолчанию `--schedule-steps` теперь принимает значение `--steps` вместо фиксированных 200 000 шагов. Явно заданный больший горизонт по-прежнему поддерживается для экспериментов, в которых требуется более медленное снижение скорости обучения. Поэтому для запуска на 30 000 шагов стандартное косинусное расписание теперь также охватывает 30 000 шагов.
 
-Regression tests cover both the commitment coefficient and расписание default/override. The changes do not alter the Haar transform, coefficient ordering, кодовые книги, префикс sampling policy, Stage-1 контрольная точка, or dataset.
+Регрессионные тесты проверяют и коэффициент потерь привязки, и стандартное значение/переопределение горизонта расписания. Эти изменения не затрагивают преобразование Haar, порядок коэффициентов, кодовые книги, стратегию выбора префиксов, контрольную точку Stage 1 или набор данных.
 
-Recommended fresh run (do not reuse a non-empty каталог запуска):
+Рекомендуется новый запуск (не использовать каталог, в котором уже есть файлы другого запуска):
 
 ```bash
 python scripts/train_wavelet_stage2.py \
@@ -207,11 +207,11 @@ python scripts/train_wavelet_stage2.py \
 Script: `scripts/probe_frozen_wavelet.py` on `dev/wavelet-stage2`.
 
 Protocol:
-- Load the existing `stage='continuous'` Stage-1 контрольная точка and freeze both Энкодер and Декодер.
-- Calibrate one independent кодовая книга per Haar coefficient band from the обучение split using K-means. This is data-dependent кодовая книга initialization only; it performs no gradient updates.
-- Keep the model in eval mode. No optimizer is created, and EMA кодовые книги are not updated on validation.
-- Evaluate the unquantized Stage-1 Энкодер→Декодер базовый вариант and each quantized от грубого к точному префикс on a bounded подвыборка валидации.
-- Report per-band coefficient RMS, quantization RMSE/relative RMSE, кодовая книга usage/utilization/perplexity, plus the numerical Haar round-trip RMSE.
+- Загрузить существующую контрольную точку Stage 1 с `stage='continuous'` и заморозить энкодер и декодер.
+- Откалибровать отдельную кодовую книгу для каждой полосы коэффициентов Haar на обучающей выборке с помощью K-means. Это только инициализация кодовых книг с учётом данных; градиентных обновлений не выполняется.
+- Оставить модель в режиме `eval`. Оптимизатор не создаётся, кодовые книги EMA на валидации не обновляются.
+- Оценить базовый вариант Stage 1 без квантования (энкодер → декодер), а также каждый квантованный префикс — от грубого представления к детальному — на ограниченной подвыборке валидации.
+- Вывести RMS коэффициентов для каждой полосы, RMSE/относительную RMSE квантования, использование/эффективную долю использования/перплексию кодовых книг, а также численную RMSE обратного преобразования Haar.
 - Output is a JSON report. The output path must not already exist.
 
 Параметры быстрой проверки намеренно меньше параметров полного обучения Stage 2: 1 024 элемента в каждой полосе, 128 пакетов для калибровки K-means, не более 2 048 калибровочных векторов на полосу, 10 итераций K-means и 32 пакета валидации. Это проверка реализуемости, а не итоговое сравнение токенизатора с кодовой книгой на 4 096 элементов. Для более строгой диагностики увеличьте число калибровочных векторов или размер кодовой книги и/или выполните полную валидацию с `--eval-batches 0`.
@@ -236,11 +236,11 @@ python scripts/probe_frozen_wavelet.py \\
 ```
 
 Интерпретация:
-- Compare `baseline_unquantized.ce` with префикс 4 CE. This is the direct cost of wavelet-band quantization at the selected кодовая книга rate.
-- Compare префикс 1/2/3/4 to see whether от грубого к точному префиксes progressively contribute useful information.
-- Use relative quantization RMSE and кодовая книга perplexity/utilization to spot poorly represented or underused bands.
+- Сравнить `baseline_unquantized.ce` с CE префикса 4. Это прямое измерение потерь от квантования вейвлет-полос при выбранном размере кодовой книги.
+- Сравнить префиксы 1/2/3/4 и проверить, добавляет ли каждый следующий, более детальный префикс полезную информацию.
+- Использовать относительную RMSE квантования и перплексию/долю использования кодовой книги, чтобы выявить полосы, которые представлены плохо или используются недостаточно.
 - `haar_roundtrip_rmse` должен быть близок к машинной точности и не является мерой качества необратимого квантования.
-- A successful round trip alone does not establish semantic usefulness. Decide whether to proceed based on the замороженный декодер's реконструкция metrics and the incremental value of each префикс.
+- Успешное обратное преобразование само по себе не доказывает семантическую полезность. Решение о продолжении следует принимать по метрикам реконструкции замороженного декодера и по дополнительной ценности каждого префикса.
 
 Эта проверка не заменяет Stage 2. Слабый результат при замороженных параметрах может улучшиться после адаптации декодера, однако это отдельная абляция, которую следует проводить только после фиксации данного базового результата.
 
@@ -255,30 +255,30 @@ python scripts/probe_frozen_wavelet.py \\
 - Trainer: `scripts/train_wavelet_pq_decoder_only.py`.
 - Tests: `tests/test_wavelet_pq.py`.
 - Haar decomposition remains fixed, orthonormal, and unchanged.
-- Each 384-D coefficient vector is split into 8 disjoint 48-D subspaces. Every subspace has its own 256-entry K-means-initialized EMA VQ кодовая книга; there are 8 кодовые книги per wavelet band, 32 in total for 4 bands.
-- Each subspace index costs 8 bits, so the nominal index payload is 8 × 8 × 128 = 8,192 bits per 128-position sequence (excluding кодовая книга storage and any container/metadata overhead). This is 6.4× the original single-index-per-vector проверка. It is not a claim of equal rate to NCM; the final сравнение must calculate the actual NCM index payload from its configured кодовая книга sizes and valid code counts.
-- Энкодер and product кодовые книги are замороженный after K-means calibration. Only the Stage-1 Декодер is trained.
-- Every обучение batch supervises all four от грубого к точному префиксes with the mean of their token cross-entropies. This prevents a random префикс draw from leaving some scales under-supervised.
-- Before the first optimizer update, the trainer logs and saves a step-0 базовый вариант. Best контрольная точка selection uses mean CE over all four префиксes, so the adaptation is not allowed to select a контрольная точка based only on full-band CE.
-- Validation logs include a continuous-latent декодер control, every префикс CE/точность токенов, per-band quantization RMSE, and subspace кодовая книга usage/perplexity. At step 0 this control is the original Stage-1 Энкодер→Декодер базовый вариант; after adaptation it uses the current Декодер on unquantized Энкодер features and must not be mistaken for an unchanged Stage-1 reference.
-- The каталог запуска must be fresh. This эксперимент is an ablation, not yet an approved replacement for NCM or the earlier вейвлет-вариант Stage 2 реализация.
+- Каждый 384-мерный вектор коэффициентов делится на 8 непересекающихся подпространств размерностью 48. Для каждого подпространства используется собственная EMA-кодовая книга VQ на 256 элементов, инициализированная с помощью K-means. На одну вейвлет-полосу приходится 8 кодовых книг, всего 32 кодовые книги для 4 полос.
+- Каждый индекс подпространства занимает 8 бит, поэтому номинальный объём индексов составляет 8 × 8 × 128 = 8 192 бита на последовательность длиной 128 позиций (без учёта хранения кодовых книг и накладных расходов контейнера/метаданных). Это в 6.4 раза больше, чем в исходной проверке с одним индексом на вектор. Это не означает равного битрейта с NCM: для итогового сравнения необходимо вычислить фактический объём индексов NCM по размерам кодовых книг и числу допустимых кодов.
+- После калибровки K-means энкодер и кодовые книги product quantization заморожены. Обучается только декодер Stage 1.
+- В каждом обучающем пакете используются все четыре префикса — от грубого к детальному; целевая функция равна среднему значению token cross-entropy по ним. Это не позволяет случайному выбору префикса приводить к недостаточному обучению отдельных масштабов.
+- Перед первым обновлением оптимизатора обучающий скрипт записывает метрики и сохраняет базовую контрольную точку на шаге 0. Лучшая контрольная точка выбирается по среднему CE четырёх префиксов, поэтому адаптация не может выбрать её только по CE полного набора полос.
+- Журнал валидации включает контрольный вариант декодера на непрерывных латентах, CE/точность токенов для каждого префикса, RMSE квантования по полосам и показатели использования/перплексии кодовых книг подпространств. На шаге 0 контрольный вариант соответствует исходной паре энкодер → декодер Stage 1. После адаптации он использует текущий декодер на неквантованных признаках энкодера, поэтому его нельзя путать с неизменённой исходной моделью Stage 1.
+- Каталог запуска должен быть новым. Этот эксперимент является абляцией, а не утверждённой заменой NCM или более ранней реализации вейвлет-варианта Stage 2.
 
 Recommended quick run on the existing D384 / context-128 setup:
 
 ~~~bash
-python scripts/train_wavelet_pq_декодер_only.py \
-  --stage1-контрольная точка runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \
+python scripts/train_wavelet_pq_decoder_only.py \
+  --stage1-checkpoint runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final/stage1/checkpoints/best.pt \
   --data-dir data/ncm-wikipedia-ru-128 \
-  --run-dir runs/wavelet-pq-декодер-only-d384 \
+  --run-dir runs/wavelet-pq-decoder-only-d384 \
   --device cuda \
   --amp bf16 \
   --wavelet-levels 3 \
   --num-subspaces 8 \
-  --кодовая книга-size 256 \
+  --codebook-size 256 \
   --batch-size 16 \
   --grad-accum-steps 1 \
   --steps 10000 \
-  --расписание-steps 10000 \
+  --schedule-steps 10000 \
   --warmup-steps 500 \
   --learning-rate 1e-4 \
   --min-learning-rate 1e-5 \
@@ -291,19 +291,19 @@ python scripts/train_wavelet_pq_декодер_only.py \
 ~~~
 
 Интерпретация:
-1. Compare step-0 full-префикс CE with the best full-префикс CE. Декодер adaptation should produce a clear decrease; otherwise the selected PQ representation is not usable by the current декодер. Step 0 also records the original Stage-1 continuous-latent базовый вариант.
-2. Compare step-0 and best mean-префикс CE. Since this is the optimized metric, improvement should appear here as well.
-3. Check all four префикс metrics. Full-band progress with no coarse-префикс improvement means the desired hierarchy remains weak.
-4. Check per-band relative quantization RMSE and subspace perplexity. If PQ still has large distortion or collapsed subspaces, consider changing the quantizer before any энкодер unfreezing.
-5. The script's bounded validation (32 batches by default) is for iteration speed. After обучение, use `scripts/evaluate_wavelet_pq_decoder_only.py` with `--max-batches 0` for всей выборки validation without further optimization.
+1. Сравнить CE полного префикса на шаге 0 с лучшим CE полного префикса. Адаптация декодера должна заметно снизить CE; в противном случае выбранное представление PQ непригодно для текущего декодера. На шаге 0 также фиксируется исходный базовый вариант Stage 1 с непрерывными латентами.
+2. Сравнить средний CE по префиксам на шаге 0 и в лучшей контрольной точке. Поскольку именно эта метрика оптимизируется, улучшение должно проявиться и здесь.
+3. Проверить метрики всех четырёх префиксов. Если качество полного набора полос улучшается, а грубые префиксы — нет, требуемая иерархия остаётся слабой.
+4. Проверить относительную RMSE квантования по полосам и перплексию подпространств. Если PQ по-прежнему даёт сильное искажение или схлопывание подпространств, следует пересмотреть квантователь до размораживания энкодера.
+5. Ограниченная проверка в скрипте (по умолчанию 32 пакета) нужна для ускорения итераций. После обучения используйте `scripts/evaluate_wavelet_pq_decoder_only.py` с `--max-batches 0`, чтобы оценить всю валидационную выборку без дальнейшей оптимизации.
 
 Полная валидация command:
 
 ~~~bash
-python scripts/evaluate_wavelet_pq_декодер_only.py \
-  --checkpoint runs/wavelet-pq-декодер-only-d384/stage2/checkpoints/best.pt \
+python scripts/evaluate_wavelet_pq_decoder_only.py \
+  --checkpoint runs/wavelet-pq-decoder-only-d384/stage2/checkpoints/best.pt \
   --data-dir data/ncm-wikipedia-ru-128 \
-  --output runs/wavelet-pq-декодер-only-d384/validation-full.json \
+  --output runs/wavelet-pq-decoder-only-d384/validation-full.json \
   --device cuda \
   --amp bf16 \
   --batch-size 16 \
@@ -316,7 +316,7 @@ CI проверяет только модульные тесты на CPU и к�
 
 Пользователь завершил эксперимент на 10 000 шагов с обучением только декодера, фиксированным Haar DWT, восьмичастным product quantization для каждой полосы и замороженными энкодером и кодовыми книгами Stage 1. Полная проверка с `--max-batches 0` дала следующие результаты:
 
-- Continuous-latent control CE after декодер adaptation: 0.00011. The adapted декодер still reconstructs essentially perfectly when given the original unquantized Stage-1 признаки энкодера.
+- CE контрольного варианта на непрерывных латентах после адаптации декодера: 0.00011. Адаптированный декодер по-прежнему почти идеально восстанавливает текст, когда получает исходные неквантованные признаки энкодера Stage 1.
 - Nominal вейвлет-PQ payload: 8,192 index bits per 128-token sequence.
 - Префикс 1 (A3): CE 6.76097, точность токенов 13.04%, точность совпадения всей последовательности 0.12%.
 - Префикс 2 (A3 + D3): CE 5.98555, точность токенов 18.17%, точность совпадения всей последовательности 0.12%.
@@ -335,46 +335,46 @@ CI проверяет только модульные тесты на CPU и к�
 2. **Квантованное представление сохраняет информацию, пригодную для восстановления текста.** Адаптация только декодера заметно улучшает каждый префикс, пока энкодер и все кодовые книги остаются замороженными.
 3. **Узким местом остаётся интерфейс квантования.** На непрерывных латентах текущий декодер по-прежнему достигает CE 0.00011, но на полном представлении PQ — CE 3.78749 и точности токенов 41.05%. Разница объясняется потерей информации при квантовании и несоответствием представлений, внесённым фиксированным Haar-разложением и блочным PQ, а не забыванием со стороны декодера.
 4. **Номинальный битрейт близок к NCM.** В конфигурации NCM D384 с контекстом 128 и уровнями (1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128) имеется 641 дискретный индекс. При кодовых книгах на 4 096 элементов это 641 × 12 = 7 692 номинальных бита индексов на последовательность. вейвлет-PQ использует 8 192 бита, примерно на 6.5% больше. Разница важна, хотя сравнение не является полностью контролируемым: NCM использует 12 обучаемых остаточных уровней и полную сквозную оптимизацию Stage 2, а в этом Wavelet-эксперименте энкодер и кодовые книги заморожены и используются четыре полосы Haar.
-5. The recorded L1-normalized EXP-2 NCM полная валидация result was final L12 CE 0.07154982, точность токенов 98.4776%, точность совпадения всей последовательности 22.5816%, and mean 12-префикс CE 3.69763199 on 6,771 validation sequences (§13.35). The Wavelet full-префикс CE and точность токенов are therefore far from replacement quality, even though its within-эксперимент learning curve is strong. Префикс-average values are not directly identical целевая функцияs (4 vs 12 префиксes).
+5. В полной валидации NCM EXP-2 с нормализованным L1 итоговые показатели L12 составили: CE 0.07154982, точность токенов 98.4776%, точность полного совпадения последовательности 22.5816%, средний CE двенадцати префиксов 3.69763199 на 6 771 валидационных последовательностях (§13.35). Следовательно, CE и точность токенов полного вейвлет-префикса далеки от уровня, необходимого для замены NCM, несмотря на выраженное улучшение кривой обучения внутри самого эксперимента. Средние значения по префиксам не являются одной и той же целевой метрикой (4 префикса против 12).
 
 ### Решение
 
-- Do not replace or alter the NCM path. Preserve all NCM контрольные точки and configs.
-- Do not run another декодер-only extension with the same замороженный Энкодер/кодовые книги; the observed curve is already flattening and the main искажение квантования is unchanged.
-- If the project elects to allow exactly one final Wavelet возможности эксперимент, the informative next ablation is to keep Haar fixed and the PQ bitrate unchanged, but unfreeze the Stage-1 Энкодер together with the Декодер so the latent distribution can adapt to the PQ subspaces. Compare полная валидация against the same NCM базовый вариант. If end-to-end adaptation cannot close most of the gap, archive fixed-Haar PQ as a failed alternative rather than trying more LR/кодовая книга calibration variants.
-- The current result proves that fixed Haar + PQ has a learnable декодер interface and preserves some useful information; it does **not** prove competitive токенизатор quality or semantic от грубого к точному organization.
+- Не заменять и не изменять путь NCM. Сохранить все контрольные точки и конфигурации NCM.
+- Не запускать ещё одно продолжение обучения только декодера с теми же замороженными энкодером и кодовыми книгами: наблюдаемая кривая уже выходит на плато, а основное искажение квантования не меняется.
+- Если проект решит разрешить ровно один заключительный вейвлет-эксперимент, наиболее информативной будет абляция с неизменными Haar и битрейтом PQ, но с размороженными энкодером и декодером Stage 1, чтобы распределение латентов могло адаптироваться к подпространствам PQ. Сравнить полную валидацию с тем же базовым вариантом NCM. Если сквозная адаптация не позволит устранить большую часть разрыва, архивировать фиксированный Haar + PQ как неудачную альтернативу, а не пробовать новые варианты скорости обучения и калибровки кодовых книг.
+- Текущий результат показывает, что фиксированная схема Haar + PQ допускает обучение декодера и сохраняет часть полезной информации. Однако он **не** доказывает, что качество токенизатора конкурентоспособно или что представление обладает семантической организацией от грубого к детальному.
 
 
 ## 13.43. Итоговое решение: архивировать направление этапа 2 с фиксированным разложением Haar (2027-01-01)
 
-**Статус: CLOSED / ARCHIVED. No further Wavelet запуск обученияs are planned for this project line.**
+**Статус: ЗАКРЫТО / АРХИВИРОВАНО. Новые запуски обучения Wavelet в рамках этой исследовательской линии не планируются.**
 
-After the замороженный single-VQ проверка, improved K-means calibration, product quantization, декодер-only adaptation and всей выборки validation, the fixed-Haar Wavelet токенизатор direction is not competitive enough to justify further engineering or GPU time.
+После проверки с замороженным одиночным VQ, улучшенной калибровки K-means, product quantization, адаптации только декодера и полной валидации направление токенизатора с фиксированным Haar оказалось недостаточно конкурентоспособным, чтобы оправдать дальнейшую разработку или затраты GPU-времени.
 
-Final measured вейвлет-PQ полная валидация metrics (§13.42):
-- Full-band CE 3.78749, точность токенов 41.05%, точность совпадения всей последовательности 0.12%.
-- Four-префикс mean CE 5.370915.
-- Relative coefficient quantization RMSE remains 0.6946–0.7218 despite 97.8–99.5% subspace кодовая книга utilization.
+Итоговые метрики полной валидации для вейвлет-PQ (§13.42):
+- CE полного набора полос — 3.78749, точность токенов — 41.05%, точность полного совпадения последовательности — 0.12%.
+- Средний CE четырёх префиксов — 5.370915.
+- Относительная RMSE квантования коэффициентов остаётся в диапазоне 0.6946–0.7218, несмотря на использование 97.8–99.5% кодов в подпространствах.
 - Nominal index payload 8,192 bits/sequence.
 
-Recorded полная валидация NCM L1-normalized EXP-2 reference (§13.35):
+Контрольные метрики полной валидации NCM EXP-2 с нормализованным L1 (§13.35):
 - Final L12 CE 0.07154982, точность токенов 98.4776%, точность совпадения всей последовательности 22.5816%.
-- Nominal index payload for the configured 641 indices and 4096-entry кодовые книги: 7,692 bits/sequence.
+- Номинальный объём индексов для конфигурации из 641 индекса и кодовых книг на 4096 элементов — 7 692 бита на последовательность.
 
 Битрейт близок (у вейвлет-PQ он примерно на 6.5% выше), но разрыв в качестве реконструкции решающий. Средние значения по префиксам не являются одной и той же целевой метрикой (4 префикса Wavelet против 12 уровней NCM), поэтому эксперименты не образуют идеально контролируемого прямого сравнения обучения. Тем не менее разрыв по CE и точности токенов полного префикса слишком велик, чтобы оправдать ещё один цикл настройки фиксированного Haar + PQ при текущих ограничениях проекта.
 
-What the экспериментs established:
+Что установили эксперименты:
 1. Haar DWT/IDWT is numerically correct and energy preserving.
-2. Product quantization activates its кодовые книги effectively.
-3. A декодер can learn to use the quantized Wavelet representation, and every префикс improves during декодер-only adaptation.
-4. Even after these measures, искажение квантования remains large and text реконструкция remains far behind NCM at a similar nominal index bitrate.
-5. The coarse префикс remains weak and the desired semantic от грубого к точному hierarchy was not demonstrated.
+2. Product quantization обеспечивает активное использование кодовых книг.
+3. Декодер способен научиться использовать квантованное вейвлет-представление; при адаптации только декодера улучшается каждый префикс.
+4. Даже после этих мер искажение квантования остаётся большим, а реконструкция текста значительно уступает NCM при близком номинальном битрейте индексов.
+5. Грубый префикс остаётся слабым, а требуемая семантическая иерархия от общего к детальному не была продемонстрирована.
 
-Project решение:
-- Retain NCM as the active токенизатор/Stage-2 direction.
-- Do not расписание the proposed final end-to-end Энкодер+Декодер Wavelet обучение эксперимент.
+Решение по проекту:
+- Сохранить NCM в качестве активного направления токенизатора и этапа 2.
+- Не запускать предложенный заключительный сквозной эксперимент обучения энкодера и декодера для Wavelet.
 - Не тратить дополнительные вычислительные ресурсы на новые уровни Haar, варианты калибровки K-means, подбор скорости обучения или дальнейшее развитие той же схемы фиксированного Haar + PQ.
-- Keep the existing `dev/wavelet-stage2` branch and its code as a historical reproducibility record. It is inactive and should not receive further feature work. The branch is intentionally preserved rather than deleted, so the negative results and реализация history remain inspectable.
-- Preserve all NCM branches, контрольные точки, and эксперимент artifacts unchanged.
+- Сохранить существующую ветку `dev/wavelet-stage2` и её код как историческую запись для воспроизведения. Она неактивна и не должна получать новые функции. Ветка намеренно сохранена, а не удалена, чтобы отрицательные результаты и история реализации оставались доступными для изучения.
+- Сохранить все ветки NCM, контрольные точки и экспериментальные артефакты без изменений.
 
 Возвращаться к этому направлению имеет смысл только при существенно иной гипотезе и веских основаниях ожидать заметного улучшения при одинаковом битрейте, а не ради очередного цикла настройки экспериментов из §§13.38–13.42.
