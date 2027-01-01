@@ -1229,7 +1229,7 @@ def main(argv: list[str] | None = None) -> int:
                         "intermediate": config.learned_l1_cascade_norm,
                         "final_downsample": config.learned_l1_cascade_norm_final,
                         "groups": 8,
-                        "affine": false,
+                        "affine": False,
                         "reference": "HazyResearch/ncm models/quant.py cascade normalization",
                     },
                 },
