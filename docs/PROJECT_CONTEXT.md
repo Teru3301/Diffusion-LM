@@ -4548,3 +4548,159 @@ The reconstruction evaluator processes the complete validation split (`--max-bat
 3. **Not yet a full success claim:** full 6,771-sequence evaluation and post-training codebook/residual-flow diagnostics have not yet been supplied. The key next checks are trained L1 input/codebook RMS, codebook utilization/perplexity, all 12 prefix metrics, full-split L12 quality, and Gaussian output moments.
 4. Preserve both original EXP-2 checkpoints and the normalized run's BEST/LATEST artifacts. Do not compare subset training validations against old full-validation metrics.
 
+
+
+## 13.36. L1 cascade GroupNorm — full-validation and codebook diagnostics (2027-01-01)
+
+### Run provenance and completeness
+
+The user completed the previously requested three diagnostic groups for the original EXP-2 and the L1-normalized EXP-2 checkpoints:
+
+- Original run: \`runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final\`.
+- Normalized run: \`runs/ncm-gaussian-exp2-l1norm-stage2-final\`.
+- Dataset: \`data/ncm-wikipedia-ru-128\`.
+- Full validation: 424 batches, 6,771 sequences, 802,310 valid tokens, batch size 16.
+- Full reconstruction: CUDA + BF16 autocast.
+- Residual flow: full validation split, 8,192 rank samples.
+- Tokenizer/codebook comparison: identical deterministic 64-batch training sample, seed 42, batch size 16 (1,024 sequences).
+- All diagnostics were inference-only. Checkpoints, optimizer state and EMA buffers were not changed.
+
+Both normalized BEST and LATEST report global step 30,000 and the same printed reconstruction, residual-flow and tokenizer metrics. This establishes that the reported diagnostics agree for both files; it does not independently establish byte-for-byte checkpoint identity.
+
+### Full-validation reconstruction
+
+Comparison of original EXP-2 BEST (step 29,000) against normalized EXP-2 BEST (step 30,000), using the same evaluator and all 6,771 validation sequences:
+
+| Metric | Original EXP-2 BEST | L1 GroupNorm BEST | Change |
+|---|---:|---:|---:|
+| Final L12 CE ↓ | 0.07590596 | **0.07154982** | -5.74% |
+| Final L12 token accuracy ↑ | 98.4095% | **98.4776%** | +0.0682 pp |
+| Final L12 exact-sequence accuracy ↑ | 21.2229% | **22.5816%** | +1.3587 pp |
+| Mean 12-prefix CE ↓ | 3.85191450 | **3.69763199** | -4.01% |
+
+Per-level CE also improved at every prefix:
+
+| Level | Original BEST CE | L1 GroupNorm CE | Relative change |
+|---:|---:|---:|---:|
+| L1 | 7.956155 | **7.845242** | -1.39% |
+| L2 | 7.284832 | **7.125953** | -2.18% |
+| L3 | 6.708702 | **6.554005** | -2.31% |
+| L4 | 5.911431 | **5.758003** | -2.60% |
+| L5 | 4.923823 | **4.760243** | -3.32% |
+| L6 | 4.093726 | **3.858190** | -5.75% |
+| L7 | 3.304369 | **3.059554** | -7.41% |
+| L8 | 2.282500 | **2.080175** | -8.86% |
+| L9 | 1.682414 | **1.501944** | -10.73% |
+| L10 | 1.180448 | **1.041401** | -11.78% |
+| L11 | 0.818671 | **0.715325** | -12.62% |
+| L12 | 0.075906 | **0.071550** | -5.74% |
+
+The normalized run therefore improves the measured full-validation reconstruction, not just the earlier 512-sequence training-time subset. The comparison uses the best available checkpoints at different global steps (29k vs 30k), so it is a best-checkpoint comparison rather than a synchronized-step ablation.
+
+### L1 residual scale and cascade diagnostics
+
+Full-validation residual-flow output:
+
+| L1 metric | Original BEST, step 29k | Original LATEST, step 30k | Normalized BEST/LATEST, step 30k |
+|---|---:|---:|---:|
+| L1 downsample input RMS | 256,557.2396 | 320,741.1014 | **1.0000** |
+| Residual after L1 RMS | 1.0359 | 1.0359 | 1.0365 |
+| L1 contribution RMS | 0.0881 | 0.0853 | 0.0541 |
+| Residual energy reduction | 0.0002 | 0.0010 | 0.0026 |
+| L1 codebook perplexity | 239.71 | 246.31 | **107.49** |
+| Validation L1 codes used | 578 | 629 | **110** |
+
+The scale anomaly is removed: the first-level downsampled residual now has RMS 1.0 instead of approximately 2.6e5–3.2e5. The residual stream after L1 remains around 1.036 RMS, similar to the original run.
+
+However, L1 codebook utilization/perplexity has deteriorated substantially. On full validation, only 110 of 4,096 entries are selected for the normalized model, compared with 577–629 entries for the original checkpoints. The normalized L1 assignment perplexity falls to approximately 107.5 from approximately 240–246.
+
+### Train-sample codebook and effective-rank diagnostics
+
+On the same deterministic 1,024-sequence training sample:
+
+| L1 diagnostic | Original BEST | Original LATEST | Normalized BEST/LATEST |
+|---|---:|---:|---:|
+| Input RMS | 258,377.80 | 323,181.57 | **1.0000** |
+| Input effective rank | 162.2 / 384 | 162.2 / 384 | **16.8 / 384** |
+| Codebook centered RMS | 220,223.05 | 263,774.13 | **0.1149** |
+| Codebook effective rank | 173.4 / 384 | 174.4 / 384 | **14.3 / 384** |
+| Used codebook entries | 353 | 356 | **110** |
+| Assignment perplexity | 216.71 | 198.57 | **102.49** |
+| Random-normal codebook used entries | 831 | 820 | 305 |
+| Random-normal codebook perplexity | 770.15 | 758.17 | 160.56 |
+
+For the normalized L1 codebook, the sampled embedding norm distribution reported p50 = 0.000 and maximum = 16.621. This is consistent with many entries having zero or nearly zero norm, but the EMA state itself has not yet been inspected in the reported run. The new diagnostic script below explicitly reports the stored \`ema_count\` and \`ema_sum\` distributions, the number of near-zero embedding vectors, and validation assignment counts.
+
+**Diagnostic print correction:** the previous \`diagnose_ncm_tokenizer.py\` printed the effective-rank denominator as \`/256\` even for D384 checkpoints. The eigenvalue calculation used the configured 384-dimensional vectors; only the displayed denominator was stale. The display is corrected in code commit \`011d4912595ecfd2b805318bcdf69580216a1860\`. The rank values in the table above are therefore reported as /384.
+
+### Interpretation
+
+The first controlled outcome is positive for reconstruction and numerical stability:
+
+1. GroupNorm prevents the learned L1 downsampler from amplifying the encoder residual by five orders of magnitude.
+2. All 12 measured prefix CE values improve on full validation; final CE, token accuracy and exact-sequence accuracy also improve.
+3. The normalized L1 codebook has substantially lower assignment utilization, lower perplexity, a sharply reduced input effective rank (16.8/384), and a sharply reduced codebook effective rank (14.3/384). The p50 code-vector norm is zero in the fixed training diagnostic sample.
+
+This is evidence of a separate L1 representational/codebook concentration problem after scale stabilization. It is not yet proof that EMA itself caused the concentration: the available outputs do not include the stored EMA count/sum distributions, the training-time trajectory of codebook updates, or per-channel activations at each cascade operation. The random-codebook baseline is a reference, not a quality target.
+
+Do not disable ResidualPhi or replace it with a scalar identity as an inference-time intervention. The counterfactual results in §13.33 show that such substitutions are not compatible with the trained cumulative hierarchy.
+
+### Next diagnostic implementation
+
+A read-only script was added:
+
+- \`scripts/diagnose_ncm_l1_cascade.py\`
+- Code branch: \`dev/ncm-exp2-l1-cascade-norm\`.
+- Current code HEAD at this update: \`5cb33eb1533ab6a17ac986e49f5513ffce7a2aeb\`.
+- Script addition: \`c8b54eba286355e191735941147b9385f08ac1a4\`.
+- Follow-up fixes: \`52bce1654f9b444cdc198c270d63d877d03f3c85\`, \`5cb33eb1533ab6a17ac986e49f5513ffce7a2aeb\`.
+- Tests: \`tests/test_ncm_l1_cascade_diagnostics.py\` (effective-rank bounds, rank-1 detection, activation-stat aggregation).
+
+The script loads checkpoints in evaluation/inference mode and does not update model parameters, codebooks, EMA state or checkpoints. It reports:
+- RMS, sampled p99 absolute activation, effective rank, per-channel RMS spread and RMS gain after every Conv1d / GroupNorm / ConvTranspose1d child in the learned down/up cascades;
+- convolution weight/bias RMS, diagonal/off-diagonal weight RMS, kernel sizes and strides;
+- L1 codebook embedding norm quantiles, near-zero entry count, centered RMS and effective rank;
+- EMA count quantiles, low-count entry counts and EMA sum RMS;
+- validation assignment counts, perplexity and zero-assignment entries;
+- pre/post ResidualPhi RMS, cosine between its input and convolution output, and relative norm of conv(x)+x.
+
+Run the diagnostic against all four existing checkpoints; separate labels create separate JSON reports:
+
+\`\`\`bash
+cd ~/Diffusion-LM
+source .venv/bin/activate
+set -o pipefail
+
+OLD=runs/ncm-gaussian-exp2-stage1-meanvar-stage2-final
+NEW=runs/ncm-gaussian-exp2-l1norm-stage2-final
+DIAG="$NEW/diagnostics/l1-cascade"
+mkdir -p "$DIAG"
+
+python scripts/diagnose_ncm_l1_cascade.py \\
+  --checkpoint "$OLD/stage2/checkpoints/best.pt" --label old-best \\
+  --checkpoint "$OLD/stage2/checkpoints/latest.pt" --label old-latest \\
+  --checkpoint "$NEW/stage2/checkpoints/best.pt" --label l1norm-best \\
+  --checkpoint "$NEW/stage2/checkpoints/latest.pt" --label l1norm-latest \\
+  --data-dir data/ncm-wikipedia-ru-128 \\
+  --split validation \\
+  --device cuda \\
+  --amp bf16 \\
+  --batch-size 16 \\
+  --max-batches 0 \\
+  --output-dir "$DIAG"
+
+echo "L1 cascade diagnostics completed: $DIAG"
+\`\`\`
+
+This is a full-validation, inference-only pass. It can take longer than the 64-batch tokenizer sample because the default \`--max-batches 0\` means all 424 validation batches. Preserve the existing run directories and all checkpoints.
+
+### Decision gate after the next diagnostic
+
+Before changing architecture or starting another full training run, inspect:
+
+1. Whether activations lose effective rank abruptly at a specific GroupNorm/Conv stage, especially the final downsample GroupNorm on length-1 vectors.
+2. Whether the L1 codebook \`ema_count\` distribution contains many near-zero entries or whether embeddings are near-zero despite non-negligible EMA counts.
+3. Whether codebook entries are unused on validation because of geometry/nearest-neighbor assignments, or because EMA state itself collapsed.
+4. Whether the upsampling cascade and ResidualPhi preserve the normalized L1 signal without a new cancellation or gain pathology.
+
+Do not change optimizer, EMA decay, restart threshold, GroupNorm placement, ResidualPhi or codebook initialization together. Use the stage-wise diagnostic to select one narrowly controlled follow-up experiment.
