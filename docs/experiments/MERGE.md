@@ -186,3 +186,11 @@ Validation выводит CE, token/exact-sequence accuracy, cosine latent align
 
 **Статус:** реализация v2 закоммичена. GitHub Actions run [53225253625](https://github.com/Teru3301/Diffusion-LM/actions/runs/53225253625) завершился успешно: Python compileall прошёл, **119 unit-тестов прошли за 4.89 секунды**. Это CPU-проверка реализации, а не подтверждение качества на данных. GPU-пилот v2, полная validation и ручная проверка реконструкций ещё впереди. Поэтому Stage A остаётся экспериментально открытым; B/C/D выключены.
 
+### Уточнение v2: baseline checkpoint и безопасный run directory
+
+Дополнительные коммиты кодовой ветки:
+- `b6154ab76062fec00ccd4a0dd373a7487011fa13` — перед optimizer step выполняется начальная validation identity-модели; сохраняются `checkpoints/initial.pt`, начальные `best.pt` и `latest.pt`. Это гарантирует, что обучаемая residual-поправка не перезапишет уже работающую конкатенацию, если ухудшит CE.
+- В этом коммите CI run [53225556958](https://github.com/Teru3301/Diffusion-LM/actions/runs/53225556958) прошёл: compileall и **120 unit-тестов**.
+- `3c4b3b49383580bb28f0fe047d30ed16eadd4bf8` — исправлено разделение первой JSONL-записи в `metrics.jsonl`; итоговый HEAD ветки. CI для этого последнего небольшого коммита ещё выполняется на момент записи.
+- По умолчанию v2 пишет в `runs/merge-srm-stage-a-v2`; старый v1 run directory и его чекпойнты не перезаписываются.
+
