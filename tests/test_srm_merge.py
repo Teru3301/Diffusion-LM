@@ -19,9 +19,9 @@ def tiny_merge():
     )
 
 
-def test_srm_merge_returns_fixed_shape_and_contiguous_mask():
+def test_srm_merge_is_exact_ordered_copy_at_initialization_when_stream_fits():
     torch.manual_seed(11)
-    model = tiny_merge()
+    model = tiny_merge().eval()
     memory = torch.randn(2, 8, 32)
     chunk = torch.randn(2, 8, 32)
     memory_mask = torch.tensor([
@@ -45,13 +45,32 @@ def test_srm_merge_returns_fixed_shape_and_contiguous_mask():
             [True, True, True, True, True, True, True, True],
         ]),
     )
-    assert torch.isfinite(result.memory).all()
+    expected = torch.zeros_like(memory)
+    expected[0, :7] = torch.cat((memory[0, :4], chunk[0, :3]), dim=0)
+    expected[1, :8] = torch.cat((memory[1, :6], chunk[1, :2]), dim=0)
+    assert torch.equal(result.memory, expected)
     assert torch.isfinite(result.tracking).all()
-    assert torch.count_nonzero(result.memory[0, 7]) == 0
+
+
+def test_srm_merge_learns_a_residual_on_top_of_the_copy_path():
+    torch.manual_seed(12)
+    model = tiny_merge().eval()
+    memory = torch.randn(1, 8, 32)
+    chunk = torch.randn(1, 8, 32)
+    mask_a = torch.tensor([[True, True, True, True, False, False, False, False]])
+    mask_b = torch.tensor([[True, True, True, False, False, False, False, False]])
+
+    baseline = model(memory, chunk, mask_a, mask_b)
+    with torch.no_grad():
+        model.update_projection.weight.normal_(mean=0.0, std=0.02)
+    updated = model(memory, chunk, mask_a, mask_b)
+
+    assert torch.equal(baseline.memory[0, :7], torch.cat((memory[0, :4], chunk[0, :3])))
+    assert not torch.allclose(updated.memory, baseline.memory)
 
 
 def test_srm_merge_is_order_sensitive():
-    torch.manual_seed(12)
+    torch.manual_seed(13)
     model = tiny_merge().eval()
     memory = torch.randn(1, 8, 32)
     chunk = torch.randn(1, 8, 32)
@@ -65,24 +84,53 @@ def test_srm_merge_is_order_sensitive():
     assert not torch.allclose(forward.tracking, reverse.tracking, atol=1e-5, rtol=1e-5)
 
 
-def test_srm_merge_backward_reaches_trainable_reader_and_retention():
-    torch.manual_seed(13)
+def test_srm_merge_backward_reaches_residual_reader_retention_and_tracking():
+    torch.manual_seed(14)
     model = tiny_merge()
     memory = torch.randn(2, 8, 32)
     chunk = torch.randn(2, 8, 32)
     mask = torch.tensor([[True, True, True, True, False, False, False, False]] * 2)
 
+    # At zero initialization only the final residual projection has a useful
+    # gradient; after it moves, gradients propagate into the SRM reader.
+    result = model(memory, chunk, mask, mask)
+    loss = result.memory.square().mean() + result.tracking.square().mean()
+    loss.backward()
+    assert model.update_projection.weight.grad is not None
+    assert torch.isfinite(model.update_projection.weight.grad).all()
+    assert model.update_projection.weight.grad.abs().sum() > 0
+
+    with torch.no_grad():
+        model.update_projection.weight.normal_(mean=0.0, std=0.01)
+    model.zero_grad(set_to_none=True)
     result = model(memory, chunk, mask, mask)
     loss = result.memory.square().mean() + result.tracking.square().mean()
     loss.backward()
 
-    assert model.query_input.weight.grad is not None
-    assert torch.isfinite(model.query_input.weight.grad).all()
-    assert model.retention.weight.grad is not None
-    assert torch.isfinite(model.retention.weight.grad).all()
-    assert model.tracking_strength.weight.grad is not None
-    assert torch.isfinite(model.tracking_strength.weight.grad).all()
+    for parameter in (
+        model.query_input.weight,
+        model.retention.weight,
+        model.tracking_strength.weight,
+    ):
+        assert parameter.grad is not None
+        assert torch.isfinite(parameter.grad).all()
     assert not any(name == "key_input" for name, _ in model.named_parameters())
+
+
+def test_srm_merge_compresses_overflow_to_fixed_slot_budget():
+    torch.manual_seed(15)
+    model = tiny_merge().eval()
+    memory = torch.randn(1, 8, 32)
+    chunk = torch.randn(1, 8, 32)
+    memory_mask = torch.tensor([[True, True, True, True, True, True, False, False]])
+    chunk_mask = torch.tensor([[True, True, True, True, True, False, False, False]])
+
+    result = model(memory, chunk, memory_mask, chunk_mask)
+
+    assert result.memory.shape == (1, 8, 32)
+    assert result.valid_mask.all()
+    assert torch.isfinite(result.memory).all()
+    assert torch.isfinite(result.tracking).all()
 
 
 def test_srm_merge_rejects_empty_inputs():

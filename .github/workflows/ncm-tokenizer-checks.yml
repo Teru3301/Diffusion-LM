@@ -15,6 +15,7 @@ on:
       - dev/ncm-exp2-l1-cascade-norm
       - dev/fourier-representation-study
       - dev/merge-srm-stage-a
+      - dev/merge-srm-stage-a-fix
   pull_request:
     branches:
       - dev/ncm-russian-tokenizer

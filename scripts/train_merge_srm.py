@@ -201,6 +201,7 @@ def forward_batch(
     device: torch.device,
     pair_generator: torch.Generator | None,
     deterministic_split: bool,
+    include_concat_baseline: bool = False,
 ):
     left, right, left_mask, right_mask, target_mask = make_contiguous_pairs(
         targets, pad_token_id, deterministic=deterministic_split, generator=pair_generator
@@ -209,6 +210,18 @@ def forward_batch(
         _, left_latents = tokenizer.encode_latents(left, left_mask)
         _, right_latents = tokenizer.encode_latents(right, right_mask)
         _, target_latents = tokenizer.encode_latents(targets, target_mask)
+
+    concat_logits = None
+    if include_concat_baseline:
+        concatenated = torch.zeros_like(target_latents)
+        for row in range(targets.shape[0]):
+            left_length = int(left_mask[row].sum().item())
+            right_length = int(right_mask[row].sum().item())
+            concatenated[row, :left_length] = left_latents[row, :left_length]
+            concatenated[row, left_length:left_length + right_length] = right_latents[row, :right_length]
+        concat_quantized, _, _ = tokenizer.quantize_latents(concatenated, target_mask)
+        with autocast_context(device, amp_enabled):
+            concat_logits = tokenizer.decoder(concat_quantized, ~target_mask)
 
     merged = merge(
         left_latents.float(), right_latents.float(),
@@ -237,6 +250,7 @@ def forward_batch(
         "indices": output_indices,
         "target_mask": target_mask,
         "tracking": merged.tracking,
+        "concat_logits": concat_logits,
     }
 
 
@@ -259,6 +273,7 @@ def evaluate(
     loss_sum = text_loss_sum = latent_loss_sum = 0.0
     correct = valid_tokens = exact = valid_sequences = 0
     baseline_loss_sum = baseline_correct = baseline_exact = 0
+    concat_loss_sum = concat_correct = concat_exact = 0
     examples = []
     batches = 0
     pair_generator = torch.Generator().manual_seed(20270102)
@@ -274,6 +289,7 @@ def evaluate(
             device=device,
             pair_generator=pair_generator,
             deterministic_split=True,
+            include_concat_baseline=True,
         )
         mask = outputs["target_mask"]
         count = int(mask.sum().item())
@@ -300,6 +316,18 @@ def evaluate(
             ((full_predictions.eq(targets) | ~mask).all(dim=1) & nonempty).sum().item()
         )
 
+        concat_predictions = outputs["concat_logits"].argmax(dim=-1)
+        concat_ce = F.cross_entropy(
+            outputs["concat_logits"].float().reshape(-1, outputs["concat_logits"].shape[-1]),
+            targets.reshape(-1),
+            ignore_index=pad_token_id,
+        )
+        concat_loss_sum += float(concat_ce.item()) * count
+        concat_correct += int((concat_predictions.eq(targets) & mask).sum().item())
+        concat_exact += int(
+            ((concat_predictions.eq(targets) | ~mask).all(dim=1) & nonempty).sum().item()
+        )
+
         if text_tokenizer is not None and len(examples) < num_examples:
             for row in range(targets.shape[0]):
                 if len(examples) >= num_examples:
@@ -307,6 +335,7 @@ def evaluate(
                 valid = mask[row]
                 examples.append({
                     "reference": text_tokenizer.decode(targets[row][valid].tolist()),
+                    "concat_prediction": text_tokenizer.decode(concat_predictions[row][valid].tolist()),
                     "merge_prediction": text_tokenizer.decode(predictions[row][valid].tolist()),
                 })
 
@@ -327,6 +356,9 @@ def evaluate(
         "full_context_baseline_ce": baseline_loss_sum / valid_tokens,
         "full_context_baseline_token_accuracy": baseline_correct / valid_tokens,
         "full_context_baseline_exact_sequence_accuracy": baseline_exact / max(valid_sequences, 1),
+        "concat_baseline_ce": concat_loss_sum / valid_tokens,
+        "concat_baseline_token_accuracy": concat_correct / valid_tokens,
+        "concat_baseline_exact_sequence_accuracy": concat_exact / max(valid_sequences, 1),
         "valid_tokens": valid_tokens,
         "valid_sequences": valid_sequences,
         "batches_evaluated": batches,
@@ -346,7 +378,8 @@ def save_checkpoint(
 ):
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "stage": "srm_merge_stage_a",
+        "stage": "srm_merge_stage_a_v2",
+        "architecture_version": 2,
         "model": {key: value.detach().cpu() for key, value in merge.state_dict().items()},
         "model_config": model_config,
         "global_step": int(step),
@@ -427,8 +460,11 @@ def main(argv=None):
         if not args.checkpoint.is_file():
             raise FileNotFoundError(f"Merge checkpoint not found: {args.checkpoint}")
         saved = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-        if saved.get("stage") != "srm_merge_stage_a":
-            raise RuntimeError("checkpoint is not a Stage-A SRM Merge checkpoint")
+        if saved.get("stage") != "srm_merge_stage_a_v2":
+            raise RuntimeError(
+                "checkpoint is not a copy-preserving Stage-A v2 checkpoint; "
+                "the previous SRM checkpoint is architecturally incompatible"
+            )
         if saved.get("tokenizer_checkpoint_sha256") != tokenizer_checkpoint_sha256:
             raise RuntimeError("Merge checkpoint was trained with a different Fourier tokenizer checkpoint")
         model_config = saved["model_config"]
@@ -457,7 +493,7 @@ def main(argv=None):
     if any(args.run_dir.iterdir()):
         raise SystemExit(f"run directory is not empty: {args.run_dir}")
     config_record = {
-        "stage": "A_contiguous_sentence_reconstruction",
+        "stage": "A_contiguous_sentence_reconstruction_copy_preserving_v2",
         "tokenizer_checkpoint": str(args.tokenizer_checkpoint),
         "tokenizer_checkpoint_sha256": tokenizer_checkpoint_sha256,
         "sentence_metadata": sentence_metadata,
@@ -550,6 +586,8 @@ def main(argv=None):
                 f"token_acc={metrics['val_token_accuracy']:.3%} "
                 f"exact={metrics['val_exact_sequence_accuracy']:.3%} "
                 f"latent={metrics['val_latent_loss']:.5f} "
+                f"concat_ce={metrics['concat_baseline_ce']:.6f} "
+                f"concat_acc={metrics['concat_baseline_token_accuracy']:.3%} "
                 f"full_ce={metrics['full_context_baseline_ce']:.6f}"
             )
             save_checkpoint(

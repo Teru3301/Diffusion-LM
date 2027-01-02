@@ -50,11 +50,14 @@ class StreamingRecurrentMemoryMerge(nn.Module):
     """Chunk-level SRM adaptation with fixed content/time writes and learned reads.
 
     The two inputs are packed in temporal order: accumulated memory first,
-    incoming chunk second. Fixed semi-orthogonal maps write content-addressed
-    key/value pairs into an associative matrix. A learned diagonal retention
-    controls how previous content decays, while a separate Householder tracking
-    vector captures order-sensitive state transitions. Learned slot queries
-    read the final associative memory into a fixed [B, slots, embed_dim] state.
+    incoming chunk second. For streams that fit the fixed state, the output
+    starts as an exact copy of the packed inputs. The SRM associative reader
+    proposes a correction that is added through a zero-initialized projection,
+    so the initial model is exactly identity-preserving.
+
+    If the stream exceeds the fixed slot budget, the associative read becomes
+    the compressed base state; the same residual path can refine it. A separate
+    Householder tracking vector captures order-sensitive state transitions.
 
     This is an SRM-inspired CDLM adaptation, not a byte-for-byte reproduction
     of the original SRM model. It carries the tracking vector between Merge
@@ -170,13 +173,20 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         )
         self.dropout = nn.Dropout(dropout)
 
+        # ReZero-style residual correction: at initialization, Merge is an
+        # exact ordered copy for streams that fit the fixed slot budget.
+        # The projection learns first; gradients then reach the SRM reader.
+        self.update_projection = nn.Linear(embed_dim, embed_dim, bias=False)
+        nn.init.zeros_(self.update_projection.weight)
+
     def _pack_stream(
         self,
         memory: Tensor,
         chunk: Tensor,
         memory_mask: Tensor,
         chunk_mask: Tensor,
-    ) -> tuple[Tensor, Tensor, Tensor]:
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """Pack raw inputs and role-tagged SRM inputs in temporal order."""
         batch, length, dim = memory.shape
         positions = torch.arange(self.max_stream_length, device=memory.device)
         memory_lengths = memory_mask.sum(dim=1)
@@ -196,14 +206,17 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         chunk_values = chunk.gather(
             1, chunk_indices.unsqueeze(-1).expand(-1, -1, dim)
         )
-        values = torch.where(is_memory.unsqueeze(-1), memory_values, chunk_values)
+        raw_values = torch.where(is_memory.unsqueeze(-1), memory_values, chunk_values)
+        active_values = active.unsqueeze(-1).to(raw_values.dtype)
+        raw_stream = raw_values * active_values
+
         roles = torch.where(
             is_memory.unsqueeze(-1),
             self.memory_role.expand(batch, self.max_stream_length, -1),
             self.chunk_role.expand(batch, self.max_stream_length, -1),
         )
-        values = (values + roles) * active.unsqueeze(-1).to(values.dtype)
-        return values, active, total_lengths
+        srm_stream = (raw_values + roles) * active_values
+        return raw_stream, srm_stream, active, total_lengths
 
     def forward(
         self,
@@ -247,7 +260,7 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         elif tracking.shape != (batch, self.tracking_dim):
             raise ValueError("tracking must have shape [B, tracking_dim]")
 
-        stream, active, total_lengths = self._pack_stream(
+        raw_stream, stream, active, total_lengths = self._pack_stream(
             memory, chunk, memory_mask, chunk_mask
         )
         stream = stream.float()
@@ -256,6 +269,7 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         )
         clock = self.clock_table.to(device=memory.device).unsqueeze(0).expand(batch, -1, -1)
 
+        # Fixed content/time writes into an associative memory.
         key_raw = (
             F.linear(stream, self.key_input)
             + F.linear(previous, self.key_previous)
@@ -276,9 +290,7 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         key_weights = keys * future_decay * active_float
         associative_memory = torch.einsum("btk,btv->bkv", key_weights, values)
 
-        # The tracking channel uses the original SRM-style order-sensitive
-        # Householder reflection. This small state is deliberately separate
-        # from the associative content memory.
+        # Separate order-sensitive Householder tracking channel.
         tracking_state = tracking.float()
         directions = F.normalize(F.linear(stream, self.tracking_axis), dim=-1, eps=1e-6)
         strengths = 2.0 * torch.sigmoid(self.tracking_strength(stream).float())
@@ -289,28 +301,41 @@ class StreamingRecurrentMemoryMerge(nn.Module):
             candidate = tracking_state - strengths[:, step] * direction * projection
             tracking_state = torch.where(valid_step, candidate, tracking_state)
 
+        # The SRM reader produces a proposal, not the entire output by default.
+        # Slot/time queries let it reason over the full ordered stream.
         output_clock = self.clock_table[: self.slots].to(device=memory.device)
         output_clock = output_clock.unsqueeze(0).expand(batch, -1, -1)
         query_seed = self.output_queries.expand(batch, -1, -1)
         queries = self.query_input(query_seed) + self.query_clock(output_clock)
         retrieved = torch.einsum("btk,bkv->btv", queries.float(), associative_memory)
         tracking_features = tracking_state.unsqueeze(1).expand(-1, self.slots, -1)
-        output = self.readout(torch.cat(
+        proposal = self.readout(torch.cat(
             (retrieved.to(query_seed.dtype), tracking_features.to(query_seed.dtype), query_seed),
             dim=-1,
         ))
-        output = self.readout_norm(output)
+        proposal = self.readout_norm(proposal)
 
         output_positions = torch.arange(self.slots, device=memory.device).unsqueeze(0)
-        output_mask = output_positions < total_lengths.unsqueeze(1)
-        safe_mask = output_mask.clone()
-        safe_mask[:, 0] &= ~safe_mask.any(dim=1)
-        normalized = self.self_attention_norm(output)
+        stored_lengths = total_lengths.clamp(max=self.slots)
+        output_mask = output_positions < stored_lengths.unsqueeze(1)
+        normalized = self.self_attention_norm(proposal)
         attended, _ = self.self_attention(
             normalized, normalized, normalized,
-            key_padding_mask=~safe_mask, need_weights=False,
+            key_padding_mask=~output_mask, need_weights=False,
         )
-        output = output + self.dropout(attended)
-        output = output + self.ffn(self.ffn_norm(output))
+        proposal = proposal + self.dropout(attended)
+        proposal = proposal + self.ffn(self.ffn_norm(proposal))
+
+        # Lossless ordered copy whenever all inputs fit. For overflow, use the
+        # associative proposal as the fixed-budget compressed base state.
+        copy_base = raw_stream[:, : self.slots].masked_fill(
+            ~output_mask.unsqueeze(-1), 0.0
+        )
+        overflow = (total_lengths > self.slots).view(batch, 1, 1)
+        base = torch.where(overflow, proposal, copy_base)
+
+        # Zero initialization guarantees exact identity on non-overflow inputs,
+        # while allowing the residual projection to learn corrections.
+        output = base + self.update_projection(proposal)
         output = output.masked_fill(~output_mask.unsqueeze(-1), 0.0)
         return SRMMergeOutput(output, output_mask, tracking_state)
