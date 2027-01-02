@@ -134,19 +134,14 @@ def semantic_distillation_loss(
         positive_mask = group_ids[:, None].eq(group_ids[None, :])
 
     forward_logits = (student_global @ teacher_global.transpose(0, 1)) / temperature
+    reverse_loss = None
     if batch_size > 1:
-        forward_loss = _multi_positive_contrastive_loss(
-            forward_logits, positive_mask
-        )
         reverse_logits = (
             teacher_global @ student_global.transpose(0, 1)
         ) / temperature
         reverse_loss = _multi_positive_contrastive_loss(
             reverse_logits, positive_mask.transpose(0, 1)
         )
-    else:
-        forward_loss = None
-        reverse_loss = None
 
     has_queue_negatives = negative_bank is not None and negative_bank.numel() > 0
     if has_queue_negatives:
