@@ -8,6 +8,7 @@ from scripts.train_merge_perceiver import (
     collate_sentence_pairs,
     forward_batch,
     pack_sentence_row_indices,
+    PackedSentenceChunkPairDataset,
 )
 
 def test_sentence_rows_are_packed_into_near_full_context_chunks():
@@ -145,3 +146,48 @@ def test_training_forward_runs_with_two_max_length_inputs_and_pq_roundtrip():
     assert merge.latent_queries.grad is not None
     assert merge.latent_queries.grad.abs().sum() > 0
     assert readout.target_queries.grad is not None
+
+
+def test_sentence_packing_does_not_cross_article_boundaries():
+    chunks = pack_sentence_row_indices(
+        [80, 80, 80, 80],
+        context_length=128,
+        group_ids=[10, 10, 20, 20],
+    )
+
+    assert chunks == [[0], [1], [2], [3]]
+
+
+def test_dataset_pairs_full_chunks_only_within_the_same_article(tmp_path):
+    import numpy as np
+
+    token_rows = [
+        np.arange(1, 65, dtype=np.int32),
+        np.arange(65, 129, dtype=np.int32),
+        np.arange(129, 193, dtype=np.int32),
+        np.arange(193, 257, dtype=np.int32),
+        np.arange(257, 321, dtype=np.int32),
+        np.arange(321, 385, dtype=np.int32),
+    ]
+    offsets = []
+    flat = []
+    offset = 0
+    for row in token_rows:
+        offsets.append((offset, len(row)))
+        flat.append(row)
+        offset += len(row)
+
+    np.concatenate(flat).astype(np.int32).tofile(tmp_path / "train.bin")
+    np.asarray(offsets, dtype=np.int64).tofile(tmp_path / "train.idx")
+    np.asarray([10, 10, 10, 10, 20, 20], dtype=np.int64).tofile(tmp_path / "train.grp")
+
+    dataset = PackedSentenceChunkPairDataset(
+        tmp_path, "train", context_length=128
+    )
+
+    assert len(dataset) == 1
+    left, right = dataset[0]
+    assert left.numel() == 128
+    assert right.numel() == 128
+    assert torch.equal(left, torch.cat([torch.from_numpy(row).long() for row in token_rows[:2]]))
+    assert torch.equal(right, torch.cat([torch.from_numpy(row).long() for row in token_rows[2:4]]))
