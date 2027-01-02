@@ -1,4 +1,9 @@
-"""SRM-inspired fixed-size recurrent memory update for CDLM Merge."""
+"""SRM-inspired fixed-size recurrent memory update for CDLM Merge.
+
+The no-overflow path is a hard identity operation: it only concatenates the
+valid memory prefix and incoming chunk prefix. Learned parameters are used
+only when the combined stream exceeds the fixed slot budget.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -50,14 +55,15 @@ class StreamingRecurrentMemoryMerge(nn.Module):
     """Chunk-level SRM adaptation with fixed content/time writes and learned reads.
 
     The two inputs are packed in temporal order: accumulated memory first,
-    incoming chunk second. For streams that fit the fixed state, the output
-    starts as an exact copy of the packed inputs. The SRM associative reader
-    proposes a correction that is added through a zero-initialized projection,
-    so the initial model is exactly identity-preserving.
+    incoming chunk second. If their combined length is at most the slot budget,
+    the output is an exact ordered copy. No learned output transform is applied
+    on that path, regardless of the model's parameter values.
 
-    If the stream exceeds the fixed slot budget, the associative read becomes
-    the compressed base state; the same residual path can refine it. A separate
-    Householder tracking vector captures order-sensitive state transitions.
+    Only true overflow activates the learned associative reader and fixed-size
+    compression path. This separation is intentional: Stage A validates the
+    identity path and must not train the overflow compressor. A separate,
+    overflow-bearing objective is required to train the latter. A Householder
+    tracking vector captures order-sensitive state transitions.
 
     This is an SRM-inspired CDLM adaptation, not a byte-for-byte reproduction
     of the original SRM model. It carries the tracking vector between Merge
@@ -173,11 +179,9 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         )
         self.dropout = nn.Dropout(dropout)
 
-        # ReZero-style residual correction: at initialization, Merge is an
-        # exact ordered copy for streams that fit the fixed slot budget.
-        # The projection learns first; gradients then reach the SRM reader.
-        self.update_projection = nn.Linear(embed_dim, embed_dim, bias=False)
-        nn.init.zeros_(self.update_projection.weight)
+        # There is deliberately no post-copy residual projection. The copy
+        # path must remain exact after arbitrary optimizer updates to the
+        # overflow-only compressor.
 
     def _pack_stream(
         self,
@@ -326,16 +330,13 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         proposal = proposal + self.dropout(attended)
         proposal = proposal + self.ffn(self.ffn_norm(proposal))
 
-        # Lossless ordered copy whenever all inputs fit. For overflow, use the
-        # associative proposal as the fixed-budget compressed base state.
+        # Hard routing between two distinct contracts:
+        #   * fits: exact ordered copy, independent of all learned parameters;
+        #   * overflow: learned fixed-budget associative compression.
         copy_base = raw_stream[:, : self.slots].masked_fill(
             ~output_mask.unsqueeze(-1), 0.0
         )
         overflow = (total_lengths > self.slots).view(batch, 1, 1)
-        base = torch.where(overflow, proposal, copy_base)
-
-        # Zero initialization guarantees exact identity on non-overflow inputs,
-        # while allowing the residual projection to learn corrections.
-        output = base + self.update_projection(proposal)
+        output = torch.where(overflow, proposal, copy_base)
         output = output.masked_fill(~output_mask.unsqueeze(-1), 0.0)
         return SRMMergeOutput(output, output_mask, tracking_state)
