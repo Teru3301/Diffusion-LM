@@ -150,12 +150,12 @@ def test_training_forward_runs_with_two_max_length_inputs_and_pq_roundtrip():
 
 def test_sentence_packing_does_not_cross_article_boundaries():
     chunks = pack_sentence_row_indices(
-        [80, 80, 80, 80],
+        [64, 64, 64, 64],
         context_length=128,
-        group_ids=[10, 10, 20, 20],
+        group_ids=[10, 20, 20, 20],
     )
 
-    assert chunks == [[0], [1], [2], [3]]
+    assert chunks == [[0], [1, 2], [3]]
 
 
 def test_dataset_pairs_full_chunks_only_within_the_same_article(tmp_path):
