@@ -533,6 +533,11 @@ def main(argv=None):
     validation_data = PackedSentenceChunkPairDataset(
         args.data_dir, "validation", context_length=context_length
     )
+    print(
+        f"[Merge/Perceiver] packed pairs: train={len(train_data):,}, "
+        f"validation={len(validation_data):,}; each side <= {context_length}, "
+        f"target <= {2 * context_length}; article boundaries preserved"
+    )
     train_loader = DataLoader(
         train_data,
         batch_size=args.batch_size,
