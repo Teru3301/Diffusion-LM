@@ -99,6 +99,8 @@ def parse_args(argv=None):
     parser.add_argument("--learning-rate", type=float, default=3e-4)
     parser.add_argument("--min-learning-rate", type=float, default=3e-5)
     parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument("--concat-baseline-weight", type=float, default=0.25, help="train the shared readout on the uncompressed 2x stream as a control")
+    parser.add_argument("--commitment-weight", type=float, default=0.1, help="weight for the frozen Fourier PQ commitment loss")
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--input-layers", type=int, default=1)
     parser.add_argument("--perceiver-layers", type=int, default=2)
@@ -129,6 +131,8 @@ def parse_args(argv=None):
         parser.error("invalid learning-rate settings")
     if args.weight_decay < 0 or args.max_grad_norm <= 0:
         parser.error("invalid weight decay or gradient norm")
+    if args.concat_baseline_weight < 0 or args.commitment_weight < 0:
+        parser.error("baseline and commitment weights must be non-negative")
     if not 0 <= args.dropout < 1:
         parser.error("--dropout must be in [0, 1)")
     if args.eval_only and args.checkpoint is None:
@@ -236,6 +240,8 @@ def forward_batch(
     device: torch.device,
     amp_enabled: bool,
     include_concat_baseline: bool = False,
+    concat_baseline_weight: float = 0.0,
+    commitment_weight: float = 0.0,
 ):
     left_mask = left_ids.ne(pad_token_id)
     right_mask = right_ids.ne(pad_token_id)
@@ -252,14 +258,20 @@ def forward_batch(
             left_mask,
             right_mask,
         )
-        logits = readout(merged.memory, merged.valid_mask, target_mask)
-        loss = F.cross_entropy(
+        # Preserve the selected S interface: every Merge output is passed back
+        # through the frozen Fourier Channels PQ codebooks before readout.
+        quantized_latents, output_indices, commitment = tokenizer.quantize_latents(
+            merged.memory, merged.valid_mask
+        )
+        logits = readout(quantized_latents, merged.valid_mask, target_mask)
+        merge_loss = F.cross_entropy(
             logits.float().reshape(-1, logits.shape[-1]),
             target_ids.reshape(-1),
             ignore_index=pad_token_id,
         )
 
         baseline_logits = None
+        baseline_loss = merge_loss.detach() * 0.0
         if include_concat_baseline:
             concat_latents, concat_mask = build_concat_baseline(
                 left_latents.float(),
@@ -268,10 +280,25 @@ def forward_batch(
                 right_mask,
             )
             baseline_logits = readout(concat_latents, concat_mask, target_mask)
+            baseline_loss = F.cross_entropy(
+                baseline_logits.float().reshape(-1, baseline_logits.shape[-1]),
+                target_ids.reshape(-1),
+                ignore_index=pad_token_id,
+            )
+
+        loss = (
+            merge_loss
+            + commitment_weight * commitment
+            + concat_baseline_weight * baseline_loss
+        )
 
     return {
         "loss": loss,
+        "merge_loss": merge_loss.detach(),
+        "commitment_loss": commitment.detach(),
+        "baseline_loss": baseline_loss.detach(),
         "logits": logits,
+        "indices": output_indices,
         "target_mask": target_mask,
         "merged_mask": merged.valid_mask,
         "baseline_logits": baseline_logits,
@@ -314,6 +341,8 @@ def evaluate(
             device=device,
             amp_enabled=amp_enabled,
             include_concat_baseline=True,
+            concat_baseline_weight=0.0,
+            commitment_weight=0.0,
         )
         mask = outputs["target_mask"]
         token_count = int(mask.sum().item())
@@ -321,7 +350,7 @@ def evaluate(
         predictions = outputs["logits"].argmax(dim=-1)
         baseline_predictions = outputs["baseline_logits"].argmax(dim=-1)
 
-        loss_sum += float(outputs["loss"].item()) * token_count
+        loss_sum += float(outputs["merge_loss"].item()) * token_count
         correct += int((predictions.eq(target_ids) & mask).sum().item())
         exact += int(((predictions.eq(target_ids) | ~mask).all(dim=1) & nonempty).sum().item())
 
@@ -561,6 +590,9 @@ def main(argv=None):
                 pad_token_id=pad_id,
                 device=device,
                 amp_enabled=amp_enabled,
+                include_concat_baseline=True,
+                concat_baseline_weight=args.concat_baseline_weight,
+                commitment_weight=args.commitment_weight,
             )
             loss = outputs["loss"] / args.grad_accum_steps
             loss.backward()
