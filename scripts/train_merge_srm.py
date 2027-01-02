@@ -41,20 +41,20 @@ def parse_args(argv=None):
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--amp", choices=("none", "bf16"), default="bf16")
     parser.add_argument("--batch-size", type=int, default=2)
-    parser.add_argument("--grad-accum-steps", type=int, default=4)
+    parser.add_argument("--grad-accum-steps", type=int, default=4, help="legacy CLI compatibility; Stage A does not train")
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--steps", type=int, default=2000, help="legacy CLI compatibility; Stage A does not train")
     parser.add_argument("--schedule-steps", type=int, default=2000, help="legacy CLI compatibility; Stage A does not train")
-    parser.add_argument("--warmup-steps", type=int, default=100)
+    parser.add_argument("--warmup-steps", type=int, default=100, help="legacy CLI compatibility; Stage A does not train")
     parser.add_argument("--learning-rate", type=float, default=3e-4, help="legacy CLI compatibility; Stage A does not train")
-    parser.add_argument("--min-learning-rate", type=float, default=3e-5)
-    parser.add_argument("--weight-decay", type=float, default=0.01)
-    parser.add_argument("--max-grad-norm", type=float, default=1.0)
+    parser.add_argument("--min-learning-rate", type=float, default=3e-5, help="legacy CLI compatibility; Stage A does not train")
+    parser.add_argument("--weight-decay", type=float, default=0.01, help="legacy CLI compatibility; Stage A does not train")
+    parser.add_argument("--max-grad-norm", type=float, default=1.0, help="legacy CLI compatibility; Stage A does not train")
     parser.add_argument("--latent-weight", type=float, default=0.1)
-    parser.add_argument("--eval-steps", type=int, default=200)
+    parser.add_argument("--eval-steps", type=int, default=200, help="legacy CLI compatibility; Stage A validates once")
     parser.add_argument("--eval-batches", type=int, default=32, help="0 evaluates the full validation split")
     parser.add_argument("--num-examples", type=int, default=0, help="Decode this many validation examples in eval-only mode")
-    parser.add_argument("--log-steps", type=int, default=25)
+    parser.add_argument("--log-steps", type=int, default=25, help="legacy CLI compatibility; Stage A does not train")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--key-dim", type=int, default=64)
     parser.add_argument("--value-dim", type=int, default=256)
@@ -550,14 +550,6 @@ def main(argv=None):
         json.dumps(record, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
-    validation_ce = float(metrics["val_ce"])
-    for filename in ("initial.pt", "best.pt", "latest.pt"):
-        save_checkpoint(
-            args.run_dir / "checkpoints" / filename, merge,
-            step=0, best_ce=validation_ce, args=args,
-            tokenizer_checkpoint_sha256=tokenizer_checkpoint_sha256,
-            model_config=model_config,
-        )
     print(
         f"[Merge/A identity] CE={metrics['val_ce']:.6f} "
         f"token_acc={metrics['val_token_accuracy']:.3%} "
@@ -566,6 +558,18 @@ def main(argv=None):
         f"identity_gap={identity_ce_gap:.8f} "
         f"passed={identity_passed}"
     )
+    if not identity_passed:
+        raise RuntimeError(
+            "Stage-A identity gate failed: Merge output differs from direct concatenation"
+        )
+    validation_ce = float(metrics["val_ce"])
+    for filename in ("initial.pt", "best.pt", "latest.pt"):
+        save_checkpoint(
+            args.run_dir / "checkpoints" / filename, merge,
+            step=0, best_ce=validation_ce, args=args,
+            tokenizer_checkpoint_sha256=tokenizer_checkpoint_sha256,
+            model_config=model_config,
+        )
     print(
         "[Merge/A] no optimizer steps were run: this dataset tests exact "
         "concatenation, not overflow compression."
