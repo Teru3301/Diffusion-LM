@@ -344,3 +344,5 @@ python scripts/train_merge_perceiver.py \\
 ### Текущий статус
 
 Perceiver Merge v1 добавлен как **альтернативный экспериментальный кандидат**, не как утверждённая замена архитектуры. Существующая SRM-реализация сохранена без изменений для истории и сравнения. Не переходить к overlap/gap/recurrent accumulation и не начинать циклический блок, пока двухвходовое сжатие 128+128→128 не пройдёт согласованную проверку.
+
+GitHub Actions PR run [53231751838](https://github.com/Teru3301/Diffusion-LM/actions/runs/53231751838) для кода HEAD `f3b100f` завершился успешно: Python compileall и **136 unit-тестов** прошли за 3.75 секунды. Это CPU structural/unit validation; локальное GPU обучение, полная data validation и качество сжатия/сохранения смысла не проверялись.
