@@ -12,7 +12,7 @@ import sys
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -49,7 +49,7 @@ def parse_args(argv=None):
     parser.add_argument("--steps", type=int, default=2000)
     parser.add_argument("--warmup-steps", type=int, default=100)
     parser.add_argument("--eval-steps", type=int, default=200)
-    parser.add_argument("--eval-batches", type=int, default=32)
+    parser.add_argument("--eval-batches", type=int, default=32, help="0 evaluates the full validation split")
     parser.add_argument("--learning-rate", type=float, default=2e-4)
     parser.add_argument("--min-learning-rate", type=float, default=2e-5)
     parser.add_argument("--weight-decay", type=float, default=0.01)
@@ -102,27 +102,65 @@ def sha256_file(path: Path) -> str:
 
 
 class TeacherNegativeQueue:
-    """Detached teacher embeddings from previous microbatches."""
+    """Detached teacher embeddings paired with their source article IDs."""
 
     def __init__(self, capacity: int, device: torch.device):
         self.capacity = int(capacity)
         self.device = device
         self.values = torch.empty((0, 0), device=device)
+        self.group_ids = torch.empty((0,), dtype=torch.long, device=device)
 
     def bank(self):
-        return self.values if self.values.numel() else None
+        if not self.values.numel():
+            return None, None
+        return self.values, self.group_ids
 
     @torch.no_grad()
-    def enqueue(self, embeddings: torch.Tensor):
+    def enqueue(self, embeddings: torch.Tensor, group_ids: torch.Tensor):
         if self.capacity == 0:
             return
         values = torch.nn.functional.normalize(
             embeddings.detach().to(self.device, dtype=torch.float32), dim=-1
         )
+        groups = group_ids.detach().to(self.device, dtype=torch.long)
         if not self.values.numel():
             self.values = values[-self.capacity:].clone()
+            self.group_ids = groups[-self.capacity:].clone()
         else:
             self.values = torch.cat((self.values, values), dim=0)[-self.capacity:]
+            self.group_ids = torch.cat((self.group_ids, groups), dim=0)[-self.capacity:]
+
+
+class ArticleAwarePairDataset(Dataset):
+    """Attach the article ID to every packed 128+128 pair."""
+
+    def __init__(self, data_dir: Path, split: str, *, context_length: int):
+        self.base = PackedSentenceChunkPairDataset(
+            data_dir, split, context_length=context_length
+        )
+        sentence_groups = self.base.sentences.group_ids
+        if sentence_groups is None:
+            raise RuntimeError("article group IDs are required for SEM training")
+        self.group_ids = [
+            int(sentence_groups[left_indices[0]])
+            for left_indices, _ in self.base.pairs
+        ]
+
+    def __len__(self):
+        return len(self.base)
+
+    def __getitem__(self, index):
+        left, right = self.base[index]
+        return left, right, self.group_ids[index]
+
+
+def collate_semantic_sentence_pairs(rows, *, pad_token_id: int, context_length: int):
+    pairs = [(row[0], row[1]) for row in rows]
+    left, right, target = collate_sentence_pairs(
+        pairs, pad_token_id=pad_token_id, context_length=context_length
+    )
+    group_ids = torch.tensor([row[2] for row in rows], dtype=torch.long)
+    return left, right, target, group_ids
 
 
 def build_model(config, args):
@@ -151,11 +189,13 @@ def load_teacher(path: Path, *, tokenizer_sha256: str, device: torch.device):
 def forward_batch(
     tokenizer, teacher, merger, left_ids, right_ids, target_ids, *,
     pad_token_id, device, amp_enabled, temperature,
-    contrastive_weight, coverage_weight, commitment_weight, negative_bank=None,
+    contrastive_weight, coverage_weight, commitment_weight,
+    group_ids=None, negative_bank=None, negative_bank_groups=None,
 ):
     left_ids = left_ids.to(device, non_blocking=True)
     right_ids = right_ids.to(device, non_blocking=True)
     target_ids = target_ids.to(device, non_blocking=True)
+    group_ids = group_ids.to(device, non_blocking=True) if group_ids is not None else None
     left_mask = left_ids.ne(pad_token_id)
     right_mask = right_ids.ne(pad_token_id)
     target_mask = target_ids.ne(pad_token_id)
@@ -180,7 +220,10 @@ def forward_batch(
         )
         components = semantic_distillation_loss(
             quantized_output, teacher_tokens, target_mask,
-            temperature=temperature, negative_bank=negative_bank,
+            temperature=temperature,
+            negative_bank=negative_bank,
+            group_ids=group_ids,
+            negative_bank_groups=negative_bank_groups,
         )
         loss = (
             components["cosine_loss"]
@@ -209,9 +252,83 @@ def forward_batch(
         "coverage_similarity": components["coverage_similarity"],
         "student_pooled": components["student_pooled"].detach(),
         "teacher_pooled": components["teacher_pooled"],
+        "input_pooled": input_pooled.detach(),
         "input_mean_cosine": baseline_cosine.detach(),
         "commitment_loss": commitment.detach(),
     }
+
+
+def _multi_positive_loss(logits: torch.Tensor, positive_mask: torch.Tensor) -> torch.Tensor:
+    positive_mask = positive_mask.to(device=logits.device, dtype=torch.bool)
+    if torch.any(~positive_mask.any(dim=1)):
+        raise ValueError("each retrieval query must have at least one positive")
+    denominator = torch.logsumexp(logits, dim=1)
+    numerator = torch.logsumexp(
+        logits.masked_fill(~positive_mask, torch.finfo(logits.dtype).min), dim=1
+    )
+    return (denominator - numerator).mean()
+
+
+def compute_retrieval_metrics(
+    student_vectors: torch.Tensor,
+    teacher_vectors: torch.Tensor,
+    input_vectors: torch.Tensor,
+    group_ids: torch.Tensor,
+    *,
+    temperature: float,
+) -> dict[str, float]:
+    """Compute pair- and article-level retrieval plus a mean-pooling baseline."""
+    student = torch.nn.functional.normalize(student_vectors.float(), dim=-1)
+    teacher = torch.nn.functional.normalize(teacher_vectors.float(), dim=-1)
+    pooled_input = torch.nn.functional.normalize(input_vectors.float(), dim=-1)
+    groups = group_ids.to(dtype=torch.long)
+    count = student.shape[0]
+    if count == 0:
+        raise ValueError("retrieval metrics require at least one example")
+    similarities = student @ teacher.T
+    input_similarities = pooled_input @ teacher.T
+    labels = torch.arange(count)
+    positive_articles = groups[:, None].eq(groups[None, :])
+    max_k = min(10, count)
+    student_top = similarities.topk(max_k, dim=1).indices
+    input_top = input_similarities.topk(max_k, dim=1).indices
+
+    metrics = {}
+    for k in (1, 5, 10):
+        selected_k = min(k, max_k)
+        pair_hits = student_top[:, :selected_k].eq(labels[:, None]).any(dim=1)
+        article_hits = groups[student_top[:, :selected_k]].eq(groups[:, None]).any(dim=1)
+        input_pair_hits = input_top[:, :selected_k].eq(labels[:, None]).any(dim=1)
+        input_article_hits = groups[input_top[:, :selected_k]].eq(groups[:, None]).any(dim=1)
+        metrics[f"val_retrieval_recall@{k}"] = float(pair_hits.float().mean())
+        metrics[f"val_article_retrieval_recall@{k}"] = float(article_hits.float().mean())
+        metrics[f"val_input_retrieval_recall@{k}"] = float(input_pair_hits.float().mean())
+        metrics[f"val_input_article_retrieval_recall@{k}"] = float(
+            input_article_hits.float().mean()
+        )
+
+    scaled = similarities / temperature
+    scaled_input = input_similarities / temperature
+    metrics["val_global_contrastive_loss"] = float(
+        0.5 * (
+            torch.nn.functional.cross_entropy(scaled, labels)
+            + torch.nn.functional.cross_entropy(scaled.T, labels)
+        )
+    )
+    metrics["val_article_contrastive_loss"] = float(
+        0.5 * (
+            _multi_positive_loss(scaled, positive_articles)
+            + _multi_positive_loss(scaled.T, positive_articles.T)
+        )
+    )
+    metrics["val_input_article_contrastive_loss"] = float(
+        0.5 * (
+            _multi_positive_loss(scaled_input, positive_articles)
+            + _multi_positive_loss(scaled_input.T, positive_articles.T)
+        )
+    )
+    metrics["validation_articles"] = int(torch.unique(groups).numel())
+    return metrics
 
 
 @torch.no_grad()
@@ -222,7 +339,6 @@ def evaluate(
     merger.eval()
     teacher.eval()
     totals = {
-        "loss": 0.0,
         "semantic_cosine": 0.0,
         "coverage_similarity": 0.0,
         "input_mean_cosine": 0.0,
@@ -230,8 +346,10 @@ def evaluate(
     }
     student_vectors = []
     teacher_vectors = []
+    input_vectors = []
+    all_group_ids = []
     count = 0
-    for batch_index, (left_ids, right_ids, target_ids) in enumerate(loader):
+    for batch_index, (left_ids, right_ids, target_ids, group_ids) in enumerate(loader):
         if args.eval_batches and batch_index >= args.eval_batches:
             break
         result = forward_batch(
@@ -241,35 +359,45 @@ def evaluate(
             contrastive_weight=args.contrastive_weight,
             coverage_weight=args.coverage_weight,
             commitment_weight=args.commitment_weight,
+            group_ids=group_ids,
             negative_bank=None,
+            negative_bank_groups=None,
         )
         batch_size = result["student_pooled"].shape[0]
         for key in totals:
             totals[key] += float(result[key].item()) * batch_size
         student_vectors.append(result["student_pooled"].float().cpu())
         teacher_vectors.append(result["teacher_pooled"].float().cpu())
+        input_vectors.append(result["input_pooled"].float().cpu())
+        all_group_ids.append(group_ids.long().cpu())
         count += batch_size
 
     if count == 0:
         raise RuntimeError("validation split contains no eligible paired examples")
 
-    student = torch.nn.functional.normalize(torch.cat(student_vectors), dim=-1)
-    target = torch.nn.functional.normalize(torch.cat(teacher_vectors), dim=-1)
-    similarities = student @ target.T
-    max_k = min(10, count)
-    top_indices = similarities.topk(max_k, dim=1).indices
-    labels = torch.arange(count).unsqueeze(1)
-    hits = top_indices.eq(labels)
-    recalls = {
-        f"val_retrieval_recall@{k}": float(
-            hits[:, :min(k, max_k)].any(dim=1).float().mean()
-        )
-        for k in (1, 5, 10)
-    }
+    student = torch.cat(student_vectors)
+    target = torch.cat(teacher_vectors)
+    pooled_input = torch.cat(input_vectors)
+    groups = torch.cat(all_group_ids)
+    retrieval = compute_retrieval_metrics(
+        student, target, pooled_input, groups, temperature=args.temperature
+    )
+    semantic_cosine = totals["semantic_cosine"] / count
+    coverage_similarity = totals["coverage_similarity"] / count
+    commitment_loss = totals["commitment_loss"] / count
+    # Validation selects by a global, article-aware contrastive objective rather
+    # than the two-example in-batch loss used during each training microbatch.
+    validation_loss = (
+        (1.0 - semantic_cosine)
+        + args.contrastive_weight * retrieval["val_article_contrastive_loss"]
+        + args.coverage_weight * (1.0 - coverage_similarity)
+        + args.commitment_weight * commitment_loss
+    )
     return {
+        "val_loss": validation_loss,
         **{f"val_{key}": value / count for key, value in totals.items()},
-        **recalls,
-        "val_retrieval_accuracy": recalls["val_retrieval_recall@1"],
+        **retrieval,
+        "val_retrieval_accuracy": retrieval["val_retrieval_recall@1"],
         "validation_pairs": count,
     }
 
@@ -336,13 +464,13 @@ def main(argv=None):
     if teacher.config.embed_dim != tokenizer_config.embed_dim:
         raise RuntimeError("teacher and tokenizer embedding dimensions differ")
 
-    train_data = PackedSentenceChunkPairDataset(
+    train_data = ArticleAwarePairDataset(
         args.data_dir, "train", context_length=tokenizer_config.context_length
     )
-    validation_data = PackedSentenceChunkPairDataset(
+    validation_data = ArticleAwarePairDataset(
         args.data_dir, "validation", context_length=tokenizer_config.context_length
     )
-    collate = lambda rows: collate_sentence_pairs(
+    collate = lambda rows: collate_semantic_sentence_pairs(
         rows, pad_token_id=tokenizer_config.pad_token_id,
         context_length=tokenizer_config.context_length,
     )
@@ -359,6 +487,8 @@ def main(argv=None):
     print(
         f"[SEM v2] train_pairs={len(train_data):,} "
         f"validation_pairs={len(validation_data):,} "
+        f"train_articles={len(set(train_data.group_ids)):,} "
+        f"validation_articles={len(set(validation_data.group_ids)):,} "
         f"input={tokenizer_config.context_length}+{tokenizer_config.context_length} "
         f"output={tokenizer_config.context_length} dim={tokenizer_config.embed_dim}"
     )
@@ -440,7 +570,7 @@ def main(argv=None):
     queue = TeacherNegativeQueue(args.contrastive_queue_size, device)
     train_iter = iter(train_loader)
     metrics_path = args.run_dir / "metrics.jsonl"
-    best_loss = float("inf")
+    preview_best_loss = float("inf")
     merger.train()
 
     for step in range(1, args.steps + 1):
@@ -448,7 +578,7 @@ def main(argv=None):
         loss_sum = 0.0
         for _ in range(args.grad_accum_steps):
             try:
-                left_ids, right_ids, target_ids = next(train_iter)
+                left_ids, right_ids, target_ids, group_ids = next(train_iter)
             except StopIteration:
                 train_iter = iter(train_loader)
                 left_ids, right_ids, target_ids = next(train_iter)
@@ -460,10 +590,12 @@ def main(argv=None):
                 contrastive_weight=args.contrastive_weight,
                 coverage_weight=args.coverage_weight,
                 commitment_weight=args.commitment_weight,
-                negative_bank=queue.bank(),
+                group_ids=group_ids,
+                negative_bank=queue.bank()[0],
+                negative_bank_groups=queue.bank()[1],
             )
             (result["loss"] / args.grad_accum_steps).backward()
-            queue.enqueue(result["teacher_pooled"])
+            queue.enqueue(result["teacher_pooled"], group_ids)
             loss_sum += float(result["loss"].detach().item())
 
         grad_norm = torch.nn.utils.clip_grad_norm_(
@@ -491,11 +623,11 @@ def main(argv=None):
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
             print(json.dumps(record, ensure_ascii=False))
             validation_loss = float(metrics["val_loss"])
-            if validation_loss < best_loss:
-                best_loss = validation_loss
+            if validation_loss < preview_best_loss:
+                preview_best_loss = validation_loss
                 save_checkpoint(
-                    args.run_dir / "checkpoints" / "best.pt", merger,
-                    step=step, best_loss=best_loss, model_config=model_config,
+                    args.run_dir / "checkpoints" / "selection_candidate.pt", merger,
+                    step=step, best_loss=preview_best_loss, model_config=model_config,
                     tokenizer_sha256=tokenizer_sha256,
                     teacher_sha256=teacher_sha256,
                     teacher_checkpoint=args.teacher_checkpoint,
@@ -503,7 +635,7 @@ def main(argv=None):
                 )
             save_checkpoint(
                 args.run_dir / "checkpoints" / "latest.pt", merger,
-                step=step, best_loss=best_loss, model_config=model_config,
+                step=step, best_loss=preview_best_loss, model_config=model_config,
                 tokenizer_sha256=tokenizer_sha256,
                 teacher_sha256=teacher_sha256,
                 teacher_checkpoint=args.teacher_checkpoint,
@@ -511,6 +643,52 @@ def main(argv=None):
             )
             merger.train()
 
+    # Re-score the best short-validation candidate and final checkpoint on the
+    # complete validation set. Only this full pass is allowed to write best.pt.
+    selection_args = argparse.Namespace(**vars(args))
+    selection_args.eval_batches = 0
+    candidate_paths = [
+        args.run_dir / "checkpoints" / "selection_candidate.pt",
+        args.run_dir / "checkpoints" / "latest.pt",
+    ]
+    full_results = []
+    for candidate_path in candidate_paths:
+        checkpoint = torch.load(candidate_path, map_location="cpu", weights_only=True)
+        merger.load_state_dict(checkpoint["model"], strict=True)
+        full_metrics = evaluate(
+            tokenizer, teacher, merger, validation_loader,
+            device=device, pad_token_id=tokenizer_config.pad_token_id,
+            amp_enabled=amp_enabled, args=selection_args,
+        )
+        full_results.append({
+            "checkpoint": str(candidate_path),
+            "global_step": int(checkpoint["global_step"]),
+            "metrics": full_metrics,
+        })
+    selected = min(full_results, key=lambda row: row["metrics"]["val_loss"])
+    selected_checkpoint = torch.load(
+        selected["checkpoint"], map_location="cpu", weights_only=True
+    )
+    merger.load_state_dict(selected_checkpoint["model"], strict=True)
+    save_checkpoint(
+        args.run_dir / "checkpoints" / "best.pt", merger,
+        step=selected["global_step"],
+        best_loss=selected["metrics"]["val_loss"],
+        model_config=selected_checkpoint["model_config"],
+        tokenizer_sha256=tokenizer_sha256,
+        teacher_sha256=teacher_sha256,
+        teacher_checkpoint=args.teacher_checkpoint,
+        data_metadata=data_metadata, args=args,
+    )
+    selection_record = {
+        "event": "full_validation_checkpoint_selection",
+        "selected_checkpoint": "best.pt",
+        "selected_step": selected["global_step"],
+        "candidates": full_results,
+    }
+    with metrics_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(selection_record, ensure_ascii=False) + "\n")
+    print(json.dumps(selection_record, ensure_ascii=False, indent=2))
     print(f"completed SEM v2 training: {args.run_dir}")
     return 0
 
