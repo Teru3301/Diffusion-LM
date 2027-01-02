@@ -297,3 +297,31 @@ def test_preview_selection_score_tracks_semantic_and_retrieval_quality():
         "val_article_retrieval_recall@10": 0.97,
     }
     assert preview_selection_score(late) > preview_selection_score(early)
+
+
+def test_slot_compression_metrics_measure_both_halves_and_slot_usage():
+    from scripts.train_sem import (
+        compute_slot_compression_batch_stats,
+        finalize_slot_compression_metrics,
+    )
+
+    student = torch.eye(4).unsqueeze(0)
+    teacher = torch.cat((student, student), dim=1)
+    student_mask = torch.ones(1, 4, dtype=torch.bool)
+    teacher_mask = torch.ones(1, 8, dtype=torch.bool)
+    pq_indices = torch.tensor([[[0, 0], [1, 1], [0, 1], [1, 0]]])
+
+    stats = compute_slot_compression_batch_stats(
+        student, student_mask, teacher, teacher_mask, pq_indices,
+        codebook_size=4,
+    )
+    metrics = finalize_slot_compression_metrics(stats)
+
+    assert metrics["val_slot_teacher_to_memory_cosine"] == 1.0
+    assert metrics["val_slot_first_half_coverage_cosine"] == 1.0
+    assert metrics["val_slot_second_half_coverage_cosine"] == 1.0
+    assert metrics["val_slot_memory_to_teacher_cosine"] == 1.0
+    assert metrics["val_slot_mean_pairwise_cosine"] == 0.0
+    assert abs(metrics["val_slot_effective_count"] - 4.0) < 1e-5
+    assert metrics["val_slot_dead_fraction"] == 0.0
+    assert metrics["val_pq_codebook_utilization_mean"] == 0.5
