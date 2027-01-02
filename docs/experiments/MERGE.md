@@ -274,20 +274,70 @@ Draft PR: [#6 — Prototype Perceiver Merge for two full-length inputs](https://
 
 ### Обучение и диагностическое чтение
 
-Добавлен `scripts/train_merge_perceiver.py`. Он использует замороженный Fourier Channels tokenizer отдельно для каждого входа, чтобы получить два латентных потока. Тренировочная пара формируется из двух соседних строк sentence-level набора; каждый фрагмент ограничен исходным `context_length` (обычно 128), а целевой поток — их последовательная конкатенация длиной до `2 * context_length` (256).
+Добавлены `scripts/prepare_merge_sentences.py` и `scripts/train_merge_perceiver.py`.
 
-Merge обучается совместно с новым `MergeTextReadout`, который:
+**Подготовка примеров двухполноразмерного сжатия:**
+- Подготовщик теперь сохраняет рядом с каждой строкой sentence-level набора ID исходной статьи в `train.grp` / `validation.grp`.
+- `PackedSentenceChunkPairDataset` последовательно упаковывает предложения одной статьи в чанки не длиннее `context_length` (обычно 128 токенов). Граница статьи всегда завершает текущий чанк.
+- В качестве пары берутся два последовательных неперекрывающихся чанка **одной статьи**. Поэтому каждый вход может занимать все 128 позиций, а target — их конкатенацию до 256 токенов. Непарный последний чанк статьи отбрасывается.
+- Подготовленные ранее `.bin/.idx` без файлов `.grp` для новой реализации не подходят: набор нужно пересоздать с `--overwrite`.
+
+Два чанка независимо кодируются замороженным Fourier Channels tokenizer. Perceiver Merge читает до 256 латентных векторов и выдаёт 128. Затем выход Merge повторно проходит через те же замороженные Fourier PQ codebooks через `tokenizer.quantize_latents`; это проверяет совместимость выходного `S` с выбранным tokenizer/PQ интерфейсом. Для градиента используется straight-through путь, а EMA codebooks остаются в eval и не обновляются. В loss включается commitment term.
+
+Новый `MergeTextReadout`:
 - принимает сжатые 128 латентов;
 - использует bidirectional output queries и cross-attention к Merge memory;
-- выдаёт до 256 token logits и обучается восстанавливать оба исходных фрагмента в исходном порядке.
+- выдаёт до 256 token logits и обучается восстанавливать оба исходных чанка в исходном порядке.
 
-Во время validation считается также direct-concat control, который передаёт readout исходные до 256 латентов без сжатия. Это позволяет различать потерю информации самим Merge и недостаточность/сложность диагностического readout. Readout не является Diffusion Decoder CDLM и не должен интерпретироваться как его реализация.
+Во время training используется также direct-concat control: тот же readout получает исходные до 256 деквантизированных латентов без сжатия. Контрольная CE добавляется с отдельным весом (по умолчанию 0.25), чтобы обучить readout работать и с полным потоком; этот loss не проходит через Merge. Validation отдельно сообщает CE/token accuracy/exact-sequence accuracy для Merge и direct-concat. Разница показывает цену bottleneck относительно несжатого контрольного пути. Readout не является Diffusion Decoder CDLM и не должен интерпретироваться как его реализация.
+
+**Команды запуска (каждый новый терминал активирует `.venv`):**
+
+Пересоздать sentence dataset с article group IDs:
+
+~~~bash
+source .venv/bin/activate
+python scripts/prepare_merge_sentences.py \\
+  --source-data-dir data/ncm-wikipedia-ru-128 \\
+  --output-dir data/merge-sentences-128 \\
+  --overwrite
+~~~
+
+В новом терминале запустить GPU-пилот:
+
+~~~bash
+source .venv/bin/activate
+python scripts/train_merge_perceiver.py \\
+  --tokenizer-checkpoint runs/fourier-channels/stage2/checkpoints/best.pt \\
+  --tokenizer-dir data/ncm-wikipedia-ru-128 \\
+  --data-dir data/merge-sentences-128 \\
+  --run-dir runs/merge-perceiver-256 \\
+  --device cuda --amp bf16 \\
+  --batch-size 2 --grad-accum-steps 4 \\
+  --steps 2000 --warmup-steps 100 \\
+  --eval-steps 200 --eval-batches 32 \\
+  --learning-rate 3e-4 --seed 42
+~~~
+
+После обучения, в новом терминале выполнить полную validation:
+
+~~~bash
+source .venv/bin/activate
+python scripts/train_merge_perceiver.py \\
+  --tokenizer-checkpoint runs/fourier-channels/stage2/checkpoints/best.pt \\
+  --tokenizer-dir data/ncm-wikipedia-ru-128 \\
+  --data-dir data/merge-sentences-128 \\
+  --eval-only --checkpoint runs/merge-perceiver-256/checkpoints/best.pt \\
+  --device cuda --amp bf16 --batch-size 2 --eval-batches 0
+~~~
+
+Если BF16 недоступен в текущем окружении, использовать `--amp none`. Эти команды — исходный пилотный конфиг, а не утверждение, что обучение уже запускалось или что параметры оптимальны.
 
 ### Ограничения текущего кандидата
 
 - Тренировочная цель пока строже исходной семантической цели: exact token reconstruction двух фрагментов. Хорошая reconstruction будет аргументом в пользу сохранности информации; плохая метрика сама по себе ещё не докажет, что семантическое слияние невозможно.
 - Новый readout обучается вместе с Merge и может выучивать языковые priors. Поэтому необходим direct-concat control и, при интерпретации метрик, проверка зависимости предсказаний от обоих входов.
-- Sentence-level файл хранит порядок предложений, но не явные article IDs на каждой строке; при pairing соседних строк некоторые пары на границах статей могут оказаться несвязанными. Для чистого corpus-level эксперимента стоит добавить явные групповые IDs в подготовку данных.
+- Pairing теперь ограничен одной статьёй через явные `.grp` IDs; подготовленные старые данные без этих файлов нужно пересоздать. Разбиение train/validation по статьям выполняется до упаковки, поэтому фрагменты одной статьи не перетекают между split.
 - Unit-тесты проверяют форму, маршрутизацию масок, влияние обоих входов, чувствительность к порядку, градиенты и возможность readout выдать 256 позиций. Они не проверяют семантическое качество, convergence или GPU memory.
 - GPU обучение и оценка на пользовательском окружении не выполнялись.
 
