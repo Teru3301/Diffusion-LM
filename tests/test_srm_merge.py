@@ -4,7 +4,7 @@ import torch
 from cdlm.merge.srm import StreamingRecurrentMemoryMerge
 
 
-def tiny_merge():
+def tiny_merge(*, allow_untrained_overflow=False):
     return StreamingRecurrentMemoryMerge(
         embed_dim=32,
         slots=8,
@@ -16,6 +16,7 @@ def tiny_merge():
         ffn_multiplier=2,
         dropout=0.0,
         random_seed=7,
+        allow_untrained_overflow=allow_untrained_overflow,
     )
 
 
@@ -92,7 +93,7 @@ def test_srm_merge_is_order_sensitive():
 
 def test_overflow_path_is_fixed_size_finite_and_trainable():
     torch.manual_seed(14)
-    model = tiny_merge()
+    model = tiny_merge(allow_untrained_overflow=True)
     memory = torch.randn(2, 8, 32)
     chunk = torch.randn(2, 8, 32)
     memory_mask = torch.tensor([
@@ -123,7 +124,7 @@ def test_overflow_path_is_fixed_size_finite_and_trainable():
 
 def test_mixed_batch_routes_rows_independently():
     torch.manual_seed(15)
-    model = tiny_merge().eval()
+    model = tiny_merge(allow_untrained_overflow=True).eval()
     memory = torch.randn(2, 8, 32)
     chunk = torch.randn(2, 8, 32)
     memory_mask = torch.tensor([
@@ -141,6 +142,17 @@ def test_mixed_batch_routes_rows_independently():
     assert torch.equal(result.memory[0, :5], expected_first)
     assert not result.valid_mask[0, 5:].any()
     assert result.valid_mask[1].all()
+
+
+def test_untrained_overflow_is_rejected_by_default():
+    model = tiny_merge().eval()
+    memory = torch.randn(1, 8, 32)
+    chunk = torch.randn(1, 8, 32)
+    memory_mask = torch.tensor([[True, True, True, True, True, True, False, False]])
+    chunk_mask = torch.tensor([[True, True, True, True, True, False, False, False]])
+
+    with pytest.raises(RuntimeError, match="overflow compression is an untrained"):
+        model(memory, chunk, memory_mask, chunk_mask)
 
 
 def test_srm_merge_rejects_empty_inputs():
