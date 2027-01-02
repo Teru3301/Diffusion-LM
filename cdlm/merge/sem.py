@@ -133,23 +133,29 @@ def semantic_distillation_loss(
     else:
         positive_mask = group_ids[:, None].eq(group_ids[None, :])
 
-    contrastive_terms = []
+    forward_logits = (student_global @ teacher_global.transpose(0, 1)) / temperature
     if batch_size > 1:
-        logits = (student_global @ teacher_global.transpose(0, 1)) / temperature
-        reverse_logits = (teacher_global @ student_global.transpose(0, 1)) / temperature
-        contrastive_terms.append(
-            _multi_positive_contrastive_loss(logits, positive_mask)
+        forward_loss = _multi_positive_contrastive_loss(
+            forward_logits, positive_mask
         )
-        contrastive_terms.append(
-            _multi_positive_contrastive_loss(reverse_logits, positive_mask.transpose(0, 1))
+        reverse_logits = (
+            teacher_global @ student_global.transpose(0, 1)
+        ) / temperature
+        reverse_loss = _multi_positive_contrastive_loss(
+            reverse_logits, positive_mask.transpose(0, 1)
         )
+    else:
+        forward_loss = None
+        reverse_loss = None
 
-    if negative_bank is not None and negative_bank.numel():
-        bank = F.normalize(negative_bank.detach().to(student_global.device).float(), dim=-1)
+    has_queue_negatives = negative_bank is not None and negative_bank.numel() > 0
+    if has_queue_negatives:
+        bank = F.normalize(
+            negative_bank.detach().to(student_global.device).float(), dim=-1
+        )
         if bank.ndim != 2 or bank.shape[-1] != student_global.shape[-1]:
             raise ValueError("negative_bank must have shape [N, D]")
         bank_logits = (student_global @ bank.transpose(0, 1)) / temperature
-        bank_positive = torch.zeros_like(bank_logits, dtype=torch.bool)
         if group_ids is not None and negative_bank_groups is not None:
             bank_groups = negative_bank_groups.to(
                 device=student_global.device, dtype=torch.long
@@ -160,16 +166,23 @@ def semantic_distillation_loss(
             bank_logits = bank_logits.masked_fill(
                 same_article, torch.finfo(bank_logits.dtype).min
             )
-        forward_logits = torch.cat((logits if batch_size > 1 else (
-            student_global @ teacher_global.transpose(0, 1)
-        ) / temperature, bank_logits), dim=1)
-        forward_positive = torch.cat((positive_mask, bank_positive), dim=1)
-        contrastive_terms.append(
-            _multi_positive_contrastive_loss(forward_logits, forward_positive)
+        forward_logits = torch.cat((forward_logits, bank_logits), dim=1)
+    forward_positive = torch.cat(
+        (positive_mask, torch.zeros(
+            (batch_size, forward_logits.shape[1] - batch_size),
+            device=student_global.device, dtype=torch.bool,
+        )),
+        dim=1,
+    )
+    if batch_size > 1:
+        queued_forward_loss = _multi_positive_contrastive_loss(
+            forward_logits, forward_positive
         )
-
-    if contrastive_terms:
-        contrastive = torch.stack(contrastive_terms).mean()
+        contrastive = 0.5 * (queued_forward_loss + reverse_loss)
+    elif has_queue_negatives:
+        contrastive = _multi_positive_contrastive_loss(
+            forward_logits, forward_positive
+        )
     else:
         contrastive = cosine.detach() * 0.0
 
