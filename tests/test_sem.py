@@ -311,9 +311,13 @@ def test_slot_compression_metrics_measure_both_halves_and_slot_usage():
     teacher_mask = torch.ones(1, 8, dtype=torch.bool)
     pq_indices = torch.tensor([[[0, 0], [1, 1], [0, 1], [1, 0]]])
 
+    source_pq_indices = pq_indices.repeat(1, 2, 1)
     stats = compute_slot_compression_batch_stats(
         student, student_mask, teacher, teacher_mask, pq_indices,
         codebook_size=4,
+        source_slots=teacher,
+        source_mask=torch.ones(1, 8, dtype=torch.bool),
+        source_pq_indices=source_pq_indices,
     )
     metrics = finalize_slot_compression_metrics(stats)
 
@@ -322,6 +326,42 @@ def test_slot_compression_metrics_measure_both_halves_and_slot_usage():
     assert metrics["val_slot_second_half_coverage_cosine"] == 1.0
     assert metrics["val_slot_memory_to_teacher_cosine"] == 1.0
     assert metrics["val_slot_mean_pairwise_cosine"] == 0.0
-    assert abs(metrics["val_slot_effective_count"] - 4.0) < 1e-5
-    assert metrics["val_slot_dead_fraction"] == 0.0
+    assert abs(metrics["val_slot_effective_count_per_example"] - 4.0) < 1e-5
+    assert metrics["val_slot_dead_fraction_per_example"] == 0.0
     assert metrics["val_pq_codebook_utilization_mean"] == 0.5
+    assert metrics["val_source_pq_codebook_utilization_mean"] == 0.5
+    assert metrics["val_slot_source_teacher_to_memory_cosine"] == 1.0
+
+
+def test_slot_usage_is_measured_per_example_not_hidden_by_dataset_aggregation():
+    from scripts.train_sem import (
+        compute_slot_compression_batch_stats,
+        finalize_slot_compression_metrics,
+    )
+
+    student = torch.eye(4).unsqueeze(0).repeat(2, 1, 1)
+    teacher = torch.zeros(2, 8, 4)
+    teacher[0, :, 0] = 1.0
+    teacher[1, :, 1] = 1.0
+    source = torch.eye(4).repeat(2, 2, 1)
+    student_mask = torch.ones(2, 4, dtype=torch.bool)
+    teacher_mask = torch.ones(2, 8, dtype=torch.bool)
+    source_mask = torch.ones(2, 8, dtype=torch.bool)
+    output_codes = torch.zeros(2, 4, 2, dtype=torch.long)
+    source_codes = torch.zeros(2, 8, 2, dtype=torch.long)
+
+    stats = compute_slot_compression_batch_stats(
+        student, student_mask, teacher, teacher_mask, output_codes,
+        codebook_size=4,
+        source_slots=source,
+        source_mask=source_mask,
+        source_pq_indices=source_codes,
+    )
+    metrics = finalize_slot_compression_metrics(stats)
+
+    # Every sample uses only one of four output slots, even though the
+    # aggregate over two examples would make two slots appear active.
+    assert abs(metrics["val_slot_effective_count_per_example"] - 1.0) < 1e-5
+    assert abs(metrics["val_slot_dead_fraction_per_example"] - 0.75) < 1e-5
+    assert metrics["val_slot_global_effective_count"] > 1.0
+    assert metrics["val_slot_global_dead_fraction"] == 0.5
