@@ -196,3 +196,104 @@ def test_retrieval_metrics_separate_pair_from_article_matches():
     assert metrics["val_input_article_retrieval_recall@1"] == 1.0
     assert metrics["val_article_contrastive_loss"] < metrics["val_global_contrastive_loss"]
 
+
+def _checkpoint_metrics(
+    *, semantic, coverage, pair1, pair5, pair10, article1, article5,
+    article10, global_loss, article_loss, commitment,
+):
+    return {
+        "val_semantic_cosine": semantic,
+        "val_coverage_similarity": coverage,
+        "val_retrieval_recall@1": pair1,
+        "val_retrieval_recall@5": pair5,
+        "val_retrieval_recall@10": pair10,
+        "val_article_retrieval_recall@1": article1,
+        "val_article_retrieval_recall@5": article5,
+        "val_article_retrieval_recall@10": article10,
+        "val_global_contrastive_loss": global_loss,
+        "val_article_contrastive_loss": article_loss,
+        "val_commitment_loss": commitment,
+    }
+
+
+def test_full_validation_selection_prefers_semantic_retrieval_over_small_commitment():
+    from scripts.train_sem import choose_full_validation_candidate
+
+    early = {
+        "checkpoint": "early.pt",
+        "global_step": 200,
+        "metrics": _checkpoint_metrics(
+            semantic=0.381, coverage=0.295, pair1=0.0024, pair5=0.0098,
+            pair10=0.0196, article1=0.0128, article5=0.0406,
+            article10=0.0759, global_loss=8.034, article_loss=6.130,
+            commitment=1.078,
+        ),
+    }
+    late = {
+        "checkpoint": "late.pt",
+        "global_step": 2000,
+        "metrics": _checkpoint_metrics(
+            semantic=0.488, coverage=0.295, pair1=0.0050, pair5=0.0279,
+            pair10=0.0460, article1=0.0199, article5=0.0827,
+            article10=0.1296, global_loss=7.992, article_loss=6.100,
+            commitment=1.907,
+        ),
+    }
+
+    selected, scored = choose_full_validation_candidate([early, late])
+    assert selected["checkpoint"] == "late.pt"
+    assert selected["selection_score"] > 0.5
+    assert scored[0]["selection_score"] < scored[1]["selection_score"]
+
+
+def test_full_validation_selection_is_independent_of_candidate_order():
+    from scripts.train_sem import choose_full_validation_candidate
+
+    early = {
+        "checkpoint": "early.pt",
+        "global_step": 200,
+        "metrics": _checkpoint_metrics(
+            semantic=0.38, coverage=0.28, pair1=0.001, pair5=0.01,
+            pair10=0.02, article1=0.01, article5=0.04, article10=0.07,
+            global_loss=8.1, article_loss=6.2, commitment=1.0,
+        ),
+    }
+    late = {
+        "checkpoint": "late.pt",
+        "global_step": 2000,
+        "metrics": _checkpoint_metrics(
+            semantic=0.49, coverage=0.30, pair1=0.005, pair5=0.03,
+            pair10=0.05, article1=0.02, article5=0.08, article10=0.13,
+            global_loss=8.0, article_loss=6.1, commitment=1.9,
+        ),
+    }
+    selected_forward, _ = choose_full_validation_candidate([early, late])
+    selected_reverse, _ = choose_full_validation_candidate([late, early])
+    assert selected_forward["checkpoint"] == "late.pt"
+    assert selected_reverse["checkpoint"] == "late.pt"
+
+
+def test_preview_selection_score_tracks_semantic_and_retrieval_quality():
+    from scripts.train_sem import preview_selection_score
+
+    early = {
+        "val_semantic_cosine": 0.38,
+        "val_coverage_similarity": 0.29,
+        "val_retrieval_recall@1": 0.06,
+        "val_retrieval_recall@5": 0.34,
+        "val_retrieval_recall@10": 0.50,
+        "val_article_retrieval_recall@1": 0.26,
+        "val_article_retrieval_recall@5": 0.78,
+        "val_article_retrieval_recall@10": 0.86,
+    }
+    late = {
+        "val_semantic_cosine": 0.49,
+        "val_coverage_similarity": 0.30,
+        "val_retrieval_recall@1": 0.22,
+        "val_retrieval_recall@5": 0.55,
+        "val_retrieval_recall@10": 0.78,
+        "val_article_retrieval_recall@1": 0.47,
+        "val_article_retrieval_recall@5": 0.91,
+        "val_article_retrieval_recall@10": 0.97,
+    }
+    assert preview_selection_score(late) > preview_selection_score(early)
