@@ -30,7 +30,6 @@ from scripts.train_merge_perceiver import (
     collate_sentence_pairs,
     load_frozen_tokenizer,
 )
-from scripts.train_sem_teacher import sha256_file
 
 
 def parse_args(argv=None):
