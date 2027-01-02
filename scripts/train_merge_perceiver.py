@@ -39,23 +39,32 @@ from cdlm.ncm_tokenizer.fourier import FourierTokenizer
 def pack_sentence_row_indices(
     lengths: list[int],
     context_length: int,
+    group_ids: list[int] | None = None,
 ) -> list[list[int]]:
-    """Greedily pack adjacent sentence rows into near-full fixed-size chunks."""
+    """Pack adjacent sentence rows without crossing article boundaries."""
     if context_length <= 0:
         raise ValueError("context_length must be positive")
+    if group_ids is not None and len(group_ids) != len(lengths):
+        raise ValueError("group_ids must contain one ID per sentence row")
     chunks: list[list[int]] = []
     current: list[int] = []
     current_length = 0
+    current_group: int | None = None
     for row_index, length in enumerate(lengths):
         if length <= 0 or length > context_length:
             raise ValueError(
                 f"sentence row {row_index} has invalid length {length} "
                 f"for context_length={context_length}"
             )
-        if current and current_length + length > context_length:
+        group = int(group_ids[row_index]) if group_ids is not None else 0
+        group_changed = bool(current) and group != current_group
+        budget_exceeded = bool(current) and current_length + length > context_length
+        if group_changed or budget_exceeded:
             chunks.append(current)
             current = []
             current_length = 0
+        if not current:
+            current_group = group
         current.append(row_index)
         current_length += length
     if current:
@@ -81,23 +90,39 @@ class PackedSentenceChunkPairDataset(Dataset):
         context_length: int,
     ) -> None:
         self.sentences = SentenceSequenceDataset(data_dir, split)
-        lengths = [int(self.sentences.index[i, 1]) for i in range(len(self.sentences))]
-        self.chunks = pack_sentence_row_indices(lengths, context_length)
-        self.pair_count = len(self.chunks) // 2
-        if self.pair_count == 0:
+        if self.sentences.group_ids is None:
             raise RuntimeError(
-                f"{split} split does not contain two packed chunks; "
-                "need at least 2 * context_length sentence tokens"
+                f"{split} sentence dataset has no article group IDs; "
+                "rebuild it with scripts/prepare_merge_sentences.py --overwrite"
             )
-        # Drop a final unpaired chunk so every example has two ordered sides.
-        self.chunks = self.chunks[: 2 * self.pair_count]
+        lengths = [int(self.sentences.index[i, 1]) for i in range(len(self.sentences))]
+        groups = [int(value) for value in self.sentences.group_ids]
+        chunks = pack_sentence_row_indices(lengths, context_length, groups)
+
+        chunks_by_group: dict[int, list[list[int]]] = {}
+        for rows in chunks:
+            group = groups[rows[0]]
+            chunks_by_group.setdefault(group, []).append(rows)
+        self.pairs: list[tuple[list[int], list[int]]] = []
+        for group_chunks in chunks_by_group.values():
+            # Pair sequential, non-overlapping chunks within the same article.
+            for chunk_index in range(0, len(group_chunks) - 1, 2):
+                self.pairs.append(
+                    (group_chunks[chunk_index], group_chunks[chunk_index + 1])
+                )
+        if not self.pairs:
+            raise RuntimeError(
+                f"{split} split does not contain two packed chunks from one article; "
+                "need longer articles or more source data"
+            )
 
     def __len__(self) -> int:
-        return self.pair_count
+        return len(self.pairs)
 
     def __getitem__(self, index: int):
-        left_rows = [self.sentences[row] for row in self.chunks[2 * index]]
-        right_rows = [self.sentences[row] for row in self.chunks[2 * index + 1]]
+        left_indices, right_indices = self.pairs[index]
+        left_rows = [self.sentences[row] for row in left_indices]
+        right_rows = [self.sentences[row] for row in right_indices]
         left = torch.cat(left_rows, dim=0)
         right = torch.cat(right_rows, dim=0)
         return left, right
