@@ -258,7 +258,8 @@ class StreamingRecurrentMemoryMerge(nn.Module):
             raise ValueError("each example must contain non-empty memory and chunk")
         if torch.any(memory_lengths + chunk_lengths > self.max_stream_length):
             raise ValueError("packed stream exceeds the configured maximum length")
-        has_overflow = torch.any(memory_lengths + chunk_lengths > self.slots)
+        overflow_rows = memory_lengths + chunk_lengths > self.slots
+        has_overflow = bool(overflow_rows.any().item())
         if has_overflow and not self.allow_untrained_overflow:
             raise RuntimeError(
                 "overflow compression is an untrained research path; "
@@ -283,6 +284,24 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         )
         clock = self.clock_table.to(device=memory.device).unsqueeze(0).expand(batch, -1, -1)
 
+        # Separate order-sensitive Householder tracking channel.
+        tracking_state = tracking.float()
+        directions = F.normalize(F.linear(stream, self.tracking_axis), dim=-1, eps=1e-6)
+        strengths = 2.0 * torch.sigmoid(self.tracking_strength(stream).float())
+        for step in range(self.max_stream_length):
+            valid_step = active[:, step].unsqueeze(-1)
+            direction = directions[:, step]
+            projection = (direction * tracking_state).sum(dim=-1, keepdim=True)
+            candidate = tracking_state - strengths[:, step] * direction * projection
+            tracking_state = torch.where(valid_step, candidate, tracking_state)
+
+        copy_base = raw_stream[:, : self.slots].masked_fill(
+            ~output_mask.unsqueeze(-1), 0.0
+        )
+        if not has_overflow:
+            # Do not even execute the trainable associative reader on Stage A.
+            return SRMMergeOutput(copy_base, output_mask, tracking_state)
+
         # Fixed content/time writes into an associative memory.
         key_raw = (
             F.linear(stream, self.key_input)
@@ -303,17 +322,6 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         future_decay = torch.exp(final_log_retention - cumulative_log_retention)
         key_weights = keys * future_decay * active_float
         associative_memory = torch.einsum("btk,btv->bkv", key_weights, values)
-
-        # Separate order-sensitive Householder tracking channel.
-        tracking_state = tracking.float()
-        directions = F.normalize(F.linear(stream, self.tracking_axis), dim=-1, eps=1e-6)
-        strengths = 2.0 * torch.sigmoid(self.tracking_strength(stream).float())
-        for step in range(self.max_stream_length):
-            valid_step = active[:, step].unsqueeze(-1)
-            direction = directions[:, step]
-            projection = (direction * tracking_state).sum(dim=-1, keepdim=True)
-            candidate = tracking_state - strengths[:, step] * direction * projection
-            tracking_state = torch.where(valid_step, candidate, tracking_state)
 
         # The SRM reader produces a proposal, not the entire output by default.
         # Slot/time queries let it reason over the full ordered stream.
@@ -343,10 +351,7 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         # Hard routing between two distinct contracts:
         #   * fits: exact ordered copy, independent of all learned parameters;
         #   * overflow: learned fixed-budget associative compression.
-        copy_base = raw_stream[:, : self.slots].masked_fill(
-            ~output_mask.unsqueeze(-1), 0.0
-        )
-        overflow = (total_lengths > self.slots).view(batch, 1, 1)
+        overflow = overflow_rows.view(batch, 1, 1)
         output = torch.where(overflow, proposal, copy_base)
         output = output.masked_fill(~output_mask.unsqueeze(-1), 0.0)
         return SRMMergeOutput(output, output_mask, tracking_state)
