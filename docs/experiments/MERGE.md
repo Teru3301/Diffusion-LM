@@ -153,3 +153,36 @@ python scripts/train_merge_srm.py \
 Validation выводит CE, token/exact-sequence accuracy, cosine latent alignment и full-context baseline CE/accuracy/exact accuracy для тех же полных предложений без Merge. num-examples печатает reference и merge prediction для ручной проверки. Все результаты и конфигурация сохраняются в runs/merge-srm-stage-a/.
 
 **Статус проверки:** CPU unit/compile CI пройден. Ассистент не выполнял локальную подготовку предложений, GPU обучение или полную оценку; этих результатов пока нет. Поэтому Merge Stage A **ещё не считается экспериментально пройденным**. Пользователь должен запустить команды, предоставить metrics.jsonl, полную validation и примеры реконструкций. Этапы B/C/D остаются выключенными до обсуждения и приёмки результатов A.
+
+
+## Диагностика первого прототипа и copy-preserving rewrite (2027-01-02)
+
+### Результат исходного Stage A v1
+
+Пользователь запустил 2 000 шагов обучения старого SRM Merge на GPU. Результат не принят:
+- На validation в конце обучения (32 batch) CE = 14.847065, token accuracy = 0%, exact-sequence accuracy = 0%; full-context CE = 0.000003.
+- Дополнительная оценка checkpoint на 4 batch / 8 предложениях: CE = 14.433606, token accuracy = 1.587%, exact-sequence accuracy = 0%. Несколько выдач были пустыми, остальные содержали повторяющиеся или не связанные с эталоном слова.
+- На тех же 8 примерах full-context baseline дал CE = 1.0599e-6 и 100% token/exact accuracy.
+- Отдельный диагностический контроль прямой конкатенации двух независимо закодированных Fourier Channels латентов дал CE = 0.000005 и 100% token accuracy на 378 токенах; full-context контроль на том же небольшом наборе — CE = 0.000001 и 100%.
+
+Интерпретация: Stage-A pair encoding и frozen Fourier decoder способны работать совместно без обучаемого Merge. Провал локализован в старом пути SRM: он заменял последовательность исходных латентов обучаемым associative readout вместо сохранения доступного порядка и содержимого. Эти наблюдения не доказывают, что SRM в целом непригоден; они опровергают конкретную v1 реализацию.
+
+### Copy-preserving Stage A v2
+
+Кодовая ветка: `dev/merge-srm-stage-a-fix`  
+База: `dev/merge-srm-stage-a` на `67621e66d684b66c99642dd2ebb5a9fa4e6ed8bf`  
+Реализация: `378bfc2306f2f4c985473a1fd0f52aa1c3dfb1d5`
+
+Изменения:
+- Входные латенты сначала упаковываются без role embeddings в исходном временном порядке.
+- Если суммарная длина не превышает фиксированное число slots, базовый выход — точная ordered copy конкатенации.
+- SRM associative reader, time/content addressing и tracking channel сохраняются, но их выход становится residual proposal.
+- Финальная residual projection инициализируется нулём. Поэтому при старте обучения короткий stream не разрушается; модель может учить поправки, не теряя исходный путь.
+- При переполнении фиксированного бюджета slots associative proposal используется как базовое сжатое состояние; residual branch может его уточнять. Это отдельный режим и ещё не считается проверенным для D.
+- Evaluation теперь дополнительно считает concat baseline (CE, token accuracy, exact-sequence accuracy) и выводит его текст рядом с Merge prediction.
+- Checkpoint получает новую метку `srm_merge_stage_a_v2`; v1 checkpoint архитектурно несовместим. Для v2 использовать новый run directory и не перезаписывать `runs/merge-srm-stage-a`.
+
+Добавлены тесты точного упорядоченного copy при инициализации, обучаемой residual-поправки, градиентного пути в SRM reader/retention/tracking и режима переполнения.
+
+**Статус:** реализация v2 закоммичена. GitHub Actions для v2 запущен; пока не зафиксирован успешный результат CPU CI, GPU пилот не начинать. Даже после CI Stage A остаётся экспериментально открытым до пользовательского GPU-пилота и полной validation. B/C/D выключены.
+
