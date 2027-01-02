@@ -365,3 +365,5 @@ def test_slot_usage_is_measured_per_example_not_hidden_by_dataset_aggregation():
     assert abs(metrics["val_slot_dead_fraction_per_example"] - 0.75) < 1e-5
     assert metrics["val_slot_global_effective_count"] > 1.0
     assert metrics["val_slot_global_dead_fraction"] == 0.5
+
+# Keep the latest slot-usage diagnostics covered by CPU-only CI.
