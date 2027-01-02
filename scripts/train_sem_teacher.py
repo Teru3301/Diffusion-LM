@@ -39,6 +39,8 @@ def parse_args(argv=None):
     parser.add_argument("--tokenizer-dir", type=Path, default=Path("data/ncm-wikipedia-ru-128"))
     parser.add_argument("--data-dir", type=Path, default=Path("data/merge-sentences-128"))
     parser.add_argument("--run-dir", type=Path, default=Path("runs/sem-teacher-256-v2"))
+    parser.add_argument("--checkpoint", type=Path, default=None)
+    parser.add_argument("--eval-only", action="store_true")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--amp", choices=("none", "bf16"), default="bf16")
     parser.add_argument("--batch-size", type=int, default=2)
@@ -59,6 +61,10 @@ def parse_args(argv=None):
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
+    if args.eval_only and args.checkpoint is None:
+        parser.error("--eval-only requires --checkpoint")
+    if not args.eval_only and args.checkpoint is not None:
+        parser.error("--checkpoint is only used with --eval-only")
     for name in (
         "batch_size", "grad_accum_steps", "steps", "eval_steps",
         "num_layers", "num_heads", "ffn_multiplier",
@@ -256,6 +262,32 @@ def main(argv=None):
         f"dim={teacher.config.embed_dim} layers={teacher.config.num_layers}"
     )
 
+    special_ids = (
+        tokenizer_config.pad_token_id,
+        int(data_metadata["token_ids"]["[BOS]"]),
+        int(data_metadata["token_ids"]["[EOS]"]),
+    )
+    if args.eval_only:
+        checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+        if checkpoint.get("stage") != "sem_contextual_teacher_v1":
+            raise RuntimeError("checkpoint is not a SEM contextual teacher")
+        if checkpoint.get("tokenizer_checkpoint_sha256") != tokenizer_sha256:
+            raise RuntimeError("teacher checkpoint uses a different tokenizer checkpoint")
+        teacher = ContextualTeacher.from_checkpoint(checkpoint).to(device).eval()
+        metrics = evaluate(
+            teacher, validation_loader, device=device,
+            pad_id=special_ids[0], bos_id=special_ids[1], eos_id=special_ids[2],
+            amp_enabled=amp_enabled, args=args,
+        )
+        print(json.dumps({
+            "event": "sem_teacher_evaluation",
+            "checkpoint": str(args.checkpoint),
+            "device": str(device),
+            "amp_bf16": amp_enabled,
+            "metrics": metrics,
+        }, ensure_ascii=False, indent=2))
+        return 0
+
     args.run_dir.mkdir(parents=True, exist_ok=True)
     if any(args.run_dir.iterdir()):
         raise SystemExit(f"run directory is not empty: {args.run_dir}")
@@ -291,11 +323,6 @@ def main(argv=None):
     train_iter = iter(train_loader)
     metrics_path = args.run_dir / "metrics.jsonl"
     best_loss = float("inf")
-    special_ids = (
-        tokenizer_config.pad_token_id,
-        int(data_metadata["token_ids"]["[BOS]"]),
-        int(data_metadata["token_ids"]["[EOS]"]),
-    )
     teacher.train()
 
     for step in range(1, args.steps + 1):
