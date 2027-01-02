@@ -51,6 +51,19 @@ class SentenceSequenceDataset(Dataset):
         token_count = token_bytes // np.dtype(np.int32).itemsize
         self.tokens = np.memmap(tokens_path, mode="r", dtype=np.int32, shape=(token_count,))
 
+        # Optional for older datasets; the Perceiver Merge trainer requires
+        # these per-sentence article IDs so chunks never cross document edges.
+        group_path = root / f"{split}.grp"
+        self.group_ids = None
+        if group_path.is_file():
+            group_bytes = group_path.stat().st_size
+            expected_bytes = count * np.dtype(np.int64).itemsize
+            if group_bytes != expected_bytes:
+                raise RuntimeError(f"invalid sentence group index file: {group_path}")
+            self.group_ids = np.memmap(
+                group_path, mode="r", dtype=np.int64, shape=(count,)
+            )
+
     def __len__(self) -> int:
         return int(self.index.shape[0])
 
