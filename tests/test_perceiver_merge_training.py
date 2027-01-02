@@ -17,9 +17,9 @@ def test_sentence_rows_are_packed_into_near_full_context_chunks():
         context_length=128,
     )
 
-    assert chunks == [[0, 1], [2, 3], [4, 5, 6]]
+    assert chunks == [[0, 1], [2, 3], [4, 5], [6]]
     assert [sum([64, 64, 64, 64, 64, 64, 20][i] for i in rows) for rows in chunks] == [
-        128, 128, 104
+        128, 128, 128, 20
     ]
 
 
