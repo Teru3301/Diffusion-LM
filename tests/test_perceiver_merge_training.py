@@ -7,7 +7,27 @@ from scripts.train_merge_perceiver import (
     build_concat_baseline,
     collate_sentence_pairs,
     forward_batch,
+    pack_sentence_row_indices,
 )
+
+def test_sentence_rows_are_packed_into_near_full_context_chunks():
+    chunks = pack_sentence_row_indices(
+        [64, 64, 64, 64, 64, 64, 20],
+        context_length=128,
+    )
+
+    assert chunks == [[0, 1], [2, 3], [4, 5, 6]]
+    assert [sum([64, 64, 64, 64, 64, 64, 20][i] for i in rows) for rows in chunks] == [
+        128, 128, 104
+    ]
+
+
+def test_sentence_packing_rejects_rows_longer_than_context():
+    import pytest
+
+    with pytest.raises(ValueError, match="invalid length"):
+        pack_sentence_row_indices([32, 129], context_length=128)
+
 
 
 def test_pair_collate_keeps_both_chunks_and_builds_a_2x_target():
