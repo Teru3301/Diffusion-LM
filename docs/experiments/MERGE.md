@@ -216,7 +216,7 @@ Validation выводит CE, token/exact-sequence accuracy, cosine latent align
 
 Изменения:
 - Удалён `update_projection`: больше нет обучаемой residual-поправки поверх точной конкатенации.
-- Для каждой строки с суммарной длиной ≤ slots Merge маршрутизирует выход напрямую в exact ordered copy. Этот путь не зависит от значений обучаемых параметров; gradients from memory loss не попадают в overflow-компрессор. Если весь batch не содержит переполнения, associative reader вообще не вычисляется — выполняется ранний выход после обновления отдельного tracking state.
+- Для каждой строки с суммарной длиной ≤ slots Merge маршрутизирует выход напрямую в exact ordered copy. Этот путь не зависит от значений обучаемых параметров; градиенты от memory loss не попадают в overflow-компрессор. Если весь batch не содержит переполнения, associative reader вообще не вычисляется — выполняется ранний выход после обновления отдельного tracking state.
 - Для реального overflow используется отдельный learned associative readout. Он не обучен текущим Stage-A corpus, поэтому по умолчанию overflow вызывает явный `RuntimeError`. Включить его можно только явным `allow_untrained_overflow=True` — для будущего отдельного эксперимента/диагностики, не для production inference.
 - `train_merge_srm.py` теперь выполняет Stage A как evaluation-only identity gate: сопоставляет CE/token/exact accuracy с direct-concat control, сохраняет initial/best/latest checkpoint и не создаёт optimizer или training loop. Старые training CLI-флаги оставлены только ради совместимости; они не запускают обучение.
 - Новый run directory по умолчанию: `runs/merge-srm-stage-a-v3`. Старые v1/v2 каталоги не перезаписываются. Checkpoint marker: `srm_merge_stage_a_v3`.
@@ -224,7 +224,7 @@ Validation выводит CE, token/exact-sequence accuracy, cosine latent align
 
 ### Статус и ограничения
 
-v3 — исправление границ между двумя режимами, а не свидетельство, что SRM-компрессор уже качественно сжимает переполнение. CPU CI run [53228856206](https://github.com/Teru3301/Diffusion-LM/actions/runs/53228856206) для коммита `5358cff` запущен; предыдущие промежуточные CI-прогоны падали на ещё не синхронизированных тестах, их исправления вошли в текущий HEAD. GPU overflow quality не измерялась. Для обучения overflow нужен отдельный objective/dataset, где суммарный поток действительно превышает 128 slots и target формулируется без невозможного требования восстановить 256 независимых токенов из 128 слотов. Такой этап нельзя маскировать Stage A и нельзя включать без отдельной постановки эксперимента.
+v3 — исправление границ между двумя режимами, а не свидетельство, что SRM-компрессор уже качественно сжимает переполнение. GitHub Actions run [53228856206](https://github.com/Teru3301/Diffusion-LM/actions/runs/53228856206) для финального commit `5358cff` завершился успешно: compileall и **121 unit-тест прошли за 3.11 секунды**. Предыдущие промежуточные CI-прогоны фиксировали рассинхронизацию тестов во время правок; в финальном HEAD она устранена. GPU overflow quality не измерялась. Для обучения overflow нужен отдельный objective/dataset, где суммарный поток действительно превышает 128 slots и target формулируется без невозможного требования восстановить 256 независимых токенов из 128 слотов. Такой этап нельзя маскировать Stage A и нельзя включать без отдельной постановки эксперимента.
 
 Следующий локальный запуск — только identity validation Stage A на новой ветке и новом каталоге:
 
