@@ -62,8 +62,10 @@ class StreamingRecurrentMemoryMerge(nn.Module):
     Only true overflow activates the learned associative reader and fixed-size
     compression path. This separation is intentional: Stage A validates the
     identity path and must not train the overflow compressor. A separate,
-    overflow-bearing objective is required to train the latter. A Householder
-    tracking vector captures order-sensitive state transitions.
+    overflow-bearing objective is required to train the latter. Until such a
+    checkpoint exists, overflow is rejected by default; callers must opt in
+    explicitly for research diagnostics or training. A Householder tracking
+    vector captures order-sensitive state transitions.
 
     This is an SRM-inspired CDLM adaptation, not a byte-for-byte reproduction
     of the original SRM model. It carries the tracking vector between Merge
@@ -85,6 +87,7 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         dropout: float = 0.0,
         retention_init: float = 0.99,
         random_seed: int = 17,
+        allow_untrained_overflow: bool = False,
     ) -> None:
         super().__init__()
         if min(embed_dim, slots, key_dim, value_dim, tracking_dim, clock_dim, num_heads) <= 0:
@@ -109,6 +112,7 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         self.tracking_dim = int(tracking_dim)
         self.clock_dim = int(clock_dim)
         self.max_stream_length = 2 * self.slots
+        self.allow_untrained_overflow = bool(allow_untrained_overflow)
 
         generator = torch.Generator().manual_seed(random_seed)
         self.register_buffer(
@@ -254,6 +258,12 @@ class StreamingRecurrentMemoryMerge(nn.Module):
             raise ValueError("each example must contain non-empty memory and chunk")
         if torch.any(memory_lengths + chunk_lengths > self.max_stream_length):
             raise ValueError("packed stream exceeds the configured maximum length")
+        has_overflow = torch.any(memory_lengths + chunk_lengths > self.slots)
+        if has_overflow and not self.allow_untrained_overflow:
+            raise RuntimeError(
+                "overflow compression is an untrained research path; "
+                "pass allow_untrained_overflow=True only for explicit training or diagnostics"
+            )
         if tracking is None:
             # A zero vector is invariant under every Householder reflection.
             # Seed the CDLM tracking channel with a fixed unit vector so the
