@@ -36,25 +36,71 @@ from cdlm.ncm_tokenizer.config import NCMTokenizerConfig
 from cdlm.ncm_tokenizer.fourier import FourierTokenizer
 
 
-class AdjacentSentencePairDataset(Dataset):
-    """Pair neighbouring sentence rows, preserving their source order.
+def pack_sentence_row_indices(
+    lengths: list[int],
+    context_length: int,
+) -> list[list[int]]:
+    """Greedily pack adjacent sentence rows into near-full fixed-size chunks."""
+    if context_length <= 0:
+        raise ValueError("context_length must be positive")
+    chunks: list[list[int]] = []
+    current: list[int] = []
+    current_length = 0
+    for row_index, length in enumerate(lengths):
+        if length <= 0 or length > context_length:
+            raise ValueError(
+                f"sentence row {row_index} has invalid length {length} "
+                f"for context_length={context_length}"
+            )
+        if current and current_length + length > context_length:
+            chunks.append(current)
+            current = []
+            current_length = 0
+        current.append(row_index)
+        current_length += length
+    if current:
+        chunks.append(current)
+    return chunks
 
-    Sentence rows are written in source-article order after an article-level
-    train/validation split. Pairing is deliberately deterministic; the
-    DataLoader shuffles pairs, not the two members inside each pair.
+
+class PackedSentenceChunkPairDataset(Dataset):
+    """Pair consecutive near-full chunks, each packed from adjacent sentences.
+
+    Source sentence rows are already ordered within the article-level split.
+    We greedily pack multiple sentence rows into each 128-token side so that
+    training pairs usually exercise the actual 128+128 -> 128 bottleneck,
+    rather than training mostly on two short sentences whose total fits in
+    the output budget.
     """
 
-    def __init__(self, data_dir: str | Path, split: str) -> None:
+    def __init__(
+        self,
+        data_dir: str | Path,
+        split: str,
+        *,
+        context_length: int,
+    ) -> None:
         self.sentences = SentenceSequenceDataset(data_dir, split)
-        self.pair_count = len(self.sentences) // 2
+        lengths = [int(self.sentences.index[i, 1]) for i in range(len(self.sentences))]
+        self.chunks = pack_sentence_row_indices(lengths, context_length)
+        self.pair_count = len(self.chunks) // 2
         if self.pair_count == 0:
-            raise RuntimeError(f"{split} split needs at least two sentences")
+            raise RuntimeError(
+                f"{split} split does not contain two packed chunks; "
+                "need at least 2 * context_length sentence tokens"
+            )
+        # Drop a final unpaired chunk so every example has two ordered sides.
+        self.chunks = self.chunks[: 2 * self.pair_count]
 
     def __len__(self) -> int:
         return self.pair_count
 
     def __getitem__(self, index: int):
-        return self.sentences[2 * index], self.sentences[2 * index + 1]
+        left_rows = [self.sentences[row] for row in self.chunks[2 * index]]
+        right_rows = [self.sentences[row] for row in self.chunks[2 * index + 1]]
+        left = torch.cat(left_rows, dim=0)
+        right = torch.cat(right_rows, dim=0)
+        return left, right
 
 
 def collate_sentence_pairs(rows, *, pad_token_id: int, context_length: int):
@@ -456,8 +502,12 @@ def main(argv=None):
     collate = lambda rows: collate_sentence_pairs(
         rows, pad_token_id=pad_id, context_length=context_length
     )
-    train_data = AdjacentSentencePairDataset(args.data_dir, "train")
-    validation_data = AdjacentSentencePairDataset(args.data_dir, "validation")
+    train_data = PackedSentenceChunkPairDataset(
+        args.data_dir, "train", context_length=context_length
+    )
+    validation_data = PackedSentenceChunkPairDataset(
+        args.data_dir, "validation", context_length=context_length
+    )
     train_loader = DataLoader(
         train_data,
         batch_size=args.batch_size,
