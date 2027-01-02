@@ -541,7 +541,7 @@ def main(argv=None):
         **initial_metrics,
     }
     metrics_path.write_text(
-        json.dumps(initial_record, ensure_ascii=False) + "\\n",
+        json.dumps(initial_record, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
     save_checkpoint(
