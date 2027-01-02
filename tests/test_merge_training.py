@@ -46,7 +46,8 @@ def test_stage_a_random_boundary_never_adds_overlap_or_gap():
         assert second.numel() >= 2
 
 
-
-def test_stage_a_v2_defaults_to_a_separate_run_directory():
+def test_stage_a_v3_defaults_to_a_separate_evaluation_directory():
     args = parse_args(["--tokenizer-checkpoint", "unused-tokenizer.pt"])
-    assert args.run_dir == Path("runs/merge-srm-stage-a-v2")
+    assert args.run_dir == Path("runs/merge-srm-stage-a-v3")
+    # Retain old command-line compatibility without implying optimization.
+    assert args.steps == 2000
