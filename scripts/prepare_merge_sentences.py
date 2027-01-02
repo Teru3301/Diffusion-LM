@@ -29,16 +29,19 @@ class SplitWriter:
     def __init__(self, root: Path, split: str):
         self.bin_tmp = root / f"{split}.bin.tmp"
         self.idx_tmp = root / f"{split}.idx.tmp"
+        self.grp_tmp = root / f"{split}.grp.tmp"
         self.bin_handle = self.bin_tmp.open("wb")
         self.idx_rows: list[tuple[int, int]] = []
+        self.group_ids: list[int] = []
         self.token_offset = 0
 
-    def add(self, token_ids: list[int]) -> None:
+    def add(self, token_ids: list[int], group_id: int) -> None:
         if not token_ids:
             return
         values = np.asarray(token_ids, dtype=np.int32)
         values.tofile(self.bin_handle)
         self.idx_rows.append((self.token_offset, len(token_ids)))
+        self.group_ids.append(int(group_id))
         self.token_offset += len(token_ids)
 
     def close(self, root: Path, split: str) -> int:
@@ -46,8 +49,12 @@ class SplitWriter:
         index = np.asarray(self.idx_rows, dtype=np.int64).reshape(-1, 2)
         with self.idx_tmp.open("wb") as handle:
             index.tofile(handle)
+        groups = np.asarray(self.group_ids, dtype=np.int64)
+        with self.grp_tmp.open("wb") as handle:
+            groups.tofile(handle)
         self.bin_tmp.replace(root / f"{split}.bin")
         self.idx_tmp.replace(root / f"{split}.idx")
+        self.grp_tmp.replace(root / f"{split}.grp")
         return len(self.idx_rows)
 
 
@@ -126,7 +133,7 @@ def main() -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     expected_files = [
         output_dir / name for name in
-        ("train.bin", "train.idx", "validation.bin", "validation.idx", "metadata.json")
+        ("train.bin", "train.idx", "train.grp", "validation.bin", "validation.idx", "validation.grp", "metadata.json")
     ]
     if any(path.exists() for path in expected_files) and not args.overwrite:
         raise SystemExit(f"{output_dir} already contains sentence data; use --overwrite to rebuild")
@@ -134,8 +141,11 @@ def main() -> int:
         for path in expected_files:
             if path.exists():
                 path.unlink()
-        for path in (output_dir / "train.bin.tmp", output_dir / "validation.bin.tmp",
-                     output_dir / "train.idx.tmp", output_dir / "validation.idx.tmp"):
+        for path in (
+            output_dir / "train.bin.tmp", output_dir / "validation.bin.tmp",
+            output_dir / "train.idx.tmp", output_dir / "validation.idx.tmp",
+            output_dir / "train.grp.tmp", output_dir / "validation.grp.tmp",
+        ):
             if path.exists():
                 path.unlink()
 
@@ -173,7 +183,7 @@ def main() -> int:
             if len(sequence) > args.context_length:
                 stats["skipped_too_long_sentences"] += 1
                 continue
-            writers[split].add(sequence)
+            writers[split].add(sequence, group_id=stats["articles_seen"])
             stats[f"{split}_sentences"] += 1
 
     train_count = writers["train"].close(output_dir, "train")
@@ -196,6 +206,7 @@ def main() -> int:
         "source_metadata_sha256": file_sha256(source_metadata_path),
         "source_data_dir": str(source_dir),
         "sentence_splitter": "regex-boundary-punctuation-v1",
+        "group_index": "per-sentence source article ordinal, int64 in train.grp/validation.grp",
         **stats,
     }
     (output_dir / "metadata.json").write_text(
