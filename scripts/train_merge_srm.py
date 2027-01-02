@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Train or evaluate the SRM-inspired Merge block on Stage-A sentence reconstruction."""
+"""Validate exact Stage-A concatenation for the SRM-inspired Merge block.
+
+Stage A is intentionally evaluation-only. The prepared sentence corpus fits
+inside the tokenizer's slot budget, so it cannot provide a learning signal for
+the overflow compressor. Do not optimize the Merge model on this stage.
+"""
 from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext
 import hashlib
 import json
-import math
 import random
 import sys
 from pathlib import Path
@@ -31,7 +35,7 @@ def parse_args(argv=None):
     parser.add_argument("--tokenizer-checkpoint", type=Path, required=True)
     parser.add_argument("--tokenizer-dir", type=Path, default=Path("data/ncm-wikipedia-ru-128"))
     parser.add_argument("--data-dir", type=Path, default=Path("data/merge-sentences-128"))
-    parser.add_argument("--run-dir", type=Path, default=Path("runs/merge-srm-stage-a-v2"))
+    parser.add_argument("--run-dir", type=Path, default=Path("runs/merge-srm-stage-a-v3"))
     parser.add_argument("--checkpoint", type=Path, default=None, help="Merge checkpoint to load for evaluation")
     parser.add_argument("--eval-only", action="store_true")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
@@ -39,10 +43,10 @@ def parse_args(argv=None):
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--grad-accum-steps", type=int, default=4)
     parser.add_argument("--num-workers", type=int, default=0)
-    parser.add_argument("--steps", type=int, default=2000)
-    parser.add_argument("--schedule-steps", type=int, default=2000)
+    parser.add_argument("--steps", type=int, default=2000, help="legacy CLI compatibility; Stage A does not train")
+    parser.add_argument("--schedule-steps", type=int, default=2000, help="legacy CLI compatibility; Stage A does not train")
     parser.add_argument("--warmup-steps", type=int, default=100)
-    parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument("--learning-rate", type=float, default=3e-4, help="legacy CLI compatibility; Stage A does not train")
     parser.add_argument("--min-learning-rate", type=float, default=3e-5)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
@@ -378,8 +382,8 @@ def save_checkpoint(
 ):
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "stage": "srm_merge_stage_a_v2",
-        "architecture_version": 2,
+        "stage": "srm_merge_stage_a_v3",
+        "architecture_version": 3,
         "model": {key: value.detach().cpu() for key, value in merge.state_dict().items()},
         "model_config": model_config,
         "global_step": int(step),
@@ -460,9 +464,9 @@ def main(argv=None):
         if not args.checkpoint.is_file():
             raise FileNotFoundError(f"Merge checkpoint not found: {args.checkpoint}")
         saved = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-        if saved.get("stage") != "srm_merge_stage_a_v2":
+        if saved.get("stage") != "srm_merge_stage_a_v3":
             raise RuntimeError(
-                "checkpoint is not a copy-preserving Stage-A v2 checkpoint; "
+                "checkpoint is not a copy-preserving Stage-A v3 checkpoint; "
                 "the previous SRM checkpoint is architecturally incompatible"
             )
         if saved.get("tokenizer_checkpoint_sha256") != tokenizer_checkpoint_sha256:
@@ -493,7 +497,7 @@ def main(argv=None):
     if any(args.run_dir.iterdir()):
         raise SystemExit(f"run directory is not empty: {args.run_dir}")
     config_record = {
-        "stage": "A_contiguous_sentence_reconstruction_copy_preserving_v2",
+        "stage": "A_contiguous_sentence_reconstruction_identity_gate_v3",
         "tokenizer_checkpoint": str(args.tokenizer_checkpoint),
         "tokenizer_checkpoint_sha256": tokenizer_checkpoint_sha256,
         "sentence_metadata": sentence_metadata,
@@ -507,154 +511,70 @@ def main(argv=None):
         json.dumps(config_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
 
-    optimizer = torch.optim.AdamW(
-        merge.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay
-    )
-    min_ratio = args.min_learning_rate / args.learning_rate
-
-    def lr_scale(step: int) -> float:
-        if args.warmup_steps and step <= args.warmup_steps:
-            return max(step, 1) / args.warmup_steps
-        progress = min(1.0, max(0.0, (step - args.warmup_steps) /
-                                max(args.schedule_steps - args.warmup_steps, 1)))
-        return min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * progress))
-
-    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_scale)
-    iterator = iter(train_loader)
-    pair_generator = torch.Generator().manual_seed(args.seed + 1009)
     metrics_path = args.run_dir / "metrics.jsonl"
     tokenizer.eval()
 
-    # Evaluate and checkpoint the exact copy-preserving initialization before
-    # any optimizer update. This is the explicit Stage-A concatenation control
-    # and guarantees that training cannot erase the best identity baseline.
-    initial_metrics = evaluate(
+    # Stage A is a strict, untrained identity gate. Its examples are bounded
+    # by the tokenizer context length, so every valid input pair must take the
+    # exact-copy branch. Optimizing on this dataset cannot teach compression;
+    # it can only perturb the latent stream and damage PQ decoding.
+    metrics = evaluate(
         tokenizer, merge, validation_loader, device=device,
         pad_token_id=pad_id, amp_enabled=amp_enabled,
         latent_weight=args.latent_weight, max_batches=args.eval_batches,
     )
-    best_ce = float(initial_metrics["val_ce"])
-    initial_record = {
+    identity_ce_gap = abs(metrics["val_ce"] - metrics["concat_baseline_ce"])
+    identity_accuracy_gap = abs(
+        metrics["val_token_accuracy"] - metrics["concat_baseline_token_accuracy"]
+    )
+    identity_exact_gap = abs(
+        metrics["val_exact_sequence_accuracy"]
+        - metrics["concat_baseline_exact_sequence_accuracy"]
+    )
+    identity_passed = (
+        identity_ce_gap <= 1e-6
+        and identity_accuracy_gap <= 1e-9
+        and identity_exact_gap <= 1e-9
+    )
+    record = {
         "event": "validation",
         "global_step": 0,
-        "checkpoint_kind": "identity_initialization",
-        **initial_metrics,
+        "checkpoint_kind": "untrained_exact_identity",
+        "identity_gate_passed": identity_passed,
+        "identity_ce_gap": identity_ce_gap,
+        "identity_token_accuracy_gap": identity_accuracy_gap,
+        "identity_exact_accuracy_gap": identity_exact_gap,
+        **metrics,
     }
     metrics_path.write_text(
-        json.dumps(initial_record, ensure_ascii=False) + "\n",
+        json.dumps(record, ensure_ascii=False) + "\\n",
         encoding="utf-8",
     )
-    save_checkpoint(
-        args.run_dir / "checkpoints" / "initial.pt", merge,
-        step=0, best_ce=best_ce, args=args,
-        tokenizer_checkpoint_sha256=tokenizer_checkpoint_sha256,
-        model_config=model_config,
-    )
-    save_checkpoint(
-        args.run_dir / "checkpoints" / "best.pt", merge,
-        step=0, best_ce=best_ce, args=args,
-        tokenizer_checkpoint_sha256=tokenizer_checkpoint_sha256,
-        model_config=model_config,
-    )
-    save_checkpoint(
-        args.run_dir / "checkpoints" / "latest.pt", merge,
-        step=0, best_ce=best_ce, args=args,
-        tokenizer_checkpoint_sha256=tokenizer_checkpoint_sha256,
-        model_config=model_config,
+    validation_ce = float(metrics["val_ce"])
+    for filename in ("initial.pt", "best.pt", "latest.pt"):
+        save_checkpoint(
+            args.run_dir / "checkpoints" / filename, merge,
+            step=0, best_ce=validation_ce, args=args,
+            tokenizer_checkpoint_sha256=tokenizer_checkpoint_sha256,
+            model_config=model_config,
+        )
+    print(
+        f"[Merge/A identity] CE={metrics['val_ce']:.6f} "
+        f"token_acc={metrics['val_token_accuracy']:.3%} "
+        f"exact={metrics['val_exact_sequence_accuracy']:.3%} "
+        f"concat_CE={metrics['concat_baseline_ce']:.6f} "
+        f"identity_gap={identity_ce_gap:.8f} "
+        f"passed={identity_passed}"
     )
     print(
-        f"[Merge/A val] step=0 CE={initial_metrics['val_ce']:.6f} "
-        f"token_acc={initial_metrics['val_token_accuracy']:.3%} "
-        f"exact={initial_metrics['val_exact_sequence_accuracy']:.3%} "
-        f"concat_ce={initial_metrics['concat_baseline_ce']:.6f} "
-        f"concat_acc={initial_metrics['concat_baseline_token_accuracy']:.3%} "
-        f"full_ce={initial_metrics['full_context_baseline_ce']:.6f}"
+        "[Merge/A] no optimizer steps were run: this dataset tests exact "
+        "concatenation, not overflow compression."
     )
-    merge.train()
-
-    for step in range(1, args.steps + 1):
-        optimizer.zero_grad(set_to_none=True)
-        total_values, text_values, latent_values = [], [], []
-        for _ in range(args.grad_accum_steps):
-            try:
-                targets = next(iterator)
-            except StopIteration:
-                iterator = iter(train_loader)
-                targets = next(iterator)
-            targets = targets.to(device, non_blocking=True)
-            outputs = forward_batch(
-                tokenizer, merge, targets,
-                pad_token_id=pad_id,
-                latent_weight=args.latent_weight,
-                amp_enabled=amp_enabled,
-                device=device,
-                pair_generator=pair_generator,
-                deterministic_split=False,
-            )
-            (outputs["loss"] / args.grad_accum_steps).backward()
-            total_values.append(float(outputs["loss"].detach().item()))
-            text_values.append(float(outputs["text_loss"].item()))
-            latent_values.append(float(outputs["latent_loss"].item()))
-
-        torch.nn.utils.clip_grad_norm_(merge.parameters(), args.max_grad_norm)
-        optimizer.step()
-        scheduler.step()
-
-        if step % args.log_steps == 0 or step == 1:
-            record = {
-                "event": "train",
-                "global_step": step,
-                "loss": sum(total_values) / len(total_values),
-                "reconstruction_ce": sum(text_values) / len(text_values),
-                "latent_alignment_loss": sum(latent_values) / len(latent_values),
-                "learning_rate": optimizer.param_groups[0]["lr"],
-            }
-            with metrics_path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-            print(
-                f"[Merge/A] step={step} loss={record['loss']:.5f} "
-                f"CE={record['reconstruction_ce']:.5f} "
-                f"latent={record['latent_alignment_loss']:.5f}"
-            )
-
-        if step % args.eval_steps == 0 or step == args.steps:
-            metrics = evaluate(
-                tokenizer, merge, validation_loader, device=device,
-                pad_token_id=pad_id, amp_enabled=amp_enabled,
-                latent_weight=args.latent_weight, max_batches=args.eval_batches,
-            )
-            record = {"event": "validation", "global_step": step, **metrics}
-            with metrics_path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-            print(
-                f"[Merge/A val] step={step} CE={metrics['val_ce']:.6f} "
-                f"token_acc={metrics['val_token_accuracy']:.3%} "
-                f"exact={metrics['val_exact_sequence_accuracy']:.3%} "
-                f"latent={metrics['val_latent_loss']:.5f} "
-                f"concat_ce={metrics['concat_baseline_ce']:.6f} "
-                f"concat_acc={metrics['concat_baseline_token_accuracy']:.3%} "
-                f"full_ce={metrics['full_context_baseline_ce']:.6f}"
-            )
-            save_checkpoint(
-                args.run_dir / "checkpoints" / "latest.pt", merge,
-                step=step, best_ce=best_ce, args=args,
-                tokenizer_checkpoint_sha256=tokenizer_checkpoint_sha256,
-                model_config=model_config,
-            )
-            if metrics["val_ce"] < best_ce:
-                best_ce = metrics["val_ce"]
-                save_checkpoint(
-                    args.run_dir / "checkpoints" / "best.pt", merge,
-                    step=step, best_ce=best_ce, args=args,
-                    tokenizer_checkpoint_sha256=tokenizer_checkpoint_sha256,
-                    model_config=model_config,
-                )
-            merge.train()
-            tokenizer.eval()
-
-    if not (args.run_dir / "checkpoints" / "best.pt").is_file():
-        raise RuntimeError("training did not save a best Merge checkpoint")
-    print(f"completed Merge Stage A: {args.run_dir}")
+    if not identity_passed:
+        raise RuntimeError(
+            "Stage-A identity gate failed: Merge output differs from direct concatenation"
+        )
+    print(f"completed Merge Stage A identity validation: {args.run_dir}")
     return 0
 
 
