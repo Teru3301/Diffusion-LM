@@ -72,11 +72,33 @@ def masked_mean_pool(values: Tensor, valid_mask: Tensor) -> Tensor:
     return (values * weights).sum(dim=1) / weights.sum(dim=1).clamp_min(1.0)
 
 
+def _multi_positive_contrastive_loss(
+    logits: Tensor, positive_mask: Tensor
+) -> Tensor:
+    """Cross entropy where every item from the same article is a positive."""
+    if logits.ndim != 2 or positive_mask.shape != logits.shape:
+        raise ValueError("logits and positive_mask must have matching 2D shapes")
+    positive_mask = positive_mask.to(device=logits.device, dtype=torch.bool)
+    if torch.any(~positive_mask.any(dim=1)):
+        raise ValueError("every contrastive row must have at least one positive")
+    log_denominator = torch.logsumexp(logits, dim=1)
+    log_numerator = torch.logsumexp(
+        logits.masked_fill(~positive_mask, torch.finfo(logits.dtype).min), dim=1
+    )
+    return (log_denominator - log_numerator).mean()
+
+
 def semantic_distillation_loss(
     output: SEMOutput, teacher_tokens: Tensor, teacher_mask: Tensor, *,
     temperature: float = 0.07, negative_bank: Tensor | None = None,
+    group_ids: Tensor | None = None,
+    negative_bank_groups: Tensor | None = None,
 ) -> dict[str, Tensor]:
-    """Global semantic distillation, queued contrastive loss and token coverage."""
+    """Semantic distillation with article-aware multi-positive contrastive loss.
+
+    When group IDs are supplied, examples from the same article are positives,
+    not false negatives. The detached queue is masked by article ID as well.
+    """
     if temperature <= 0:
         raise ValueError("temperature must be positive")
     if teacher_tokens.ndim != 3:
@@ -88,6 +110,12 @@ def semantic_distillation_loss(
     if output.memory.shape[-1] != teacher_tokens.shape[-1]:
         raise ValueError("student and teacher embedding dimensions must match")
 
+    batch_size = output.memory.shape[0]
+    if group_ids is not None:
+        if group_ids.shape != (batch_size,):
+            raise ValueError("group_ids must have shape [B]")
+        group_ids = group_ids.to(device=teacher_tokens.device, dtype=torch.long)
+
     teacher_mask = teacher_mask.to(device=teacher_tokens.device, dtype=torch.bool)
     if torch.any(~teacher_mask.any(dim=1)):
         raise ValueError("each teacher example must contain a valid token")
@@ -98,17 +126,50 @@ def semantic_distillation_loss(
     )
     cosine = (1.0 - (student_global * teacher_global).sum(dim=-1)).mean()
 
-    batch_size = student_global.shape[0]
+    if group_ids is None:
+        positive_mask = torch.eye(
+            batch_size, device=student_global.device, dtype=torch.bool
+        )
+    else:
+        positive_mask = group_ids[:, None].eq(group_ids[None, :])
+
+    contrastive_terms = []
     if batch_size > 1:
-        logits = student_global @ teacher_global.transpose(0, 1)
-        if negative_bank is not None and negative_bank.numel():
-            bank = F.normalize(negative_bank.detach().to(logits.device).float(), dim=-1)
-            logits = torch.cat((logits, student_global @ bank.transpose(0, 1)), dim=1)
-        labels = torch.arange(batch_size, device=logits.device)
-        forward_loss = F.cross_entropy(logits / temperature, labels)
-        reverse_logits = teacher_global @ student_global.transpose(0, 1)
-        reverse_loss = F.cross_entropy(reverse_logits / temperature, labels)
-        contrastive = 0.5 * (forward_loss + reverse_loss)
+        logits = (student_global @ teacher_global.transpose(0, 1)) / temperature
+        reverse_logits = (teacher_global @ student_global.transpose(0, 1)) / temperature
+        contrastive_terms.append(
+            _multi_positive_contrastive_loss(logits, positive_mask)
+        )
+        contrastive_terms.append(
+            _multi_positive_contrastive_loss(reverse_logits, positive_mask.transpose(0, 1))
+        )
+
+    if negative_bank is not None and negative_bank.numel():
+        bank = F.normalize(negative_bank.detach().to(student_global.device).float(), dim=-1)
+        if bank.ndim != 2 or bank.shape[-1] != student_global.shape[-1]:
+            raise ValueError("negative_bank must have shape [N, D]")
+        bank_logits = (student_global @ bank.transpose(0, 1)) / temperature
+        bank_positive = torch.zeros_like(bank_logits, dtype=torch.bool)
+        if group_ids is not None and negative_bank_groups is not None:
+            bank_groups = negative_bank_groups.to(
+                device=student_global.device, dtype=torch.long
+            )
+            if bank_groups.shape != (bank.shape[0],):
+                raise ValueError("negative_bank_groups must have shape [N]")
+            same_article = group_ids[:, None].eq(bank_groups[None, :])
+            bank_logits = bank_logits.masked_fill(
+                same_article, torch.finfo(bank_logits.dtype).min
+            )
+        forward_logits = torch.cat((logits if batch_size > 1 else (
+            student_global @ teacher_global.transpose(0, 1)
+        ) / temperature, bank_logits), dim=1)
+        forward_positive = torch.cat((positive_mask, bank_positive), dim=1)
+        contrastive_terms.append(
+            _multi_positive_contrastive_loss(forward_logits, forward_positive)
+        )
+
+    if contrastive_terms:
+        contrastive = torch.stack(contrastive_terms).mean()
     else:
         contrastive = cosine.detach() * 0.0
 
