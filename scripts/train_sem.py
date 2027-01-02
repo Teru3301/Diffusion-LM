@@ -581,7 +581,8 @@ def main(argv=None):
                 left_ids, right_ids, target_ids, group_ids = next(train_iter)
             except StopIteration:
                 train_iter = iter(train_loader)
-                left_ids, right_ids, target_ids = next(train_iter)
+                left_ids, right_ids, target_ids, group_ids = next(train_iter)
+            negative_bank, negative_bank_groups = queue.bank()
             result = forward_batch(
                 tokenizer, teacher, merger, left_ids, right_ids, target_ids,
                 pad_token_id=tokenizer_config.pad_token_id,
@@ -591,8 +592,8 @@ def main(argv=None):
                 coverage_weight=args.coverage_weight,
                 commitment_weight=args.commitment_weight,
                 group_ids=group_ids,
-                negative_bank=queue.bank()[0],
-                negative_bank_groups=queue.bank()[1],
+                negative_bank=negative_bank,
+                negative_bank_groups=negative_bank_groups,
             )
             (result["loss"] / args.grad_accum_steps).backward()
             queue.enqueue(result["teacher_pooled"], group_ids)
