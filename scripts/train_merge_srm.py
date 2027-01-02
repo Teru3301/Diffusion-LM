@@ -547,7 +547,7 @@ def main(argv=None):
         **metrics,
     }
     metrics_path.write_text(
-        json.dumps(record, ensure_ascii=False) + "\\n",
+        json.dumps(record, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
     validation_ce = float(metrics["val_ce"])
