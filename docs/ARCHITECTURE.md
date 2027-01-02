@@ -322,6 +322,8 @@ merged S [B,128,D]
 
 Тренировочный контур `scripts/train_merge_perceiver.py` независимо кодирует два чанка замороженным Fourier Channels tokenizer и обучает Merge совместно с отдельным bidirectional `MergeTextReadout`, который восстанавливает конкатенацию до 256 токенов. Выход Merge повторно квантуется теми же замороженными Fourier PQ codebooks через straight-through путь, чтобы последующее `S` оставалось в выбранном PQ интерфейсе. Direct-concat control подаёт readout несжатый поток до 256 латентов; контрольная CE дополнительно обучает общий readout, но не проходит через Merge. Это помогает сравнить потери от bottleneck с возможностями самого readout. Этот readout — диагностический инструмент эксперимента, **не Diffusion Decoder CDLM**.
 
+**Текущая проверка кода:** GitHub Actions PR run [53231751838](https://github.com/Teru3301/Diffusion-LM/actions/runs/53231751838) для HEAD `f3b100f` прошёл compileall и 136 unit tests. Это подтверждает только CPU-структурную корректность и тестируемые свойства; GPU compression quality и semantic retention не подтверждены.
+
 **Граница статуса:** Perceiver — предложенная реализация для проверки, а не утверждённое архитектурное решение. Наличие 128 learned latents и успешные shape/gradient tests не доказывают, что сеть сохраняет смысл обоих входов. Требуются:
 - CPU compile/unit checks;
 - проверка полного input shape 128+128 и корректности mask handling;
