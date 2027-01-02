@@ -295,6 +295,9 @@ class StreamingRecurrentMemoryMerge(nn.Module):
             candidate = tracking_state - strengths[:, step] * direction * projection
             tracking_state = torch.where(valid_step, candidate, tracking_state)
 
+        output_positions = torch.arange(self.slots, device=memory.device).unsqueeze(0)
+        stored_lengths = total_lengths.clamp(max=self.slots)
+        output_mask = output_positions < stored_lengths.unsqueeze(1)
         copy_base = raw_stream[:, : self.slots].masked_fill(
             ~output_mask.unsqueeze(-1), 0.0
         )
@@ -337,9 +340,6 @@ class StreamingRecurrentMemoryMerge(nn.Module):
         ))
         proposal = self.readout_norm(proposal)
 
-        output_positions = torch.arange(self.slots, device=memory.device).unsqueeze(0)
-        stored_lengths = total_lengths.clamp(max=self.slots)
-        output_mask = output_positions < stored_lengths.unsqueeze(1)
         normalized = self.self_attention_norm(proposal)
         attended, _ = self.self_attention(
             normalized, normalized, normalized,
