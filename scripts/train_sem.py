@@ -214,7 +214,7 @@ def forward_batch(
         output = merger(
             left_latents.float(), right_latents.float(), left_mask, right_mask
         )
-        quantized, _, commitment = tokenizer.quantize_latents(
+        quantized, quantized_indices, commitment = tokenizer.quantize_latents(
             output.memory, output.valid_mask
         )
         quantized_output = SEMOutput(
@@ -259,6 +259,11 @@ def forward_batch(
         "input_pooled": input_pooled.detach(),
         "input_mean_cosine": baseline_cosine.detach(),
         "commitment_loss": commitment.detach(),
+        "student_slots": quantized_output.memory.detach(),
+        "student_slot_mask": quantized_output.valid_mask.detach(),
+        "teacher_tokens": teacher_tokens.detach(),
+        "teacher_mask": target_mask.detach(),
+        "pq_indices": quantized_indices.detach(),
     }
 
 
@@ -424,6 +429,166 @@ def choose_full_validation_candidate(candidates: list[dict]) -> tuple[dict, list
 
 
 
+def compute_slot_compression_batch_stats(
+    student_slots: torch.Tensor,
+    student_mask: torch.Tensor,
+    teacher_tokens: torch.Tensor,
+    teacher_mask: torch.Tensor,
+    pq_indices: torch.Tensor,
+    *,
+    codebook_size: int,
+) -> dict[str, torch.Tensor]:
+    """Collect slot-level coverage, utilization, diversity, and PQ usage stats.
+
+    Teacher-to-slot coverage measures whether each contextual teacher token has
+    a close output slot. Reverse slot-to-teacher coverage detects output slots
+    that are not grounded in any teacher token. Both halves of the 256-token
+    teacher sequence are measured separately.
+    """
+    if student_slots.ndim != 3 or teacher_tokens.ndim != 3:
+        raise ValueError("slot and teacher vectors must be rank-3 tensors")
+    batch, slots, dim = student_slots.shape
+    if teacher_tokens.shape[0] != batch or teacher_tokens.shape[2] != dim:
+        raise ValueError("student and teacher vector dimensions must match")
+    if teacher_tokens.shape[1] != 2 * slots:
+        raise ValueError("teacher context must be exactly twice the output slots")
+    if student_mask.shape != (batch, slots):
+        raise ValueError("student_mask must match student slots")
+    if teacher_mask.shape != teacher_tokens.shape[:2]:
+        raise ValueError("teacher_mask must match teacher tokens")
+    if pq_indices.ndim != 3 or pq_indices.shape[:2] != (batch, slots):
+        raise ValueError("pq_indices must have shape [B, slots, num_subspaces]")
+    if codebook_size < 2:
+        raise ValueError("codebook_size must be at least 2")
+
+    student_mask = student_mask.to(device=student_slots.device, dtype=torch.bool)
+    teacher_mask = teacher_mask.to(device=teacher_tokens.device, dtype=torch.bool)
+    if torch.any(~student_mask.any(dim=1)) or torch.any(~teacher_mask.any(dim=1)):
+        raise ValueError("every example must have at least one valid student and teacher token")
+
+    student = torch.nn.functional.normalize(student_slots.float(), dim=-1)
+    teacher = torch.nn.functional.normalize(teacher_tokens.float(), dim=-1)
+    similarities = torch.bmm(teacher, student.transpose(1, 2))
+    similarities = similarities.masked_fill(
+        ~student_mask.unsqueeze(1), torch.finfo(similarities.dtype).min
+    )
+
+    teacher_best, assignments = similarities.max(dim=-1)
+    teacher_best = teacher_best.masked_fill(~teacher_mask, 0.0)
+    half = slots
+    first_mask = teacher_mask[:, :half]
+    second_mask = teacher_mask[:, half:]
+    first_best = teacher_best[:, :half]
+    second_best = teacher_best[:, half:]
+
+    reverse_similarities = similarities.masked_fill(
+        ~teacher_mask.unsqueeze(-1), torch.finfo(similarities.dtype).min
+    )
+    slot_best = reverse_similarities.max(dim=1).values
+    slot_best = slot_best.masked_fill(~student_mask, 0.0)
+
+    slot_similarity = torch.bmm(student, student.transpose(1, 2))
+    slot_pairs = (
+        student_mask[:, :, None]
+        & student_mask[:, None, :]
+        & ~torch.eye(slots, device=student.device, dtype=torch.bool)[None]
+    )
+    slot_similarity = slot_similarity.masked_fill(~slot_pairs, 0.0)
+
+    offsets = torch.arange(batch, device=student.device, dtype=torch.long)[:, None] * slots
+    flat_assignments = (assignments + offsets).masked_select(teacher_mask)
+    assignment_counts = torch.bincount(
+        flat_assignments, minlength=batch * slots
+    ).reshape(batch, slots).sum(dim=0)
+
+    pq_counts = []
+    pq_indices = pq_indices.to(device=student.device, dtype=torch.long)
+    for subspace in range(pq_indices.shape[-1]):
+        selected = pq_indices[:, :, subspace].masked_select(student_mask)
+        if torch.any(selected < 0) or torch.any(selected >= codebook_size):
+            raise ValueError("PQ index is outside the configured codebook")
+        pq_counts.append(torch.bincount(selected, minlength=codebook_size))
+    pq_counts = torch.stack(pq_counts, dim=0)
+
+    return {
+        "teacher_to_slot_sum": teacher_best.sum(),
+        "teacher_token_count": teacher_mask.sum(),
+        "first_half_sum": first_best.masked_select(first_mask).sum(),
+        "first_half_count": first_mask.sum(),
+        "second_half_sum": second_best.masked_select(second_mask).sum(),
+        "second_half_count": second_mask.sum(),
+        "slot_to_teacher_sum": slot_best.sum(),
+        "valid_slot_count": student_mask.sum(),
+        "slot_pairwise_sum": slot_similarity.sum(),
+        "valid_slot_pair_count": slot_pairs.sum(),
+        "assignment_counts": assignment_counts,
+        "pq_counts": pq_counts,
+    }
+
+
+def finalize_slot_compression_metrics(
+    totals: dict[str, torch.Tensor],
+) -> dict[str, float]:
+    """Turn accumulated slot statistics into validation metrics."""
+    def ratio(numerator: str, denominator: str) -> float:
+        count = int(totals[denominator].item())
+        if count == 0:
+            return 0.0
+        return float((totals[numerator].float() / count).item())
+
+    assignment_counts = totals["assignment_counts"].float()
+    assignment_total = assignment_counts.sum()
+    if assignment_total > 0:
+        probabilities = assignment_counts / assignment_total
+        nonzero = probabilities > 0
+        entropy = -(probabilities[nonzero] * probabilities[nonzero].log()).sum()
+        effective_slots = entropy.exp()
+        dead_fraction = (assignment_counts == 0).float().mean()
+        normalized_entropy = entropy / math.log(max(assignment_counts.numel(), 2))
+    else:
+        effective_slots = assignment_total
+        dead_fraction = assignment_total
+        normalized_entropy = assignment_total
+
+    pq_counts = totals["pq_counts"].float()
+    pq_totals = pq_counts.sum(dim=-1, keepdim=True).clamp_min(1.0)
+    pq_probabilities = pq_counts / pq_totals
+    pq_nonzero = pq_probabilities > 0
+    pq_entropy = -(
+        pq_probabilities
+        * pq_probabilities.clamp_min(1e-12).log()
+    ).sum(dim=-1)
+    pq_perplexity = pq_entropy.exp()
+    pq_unique = (pq_counts > 0).sum(dim=-1).float()
+    codebook_size = pq_counts.shape[-1]
+
+    return {
+        "val_slot_teacher_to_memory_cosine": ratio(
+            "teacher_to_slot_sum", "teacher_token_count"
+        ),
+        "val_slot_first_half_coverage_cosine": ratio(
+            "first_half_sum", "first_half_count"
+        ),
+        "val_slot_second_half_coverage_cosine": ratio(
+            "second_half_sum", "second_half_count"
+        ),
+        "val_slot_memory_to_teacher_cosine": ratio(
+            "slot_to_teacher_sum", "valid_slot_count"
+        ),
+        "val_slot_mean_pairwise_cosine": ratio(
+            "slot_pairwise_sum", "valid_slot_pair_count"
+        ),
+        "val_slot_assignment_entropy_normalized": float(normalized_entropy.item()),
+        "val_slot_effective_count": float(effective_slots.item()),
+        "val_slot_dead_fraction": float(dead_fraction.item()),
+        "val_pq_codebook_perplexity_mean": float(pq_perplexity.mean().item()),
+        "val_pq_codebook_utilization_mean": float(
+            (pq_unique / codebook_size).mean().item()
+        ),
+    }
+
+
+
 @torch.no_grad()
 def evaluate(
     tokenizer, teacher, merger, loader, *,
@@ -441,6 +606,7 @@ def evaluate(
     teacher_vectors = []
     input_vectors = []
     all_group_ids = []
+    slot_stats = None
     count = 0
     for batch_index, (left_ids, right_ids, target_ids, group_ids) in enumerate(loader):
         if args.eval_batches and batch_index >= args.eval_batches:
@@ -463,6 +629,20 @@ def evaluate(
         teacher_vectors.append(result["teacher_pooled"].float().cpu())
         input_vectors.append(result["input_pooled"].float().cpu())
         all_group_ids.append(group_ids.long().cpu())
+        batch_slot_stats = compute_slot_compression_batch_stats(
+            result["student_slots"], result["student_slot_mask"],
+            result["teacher_tokens"], result["teacher_mask"],
+            result["pq_indices"],
+            codebook_size=tokenizer.quantizer.codebook_size,
+        )
+        if slot_stats is None:
+            slot_stats = {
+                key: value.detach().clone()
+                for key, value in batch_slot_stats.items()
+            }
+        else:
+            for key, value in batch_slot_stats.items():
+                slot_stats[key] += value.detach()
         count += batch_size
 
     if count == 0:
@@ -475,6 +655,7 @@ def evaluate(
     retrieval = compute_retrieval_metrics(
         student, target, pooled_input, groups, temperature=args.temperature
     )
+    slot_metrics = finalize_slot_compression_metrics(slot_stats)
     semantic_cosine = totals["semantic_cosine"] / count
     coverage_similarity = totals["coverage_similarity"] / count
     commitment_loss = totals["commitment_loss"] / count
@@ -491,6 +672,7 @@ def evaluate(
         "val_loss": validation_loss,
         **{f"val_{key}": value / count for key, value in totals.items()},
         **retrieval,
+        **slot_metrics,
         "val_retrieval_accuracy": retrieval["val_retrieval_recall@1"],
         "validation_pairs": count,
     }
