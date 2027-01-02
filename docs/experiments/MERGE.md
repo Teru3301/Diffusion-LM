@@ -194,3 +194,49 @@ Validation выводит CE, token/exact-sequence accuracy, cosine latent align
 - `3c4b3b49383580bb28f0fe047d30ed16eadd4bf8` — исправлено разделение первой JSONL-записи в `metrics.jsonl`; итоговый HEAD ветки. CI для этого последнего небольшого коммита ещё выполняется на момент записи.
 - По умолчанию v2 пишет в `runs/merge-srm-stage-a-v2`; старый v1 run directory и его чекпойнты не перезаписываются.
 
+
+
+## Строгий identity gate и изоляция overflow-компрессора — Stage A v3 (2027-01-02)
+
+### Фактический результат GPU-пилота v2
+
+Пользователь завершил запуск v2 на 2 000 шагах. Он подтверждает первоначальный риск, а не исправляет его:
+- step 0: Merge CE = 0.000055, token accuracy = 100%, exact-sequence accuracy = 100%; direct-concat CE = 0.000055.
+- step 200: Merge CE = 0.000057 при тех же 100% token/exact accuracy.
+- После ~step 275 CE резко растёт; step 400 — 14.067380, token accuracy 5.249%; step 600 — CE 15.606704, exact accuracy 0%; step 2 000 — CE 18.046510, token accuracy 3.522%, exact accuracy 0%.
+- На всех validation checkpoints direct concat сохраняет CE = 0.000055 и token accuracy = 100%; full-context CE = 0.000003.
+
+Вывод: обучение residual correction портит рабочий путь, хотя исходная упорядоченная конкатенация уже проходит диагностику. Это не признак недостаточного числа шагов. В Stage A суммарная длина входов не превышает 128 slots, поэтому обучаемое сжатие вообще не требуется. Оптимизировать learned readout в этом режиме — некорректная постановка задачи.
+
+### Реализация v3
+
+Кодовая ветка: `dev/merge-srm-stage-a-v3`  
+База: `dev/merge-srm-stage-a-fix` на `3c4b3b49383580bb28f0fe047d30ed16eadd4bf8`  
+Последний проверенный commit на момент записи: `a84f4fdd16197b3f22b19dc7d3b71ab6af4901c1`.
+
+Изменения:
+- Удалён `update_projection`: больше нет обучаемой residual-поправки поверх точной конкатенации.
+- Для каждой строки с суммарной длиной ≤ slots Merge маршрутизирует выход напрямую в exact ordered copy. Этот путь не зависит от значений обучаемых параметров; градиенты от memory loss не попадают в overflow-компрессор.
+- Для реального overflow используется отдельный learned associative readout. Он не обучен текущим Stage-A corpus, поэтому по умолчанию overflow вызывает явный `RuntimeError`. Включить его можно только явным `allow_untrained_overflow=True` — для будущего отдельного эксперимента/диагностики, не для production inference.
+- `train_merge_srm.py` теперь выполняет Stage A как evaluation-only identity gate: сопоставляет CE/token/exact accuracy с direct-concat control, сохраняет initial/best/latest checkpoint и не создаёт optimizer или training loop. Старые training CLI-флаги оставлены только ради совместимости; они не запускают обучение.
+- Новый run directory по умолчанию: `runs/merge-srm-stage-a-v3`. Старые v1/v2 каталоги не перезаписываются. Checkpoint marker: `srm_merge_stage_a_v3`.
+- Добавлены тесты независимости exact-copy от параметров, отсутствия градиента в overflow-компрессор на non-overflow, явного запрета не обученного overflow и раздельной маршрутизации смешанного batch.
+
+### Статус и ограничения
+
+v3 — исправление границ между двумя режимами, а не свидетельство, что SRM-компрессор уже качественно сжимает переполнение. CPU CI запускается для новой ветки; GPU overflow quality не измерялась. Для обучения overflow нужен отдельный objective/dataset, где суммарный поток действительно превышает 128 slots и target формулируется без невозможного требования восстановить 256 независимых токенов из 128 слотов. Такой этап нельзя маскировать Stage A и нельзя включать без отдельной постановки эксперимента.
+
+Следующий локальный запуск — только identity validation Stage A на новой ветке и новом каталоге:
+
+~~~bash
+source .venv/bin/activate
+python scripts/train_merge_srm.py \
+  --tokenizer-checkpoint runs/fourier-channels/stage2/checkpoints/best.pt \
+  --tokenizer-dir data/ncm-wikipedia-ru-128 \
+  --data-dir data/merge-sentences-128 \
+  --run-dir runs/merge-srm-stage-a-v3 \
+  --device cuda --amp bf16 \
+  --batch-size 2 --eval-batches 0 --seed 42
+~~~
+
+Ожидаемое поведение: один полный validation без optimizer steps; в выводе должны совпасть Merge и concat метрики, а в `metrics.jsonl` — `identity_gate_passed: true`. Это подтверждает только A (точное объединение contiguous частей), но не обученную компрессию overflow. B/C/D остаются выключенными.
