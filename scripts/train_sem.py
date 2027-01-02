@@ -478,8 +478,9 @@ def evaluate(
     semantic_cosine = totals["semantic_cosine"] / count
     coverage_similarity = totals["coverage_similarity"] / count
     commitment_loss = totals["commitment_loss"] / count
-    # Validation selects by a global, article-aware contrastive objective rather
-    # than the two-example in-batch loss used during each training microbatch.
+    # This scalar is retained as a diagnostic view of the weighted losses.
+    # best.pt is selected separately by rank aggregation over full-validation
+    # semantic, pair/article retrieval, contrastive, and PQ metrics.
     validation_loss = (
         (1.0 - semantic_cosine)
         + args.contrastive_weight * retrieval["val_article_contrastive_loss"]
@@ -498,7 +499,7 @@ def evaluate(
 def save_checkpoint(
     path, merger, *, step, best_loss, model_config,
     tokenizer_sha256, teacher_sha256, teacher_checkpoint,
-    data_metadata, args,
+    data_metadata, args, selection_metadata=None,
 ):
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -519,6 +520,8 @@ def save_checkpoint(
             for key, value in vars(args).items()
         },
     }
+    if selection_metadata is not None:
+        payload["checkpoint_selection"] = selection_metadata
     temporary = path.with_suffix(path.suffix + ".tmp")
     torch.save(payload, temporary)
     temporary.replace(path)
@@ -612,7 +615,7 @@ def main(argv=None):
                 unique_paths.append(path)
                 seen_paths.add(key)
 
-        if len(unique_paths) > 1:
+        if args.compare_checkpoint:
             # Candidate comparison must always use the full validation split,
             # even if --eval-batches was supplied for ordinary quick checks.
             selection_args = argparse.Namespace(**vars(args))
@@ -881,6 +884,11 @@ def main(argv=None):
         teacher_sha256=teacher_sha256,
         teacher_checkpoint=args.teacher_checkpoint,
         data_metadata=data_metadata, args=args,
+        selection_metadata={
+            "policy": "pairwise rank aggregation over 11 full-validation metrics",
+            "score": float(selected["selection_score"]),
+            "metrics": selected["metrics"],
+        },
     )
     selection_record = {
         "event": "full_validation_checkpoint_selection",
