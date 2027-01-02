@@ -16,6 +16,7 @@ on:
       - dev/fourier-representation-study
       - dev/merge-srm-stage-a
       - dev/merge-srm-stage-a-fix
+      - dev/merge-srm-stage-a-v3
   pull_request:
     branches:
       - dev/ncm-russian-tokenizer
@@ -30,6 +31,7 @@ on:
       - dev/ncm-stage1-gaussian-ablation
       - dev/fourier-representation-study
       - dev/merge-srm-stage-a
+      - dev/merge-srm-stage-a-v3
 
 jobs:
   cpu-tests:
