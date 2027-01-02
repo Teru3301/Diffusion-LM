@@ -133,3 +133,66 @@ def test_teacher_checkpoint_roundtrip():
     assert restored.config == config
     for key, value in model.state_dict().items():
         assert torch.equal(value, restored.state_dict()[key])
+
+def test_article_aware_contrastive_masks_same_article_queue_negatives():
+    torch.manual_seed(408)
+    model = tiny_sem()
+    full = torch.ones(2, 8, dtype=torch.bool)
+    output = model(torch.randn(2, 8, 32), torch.randn(2, 8, 32), full, full)
+    teacher = torch.randn(2, 16, 32)
+    teacher_mask = torch.ones(2, 16, dtype=torch.bool)
+    groups = torch.tensor([17, 17])
+    base = semantic_distillation_loss(
+        output, teacher, teacher_mask, group_ids=groups
+    )
+    same_article_queue = semantic_distillation_loss(
+        output, teacher, teacher_mask,
+        group_ids=groups,
+        negative_bank=torch.randn(5, 32),
+        negative_bank_groups=torch.tensor([17, 17, 17, 17, 17]),
+    )
+    other_article_queue = semantic_distillation_loss(
+        output, teacher, teacher_mask,
+        group_ids=groups,
+        negative_bank=torch.randn(5, 32),
+        negative_bank_groups=torch.tensor([21, 22, 23, 24, 25]),
+    )
+    assert torch.allclose(
+        base["contrastive_loss"], same_article_queue["contrastive_loss"], atol=1e-6
+    )
+    assert other_article_queue["contrastive_loss"] > base["contrastive_loss"]
+
+
+def test_semantic_distillation_uses_same_article_as_multiple_positives():
+    torch.manual_seed(409)
+    model = tiny_sem()
+    full = torch.ones(2, 8, dtype=torch.bool)
+    output = model(torch.randn(2, 8, 32), torch.randn(2, 8, 32), full, full)
+    teacher = torch.randn(2, 16, 32)
+    teacher_mask = torch.ones(2, 16, dtype=torch.bool)
+    losses = semantic_distillation_loss(
+        output, teacher, teacher_mask, group_ids=torch.tensor([4, 4])
+    )
+    assert torch.isfinite(losses["contrastive_loss"])
+    assert losses["contrastive_loss"].item() == 0.0
+
+
+def test_retrieval_metrics_separate_pair_from_article_matches():
+    from scripts.train_sem import compute_retrieval_metrics
+
+    student = torch.eye(4)
+    teacher = torch.tensor([
+        [0.0, 1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ])
+    groups = torch.tensor([10, 10, 20, 20])
+    metrics = compute_retrieval_metrics(
+        student, teacher, student, groups, temperature=0.1
+    )
+    assert metrics["val_retrieval_recall@1"] == 0.0
+    assert metrics["val_article_retrieval_recall@1"] == 1.0
+    assert metrics["val_input_article_retrieval_recall@1"] == 1.0
+    assert metrics["val_article_contrastive_loss"] < metrics["val_global_contrastive_loss"]
+
