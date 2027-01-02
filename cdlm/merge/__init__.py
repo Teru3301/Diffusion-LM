@@ -2,16 +2,13 @@
 
 from .perceiver import PerceiverMemoryMerge, PerceiverMergeOutput
 from .readout import MergeTextReadout
-from .sem import (
-    SEMOutput,
-    SemanticEmbeddingMerger,
-    build_long_context_teacher,
-    masked_mean_pool,
-    semantic_distillation_loss,
-)
+from .sem import SEMOutput, SemanticEmbeddingMerger, masked_mean_pool, semantic_distillation_loss
 from .srm import SRMMergeOutput, StreamingRecurrentMemoryMerge
+from .teacher import ContextualTeacher, ContextualTeacherConfig
 
 __all__ = [
+    "ContextualTeacher",
+    "ContextualTeacherConfig",
     "MergeTextReadout",
     "PerceiverMemoryMerge",
     "PerceiverMergeOutput",
@@ -19,7 +16,6 @@ __all__ = [
     "SemanticEmbeddingMerger",
     "SRMMergeOutput",
     "StreamingRecurrentMemoryMerge",
-    "build_long_context_teacher",
     "masked_mean_pool",
     "semantic_distillation_loss",
 ]

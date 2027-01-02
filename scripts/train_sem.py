@@ -1,28 +1,17 @@
 #!/usr/bin/env python3
-"""Train Semantic Embedding Merger (SEM) for 2x-context semantic compression.
-
-The frozen Fourier tokenizer encodes each 128-token side independently.
-A frozen copy of its encoder, with interpolated positional embeddings, reads
-the concatenated 256-token text and acts as the semantic distillation teacher.
-SEM outputs 128 latent vectors, which are re-quantized through the frozen
-Fourier PQ codebooks to preserve the project's S interface.
-"""
+"""Train Semantic Embedding Merger against a pretrained contextual teacher."""
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
 import hashlib
 import json
 import math
 from pathlib import Path
 import random
 import sys
-from typing import Any
 
 import numpy as np
 import torch
-from torch import nn
-from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,10 +20,9 @@ sys.path.insert(0, str(ROOT))
 from cdlm.merge.sem import (
     SEMOutput,
     SemanticEmbeddingMerger,
-    build_long_context_teacher,
-    masked_mean_pool,
     semantic_distillation_loss,
 )
+from cdlm.merge.teacher import ContextualTeacher
 from scripts.train_merge_perceiver import (
     PackedSentenceChunkPairDataset,
     autocast_context,
@@ -42,15 +30,16 @@ from scripts.train_merge_perceiver import (
     collate_sentence_pairs,
     load_frozen_tokenizer,
 )
-from cdlm.ncm_tokenizer.config import NCMTokenizerConfig
+from scripts.train_sem_teacher import sha256_file
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tokenizer-checkpoint", type=Path, required=True)
+    parser.add_argument("--teacher-checkpoint", type=Path, required=True)
     parser.add_argument("--tokenizer-dir", type=Path, default=Path("data/ncm-wikipedia-ru-128"))
     parser.add_argument("--data-dir", type=Path, default=Path("data/merge-sentences-128"))
-    parser.add_argument("--run-dir", type=Path, default=Path("runs/sem-128"))
+    parser.add_argument("--run-dir", type=Path, default=Path("runs/sem-128-contextual-teacher"))
     parser.add_argument("--checkpoint", type=Path, default=None)
     parser.add_argument("--eval-only", action="store_true")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
@@ -61,14 +50,15 @@ def parse_args(argv=None):
     parser.add_argument("--steps", type=int, default=2000)
     parser.add_argument("--warmup-steps", type=int, default=100)
     parser.add_argument("--eval-steps", type=int, default=200)
-    parser.add_argument("--eval-batches", type=int, default=0)
-    parser.add_argument("--learning-rate", type=float, default=3e-4)
-    parser.add_argument("--min-learning-rate", type=float, default=3e-5)
+    parser.add_argument("--eval-batches", type=int, default=32)
+    parser.add_argument("--learning-rate", type=float, default=2e-4)
+    parser.add_argument("--min-learning-rate", type=float, default=2e-5)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--contrastive-weight", type=float, default=0.5)
     parser.add_argument("--coverage-weight", type=float, default=0.25)
-    parser.add_argument("--commitment-weight", type=float, default=0.1)
+    parser.add_argument("--commitment-weight", type=float, default=0.25)
     parser.add_argument("--temperature", type=float, default=0.07)
+    parser.add_argument("--contrastive-queue-size", type=int, default=2048)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--input-layers", type=int, default=1)
     parser.add_argument("--perceiver-layers", type=int, default=2)
@@ -78,22 +68,18 @@ def parse_args(argv=None):
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
 
-    positive = {
-        "batch-size": args.batch_size,
-        "grad-accum-steps": args.grad_accum_steps,
-        "steps": args.steps,
-        "eval-steps": args.eval_steps,
-        "input-layers": args.input_layers,
-        "perceiver-layers": args.perceiver_layers,
-        "num-heads": args.num_heads,
-        "ffn-multiplier": args.ffn_multiplier,
-    }
-    for name, value in positive.items():
-        if value <= 0:
-            parser.error(f"--{name} must be positive")
-    if min(args.num_workers, args.warmup_steps, args.eval_batches) < 0:
+    positive = (
+        "batch_size", "grad_accum_steps", "steps", "eval_steps",
+        "input_layers", "perceiver_layers", "num_heads", "ffn_multiplier",
+    )
+    for name in positive:
+        if getattr(args, name) <= 0:
+            parser.error(f"--{name.replace('_', '-')} must be positive")
+    if args.num_workers < 0 or args.warmup_steps < 0 or args.eval_batches < 0:
         parser.error("workers, warmup and eval-batches must be non-negative")
-    if args.learning_rate <= 0 or args.min_learning_rate < 0 or args.min_learning_rate >= args.learning_rate:
+    if args.contrastive_queue_size < 0:
+        parser.error("--contrastive-queue-size cannot be negative")
+    if args.learning_rate <= 0 or not 0 <= args.min_learning_rate < args.learning_rate:
         parser.error("invalid learning-rate settings")
     if args.weight_decay < 0 or args.max_grad_norm <= 0:
         parser.error("invalid weight decay or gradient norm")
@@ -116,6 +102,30 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+class TeacherNegativeQueue:
+    """Detached teacher embeddings from previous microbatches."""
+
+    def __init__(self, capacity: int, device: torch.device):
+        self.capacity = int(capacity)
+        self.device = device
+        self.values = torch.empty((0, 0), device=device)
+
+    def bank(self):
+        return self.values if self.values.numel() else None
+
+    @torch.no_grad()
+    def enqueue(self, embeddings: torch.Tensor):
+        if self.capacity == 0:
+            return
+        values = torch.nn.functional.normalize(
+            embeddings.detach().to(self.device, dtype=torch.float32), dim=-1
+        )
+        if not self.values.numel():
+            self.values = values[-self.capacity:].clone()
+        else:
+            self.values = torch.cat((self.values, values), dim=0)[-self.capacity:]
+
+
 def build_model(config, args):
     return SemanticEmbeddingMerger(
         embed_dim=config.embed_dim,
@@ -128,21 +138,21 @@ def build_model(config, args):
     )
 
 
+def load_teacher(path: Path, *, tokenizer_sha256: str, device: torch.device):
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    if checkpoint.get("stage") != "sem_contextual_teacher_v1":
+        raise RuntimeError("teacher checkpoint is not a SEM contextual teacher")
+    if checkpoint.get("tokenizer_checkpoint_sha256") != tokenizer_sha256:
+        raise RuntimeError("teacher was trained with a different Fourier tokenizer checkpoint")
+    teacher = ContextualTeacher.from_checkpoint(checkpoint).to(device).eval()
+    teacher.requires_grad_(False)
+    return teacher, checkpoint
+
+
 def forward_batch(
-    tokenizer,
-    teacher,
-    merger,
-    left_ids,
-    right_ids,
-    target_ids,
-    *,
-    pad_token_id,
-    device,
-    amp_enabled,
-    temperature,
-    contrastive_weight,
-    coverage_weight,
-    commitment_weight,
+    tokenizer, teacher, merger, left_ids, right_ids, target_ids, *,
+    pad_token_id, device, amp_enabled, temperature,
+    contrastive_weight, coverage_weight, commitment_weight, negative_bank=None,
 ):
     left_ids = left_ids.to(device, non_blocking=True)
     right_ids = right_ids.to(device, non_blocking=True)
@@ -155,14 +165,11 @@ def forward_batch(
         _, left_latents = tokenizer.encode_latents(left_ids, left_mask)
         _, right_latents = tokenizer.encode_latents(right_ids, right_mask)
         with autocast_context(device, amp_enabled):
-            teacher_tokens = teacher(target_ids, ~target_mask)
+            teacher_tokens = teacher.encode(target_ids, target_mask)
 
     with autocast_context(device, amp_enabled):
         output = merger(
-            left_latents.float(),
-            right_latents.float(),
-            left_mask,
-            right_mask,
+            left_latents.float(), right_latents.float(), left_mask, right_mask
         )
         quantized, _, commitment = tokenizer.quantize_latents(
             output.memory, output.valid_mask
@@ -173,10 +180,8 @@ def forward_batch(
             pooled=merger.pool_memory(quantized, output.valid_mask),
         )
         components = semantic_distillation_loss(
-            quantized_output,
-            teacher_tokens,
-            target_mask,
-            temperature=temperature,
+            quantized_output, teacher_tokens, target_mask,
+            temperature=temperature, negative_bank=negative_bank,
         )
         loss = (
             components["cosine_loss"]
@@ -189,22 +194,22 @@ def forward_batch(
             (left_latents.float(), right_latents.float()), dim=1
         )
         combined_mask = torch.cat((left_mask, right_mask), dim=1)
-        input_pooled = F.normalize(
-            masked_mean_pool(combined_inputs, combined_mask).float(), dim=-1
+        input_weights = combined_mask.unsqueeze(-1).to(combined_inputs.dtype)
+        input_pooled = (
+            (combined_inputs * input_weights).sum(dim=1)
+            / combined_mask.sum(dim=1, keepdim=True).clamp_min(1)
         )
-        teacher_pooled = components["teacher_pooled"]
+        input_pooled = torch.nn.functional.normalize(input_pooled, dim=-1)
         baseline_cosine = (
-            input_pooled * teacher_pooled
+            input_pooled * components["teacher_pooled"]
         ).sum(dim=-1).mean()
 
     return {
         "loss": loss,
-        "cosine_loss": components["cosine_loss"].detach(),
-        "contrastive_loss": components["contrastive_loss"].detach(),
-        "coverage_loss": components["coverage_loss"].detach(),
         "semantic_cosine": components["semantic_cosine"],
         "coverage_similarity": components["coverage_similarity"],
-        "retrieval_accuracy": components["retrieval_accuracy"],
+        "student_pooled": components["student_pooled"].detach(),
+        "teacher_pooled": components["teacher_pooled"],
         "input_mean_cosine": baseline_cosine.detach(),
         "commitment_loss": commitment.detach(),
     }
@@ -212,15 +217,8 @@ def forward_batch(
 
 @torch.no_grad()
 def evaluate(
-    tokenizer,
-    teacher,
-    merger,
-    loader,
-    *,
-    device,
-    pad_token_id,
-    amp_enabled,
-    args,
+    tokenizer, teacher, merger, loader, *,
+    device, pad_token_id, amp_enabled, args,
 ):
     merger.eval()
     teacher.eval()
@@ -228,69 +226,73 @@ def evaluate(
         "loss": 0.0,
         "semantic_cosine": 0.0,
         "coverage_similarity": 0.0,
-        "retrieval_accuracy": 0.0,
         "input_mean_cosine": 0.0,
         "commitment_loss": 0.0,
     }
+    student_vectors = []
+    teacher_vectors = []
     count = 0
     for batch_index, (left_ids, right_ids, target_ids) in enumerate(loader):
         if args.eval_batches and batch_index >= args.eval_batches:
             break
         result = forward_batch(
-            tokenizer,
-            teacher,
-            merger,
-            left_ids,
-            right_ids,
-            target_ids,
-            pad_token_id=pad_token_id,
-            device=device,
-            amp_enabled=amp_enabled,
+            tokenizer, teacher, merger, left_ids, right_ids, target_ids,
+            pad_token_id=pad_token_id, device=device, amp_enabled=amp_enabled,
             temperature=args.temperature,
             contrastive_weight=args.contrastive_weight,
             coverage_weight=args.coverage_weight,
             commitment_weight=args.commitment_weight,
+            negative_bank=None,
         )
+        batch_size = result["student_pooled"].shape[0]
         for key in totals:
-            totals[key] += float(result[key].item())
-        count += 1
+            totals[key] += float(result[key].item()) * batch_size
+        student_vectors.append(result["student_pooled"].float().cpu())
+        teacher_vectors.append(result["teacher_pooled"].float().cpu())
+        count += batch_size
+
     if count == 0:
         raise RuntimeError("validation split contains no eligible paired examples")
-    return {f"val_{key}": value / count for key, value in totals.items()} | {
-        "validation_batches": count
+
+    student = torch.nn.functional.normalize(torch.cat(student_vectors), dim=-1)
+    target = torch.nn.functional.normalize(torch.cat(teacher_vectors), dim=-1)
+    similarities = student @ target.T
+    max_k = min(10, count)
+    top_indices = similarities.topk(max_k, dim=1).indices
+    labels = torch.arange(count).unsqueeze(1)
+    hits = top_indices.eq(labels)
+    recalls = {
+        f"val_retrieval_recall@{k}": float(
+            hits[:, :min(k, max_k)].any(dim=1).float().mean()
+        )
+        for k in (1, 5, 10)
+    }
+    return {
+        **{f"val_{key}": value / count for key, value in totals.items()},
+        **recalls,
+        "val_retrieval_accuracy": recalls["val_retrieval_recall@1"],
+        "validation_pairs": count,
     }
 
 
 def save_checkpoint(
-    path,
-    merger,
-    *,
-    step,
-    best_loss,
-    model_config,
-    tokenizer_checkpoint,
-    tokenizer_sha256,
-    data_metadata,
-    args,
+    path, merger, *, step, best_loss, model_config,
+    tokenizer_sha256, teacher_sha256, teacher_checkpoint,
+    data_metadata, args,
 ):
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "stage": "semantic_embedding_merger_v1",
-        "architecture_version": 1,
+        "stage": "semantic_embedding_merger_v2",
+        "architecture_version": 2,
         "model": {
-            key: value.detach().cpu()
-            for key, value in merger.state_dict().items()
+            key: value.detach().cpu() for key, value in merger.state_dict().items()
         },
         "model_config": model_config,
         "global_step": int(step),
         "best_validation_loss": float(best_loss),
-        "tokenizer_checkpoint": str(tokenizer_checkpoint),
         "tokenizer_checkpoint_sha256": tokenizer_sha256,
-        "teacher": {
-            "type": "frozen_cdml_encoder_extended_context",
-            "context_length": 2 * int(model_config["slots"]),
-            "position_interpolation": "linear",
-        },
+        "teacher_checkpoint_sha256": teacher_sha256,
+        "teacher_checkpoint": str(teacher_checkpoint),
         "data_metadata": data_metadata,
         "training_args": {
             key: str(value) if isinstance(value, Path) else value
@@ -325,61 +327,51 @@ def main(argv=None):
     tokenizer, tokenizer_config = load_frozen_tokenizer(
         args, data_metadata, device
     )
-    tokenizer_checkpoint = torch.load(
-        args.tokenizer_checkpoint, map_location="cpu", weights_only=True
-    )
-    teacher = build_long_context_teacher(
-        tokenizer_config,
-        tokenizer_checkpoint["model"],
-        target_length=2 * tokenizer_config.context_length,
-    ).to(device).eval()
-    if tokenizer_config.encoder_layers == 0:
-        print(
-            "[SEM] WARNING: tokenizer encoder has zero Transformer layers; "
-            "the extended-context teacher is non-contextual. Treat this run "
-            "as a weak teacher baseline, not a semantic-quality result."
-        )
-
     tokenizer_sha256 = sha256_file(args.tokenizer_checkpoint)
-    context_length = tokenizer_config.context_length
-    pad_id = tokenizer_config.pad_token_id
-    collate = lambda rows: collate_sentence_pairs(
-        rows, pad_token_id=pad_id, context_length=context_length
+    teacher_sha256 = sha256_file(args.teacher_checkpoint)
+    teacher, teacher_payload = load_teacher(
+        args.teacher_checkpoint, tokenizer_sha256=tokenizer_sha256, device=device
     )
+    if teacher.config.context_length != 2 * tokenizer_config.context_length:
+        raise RuntimeError("teacher context length must equal twice tokenizer context")
+    if teacher.config.embed_dim != tokenizer_config.embed_dim:
+        raise RuntimeError("teacher and tokenizer embedding dimensions differ")
+
     train_data = PackedSentenceChunkPairDataset(
-        args.data_dir, "train", context_length=context_length
+        args.data_dir, "train", context_length=tokenizer_config.context_length
     )
     validation_data = PackedSentenceChunkPairDataset(
-        args.data_dir, "validation", context_length=context_length
+        args.data_dir, "validation", context_length=tokenizer_config.context_length
+    )
+    collate = lambda rows: collate_sentence_pairs(
+        rows, pad_token_id=tokenizer_config.pad_token_id,
+        context_length=tokenizer_config.context_length,
     )
     train_loader = DataLoader(
-        train_data,
-        batch_size=args.batch_size,
-        shuffle=True,
-        drop_last=False,
-        num_workers=args.num_workers,
-        pin_memory=device.type == "cuda",
+        train_data, batch_size=args.batch_size, shuffle=True, drop_last=False,
+        num_workers=args.num_workers, pin_memory=device.type == "cuda",
         collate_fn=collate,
     )
     validation_loader = DataLoader(
-        validation_data,
-        batch_size=args.batch_size,
-        shuffle=False,
-        drop_last=False,
-        num_workers=args.num_workers,
-        pin_memory=device.type == "cuda",
+        validation_data, batch_size=args.batch_size, shuffle=False, drop_last=False,
+        num_workers=args.num_workers, pin_memory=device.type == "cuda",
         collate_fn=collate,
     )
     print(
-        f"[SEM] train_pairs={len(train_data):,} "
+        f"[SEM v2] train_pairs={len(train_data):,} "
         f"validation_pairs={len(validation_data):,} "
-        f"input={context_length}+{context_length} "
-        f"output={context_length} dim={tokenizer_config.embed_dim}"
+        f"input={tokenizer_config.context_length}+{tokenizer_config.context_length} "
+        f"output={tokenizer_config.context_length} dim={tokenizer_config.embed_dim}"
+    )
+    print(
+        f"[SEM v2] contextual teacher: layers={teacher.config.num_layers} "
+        f"context={teacher.config.context_length} "
+        f"trained_step={teacher_payload.get('global_step')}"
     )
 
     model_config = {
         "embed_dim": tokenizer_config.embed_dim,
-        "slots": context_length,
+        "slots": tokenizer_config.context_length,
         "input_layers": args.input_layers,
         "perceiver_layers": args.perceiver_layers,
         "num_heads": args.num_heads,
@@ -389,22 +381,22 @@ def main(argv=None):
     merger = build_model(tokenizer_config, args).to(device)
 
     if args.eval_only:
-        checkpoint = torch.load(
-            args.checkpoint, map_location="cpu", weights_only=True
-        )
-        if checkpoint.get("stage") != "semantic_embedding_merger_v1":
-            raise RuntimeError("checkpoint is not a SEM checkpoint")
+        checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+        if checkpoint.get("stage") != "semantic_embedding_merger_v2":
+            raise RuntimeError("checkpoint is not a SEM v2 checkpoint")
         if checkpoint.get("tokenizer_checkpoint_sha256") != tokenizer_sha256:
-            raise RuntimeError("checkpoint uses a different tokenizer checkpoint")
+            raise RuntimeError("SEM checkpoint uses a different tokenizer checkpoint")
+        if checkpoint.get("teacher_checkpoint_sha256") != teacher_sha256:
+            raise RuntimeError("SEM checkpoint uses a different teacher checkpoint")
         merger = SemanticEmbeddingMerger(**checkpoint["model_config"]).to(device)
         merger.load_state_dict(checkpoint["model"], strict=True)
         metrics = evaluate(
             tokenizer, teacher, merger, validation_loader,
-            device=device, pad_token_id=pad_id,
+            device=device, pad_token_id=tokenizer_config.pad_token_id,
             amp_enabled=amp_enabled, args=args,
         )
         print(json.dumps({
-            "event": "sem_evaluation",
+            "event": "sem_v2_evaluation",
             "checkpoint": str(args.checkpoint),
             "device": str(device),
             "amp_bf16": amp_enabled,
@@ -416,14 +408,10 @@ def main(argv=None):
     if any(args.run_dir.iterdir()):
         raise SystemExit(f"run directory is not empty: {args.run_dir}")
     run_config = {
-        "stage": "semantic_embedding_merger_v1",
+        "stage": "semantic_embedding_merger_v2",
         "model": model_config,
-        "teacher": {
-            "type": "frozen_cdml_encoder_extended_context",
-            "context_length": 2 * context_length,
-            "position_interpolation": "linear",
-            "encoder_layers": tokenizer_config.encoder_layers,
-        },
+        "teacher_checkpoint": str(args.teacher_checkpoint),
+        "teacher_checkpoint_sha256": teacher_sha256,
         "tokenizer_checkpoint": str(args.tokenizer_checkpoint),
         "tokenizer_checkpoint_sha256": tokenizer_sha256,
         "data_metadata": data_metadata,
@@ -438,32 +426,27 @@ def main(argv=None):
     )
 
     optimizer = torch.optim.AdamW(
-        merger.parameters(),
-        lr=args.learning_rate,
-        weight_decay=args.weight_decay,
+        merger.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay
     )
 
-    def lr_lambda(step: int) -> float:
+    def lr_lambda(step):
         if args.warmup_steps and step < args.warmup_steps:
             return float(step + 1) / float(args.warmup_steps)
-        progress = (step - args.warmup_steps) / max(
-            args.steps - args.warmup_steps, 1
-        )
+        progress = (step - args.warmup_steps) / max(args.steps - args.warmup_steps, 1)
         progress = min(max(progress, 0.0), 1.0)
-        min_ratio = args.min_learning_rate / args.learning_rate
-        return min_ratio + (1.0 - min_ratio) * 0.5 * (
-            1.0 + math.cos(math.pi * progress)
-        )
+        ratio = args.min_learning_rate / args.learning_rate
+        return ratio + (1.0 - ratio) * 0.5 * (1.0 + math.cos(math.pi * progress))
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
-    metrics_path = args.run_dir / "metrics.jsonl"
+    queue = TeacherNegativeQueue(args.contrastive_queue_size, device)
     train_iter = iter(train_loader)
+    metrics_path = args.run_dir / "metrics.jsonl"
     best_loss = float("inf")
     merger.train()
 
     for step in range(1, args.steps + 1):
         optimizer.zero_grad(set_to_none=True)
-        accumulated_loss = 0.0
+        loss_sum = 0.0
         for _ in range(args.grad_accum_steps):
             try:
                 left_ids, right_ids, target_ids = next(train_iter)
@@ -471,48 +454,40 @@ def main(argv=None):
                 train_iter = iter(train_loader)
                 left_ids, right_ids, target_ids = next(train_iter)
             result = forward_batch(
-                tokenizer,
-                teacher,
-                merger,
-                left_ids,
-                right_ids,
-                target_ids,
-                pad_token_id=pad_id,
-                device=device,
-                amp_enabled=amp_enabled,
+                tokenizer, teacher, merger, left_ids, right_ids, target_ids,
+                pad_token_id=tokenizer_config.pad_token_id,
+                device=device, amp_enabled=amp_enabled,
                 temperature=args.temperature,
                 contrastive_weight=args.contrastive_weight,
                 coverage_weight=args.coverage_weight,
                 commitment_weight=args.commitment_weight,
+                negative_bank=queue.bank(),
             )
             (result["loss"] / args.grad_accum_steps).backward()
-            accumulated_loss += float(result["loss"].detach().item())
+            queue.enqueue(result["teacher_pooled"])
+            loss_sum += float(result["loss"].detach().item())
 
-        grad_norm = nn.utils.clip_grad_norm_(
+        grad_norm = torch.nn.utils.clip_grad_norm_(
             merger.parameters(), args.max_grad_norm
         )
         optimizer.step()
         scheduler.step()
 
         if step == 1 or step % 25 == 0:
+            queue_size = queue.values.shape[0] if queue.values.numel() else 0
             print(
-                f"[SEM] step={step} "
-                f"loss={accumulated_loss / args.grad_accum_steps:.6f} "
-                f"grad_norm={float(grad_norm):.4f} "
+                f"[SEM v2] step={step} loss={loss_sum / args.grad_accum_steps:.6f} "
+                f"queue={queue_size} grad_norm={float(grad_norm):.3f} "
                 f"lr={scheduler.get_last_lr()[0]:.3e}"
             )
 
         if step % args.eval_steps == 0 or step == args.steps:
             metrics = evaluate(
                 tokenizer, teacher, merger, validation_loader,
-                device=device, pad_token_id=pad_id,
+                device=device, pad_token_id=tokenizer_config.pad_token_id,
                 amp_enabled=amp_enabled, args=args,
             )
-            record = {
-                "event": "validation",
-                "global_step": step,
-                "metrics": metrics,
-            }
+            record = {"event": "validation", "global_step": step, "metrics": metrics}
             with metrics_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
             print(json.dumps(record, ensure_ascii=False))
@@ -520,30 +495,24 @@ def main(argv=None):
             if validation_loss < best_loss:
                 best_loss = validation_loss
                 save_checkpoint(
-                    args.run_dir / "checkpoints" / "best.pt",
-                    merger,
-                    step=step,
-                    best_loss=best_loss,
-                    model_config=model_config,
-                    tokenizer_checkpoint=args.tokenizer_checkpoint,
+                    args.run_dir / "checkpoints" / "best.pt", merger,
+                    step=step, best_loss=best_loss, model_config=model_config,
                     tokenizer_sha256=tokenizer_sha256,
-                    data_metadata=data_metadata,
-                    args=args,
+                    teacher_sha256=teacher_sha256,
+                    teacher_checkpoint=args.teacher_checkpoint,
+                    data_metadata=data_metadata, args=args,
                 )
             save_checkpoint(
-                args.run_dir / "checkpoints" / "latest.pt",
-                merger,
-                step=step,
-                best_loss=best_loss,
-                model_config=model_config,
-                tokenizer_checkpoint=args.tokenizer_checkpoint,
+                args.run_dir / "checkpoints" / "latest.pt", merger,
+                step=step, best_loss=best_loss, model_config=model_config,
                 tokenizer_sha256=tokenizer_sha256,
-                data_metadata=data_metadata,
-                args=args,
+                teacher_sha256=teacher_sha256,
+                teacher_checkpoint=args.teacher_checkpoint,
+                data_metadata=data_metadata, args=args,
             )
             merger.train()
 
-    print(f"completed SEM training: {args.run_dir}")
+    print(f"completed SEM v2 training: {args.run_dir}")
     return 0
 
 
