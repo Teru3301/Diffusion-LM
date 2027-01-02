@@ -40,6 +40,8 @@ def parse_args(argv=None):
     parser.add_argument("--data-dir", type=Path, default=Path("data/merge-sentences-128"))
     parser.add_argument("--run-dir", type=Path, default=Path("runs/sem-128-contextual-teacher"))
     parser.add_argument("--checkpoint", type=Path, default=None)
+    parser.add_argument("--compare-checkpoint", type=Path, action="append", default=[])
+    parser.add_argument("--save-selected-checkpoint", type=Path, default=None)
     parser.add_argument("--eval-only", action="store_true")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--amp", choices=("none", "bf16"), default="bf16")
@@ -88,8 +90,10 @@ def parse_args(argv=None):
         parser.error("invalid temperature or dropout")
     if args.eval_only and args.checkpoint is None:
         parser.error("--eval-only requires --checkpoint")
-    if not args.eval_only and args.checkpoint is not None:
-        parser.error("--checkpoint is only used with --eval-only")
+    if not args.eval_only and (args.checkpoint is not None or args.compare_checkpoint or args.save_selected_checkpoint):
+        parser.error("checkpoint comparison options require --eval-only")
+    if args.save_selected_checkpoint is not None and not args.compare_checkpoint:
+        parser.error("--save-selected-checkpoint requires at least one --compare-checkpoint")
     return args
 
 
@@ -331,6 +335,95 @@ def compute_retrieval_metrics(
     return metrics
 
 
+# All selection values are computed on the complete validation split. The first
+# eight metrics describe semantic/retrieval quality; the remaining three
+# describe global contrastive alignment and Fourier-codebook compatibility.
+_PREVIEW_SELECTION_METRICS = (
+    "val_semantic_cosine",
+    "val_coverage_similarity",
+    "val_retrieval_recall@1",
+    "val_retrieval_recall@5",
+    "val_retrieval_recall@10",
+    "val_article_retrieval_recall@1",
+    "val_article_retrieval_recall@5",
+    "val_article_retrieval_recall@10",
+)
+_FULL_SELECTION_METRICS = (
+    *((key, True) for key in _PREVIEW_SELECTION_METRICS),
+    ("val_global_contrastive_loss", False),
+    ("val_article_contrastive_loss", False),
+    ("val_commitment_loss", False),
+)
+
+
+def preview_selection_score(metrics: dict[str, float]) -> float:
+    """Unit-balanced proxy for retaining promising intermediate checkpoints."""
+    values = [float(metrics[key]) for key in _PREVIEW_SELECTION_METRICS]
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("preview selection metrics must be finite")
+    return sum(values) / len(values)
+
+
+def score_full_validation_candidates(
+    candidates: list[dict],
+) -> list[dict]:
+    """Rank checkpoints by pairwise wins across full-validation metrics.
+
+    This avoids mixing cosine, recall, contrastive loss, and PQ commitment
+    values with arbitrary scalar weights. Every full-validation metric gets
+    one vote; ties get half a vote. Commitment remains in the score, but can
+    no longer dominate several downstream quality metrics by its scale.
+    """
+    if not candidates:
+        raise ValueError("at least one checkpoint candidate is required")
+
+    scored = []
+    for index, candidate in enumerate(candidates):
+        metrics = candidate["metrics"]
+        for key, _ in _FULL_SELECTION_METRICS:
+            value = float(metrics[key])
+            if not math.isfinite(value):
+                raise ValueError(f"checkpoint metric {key} must be finite")
+
+        wins = 0.0
+        comparisons = 0
+        for other_index, other in enumerate(candidates):
+            if other_index == index:
+                continue
+            other_metrics = other["metrics"]
+            for key, maximize in _FULL_SELECTION_METRICS:
+                value = float(metrics[key])
+                other_value = float(other_metrics[key])
+                delta = value - other_value
+                if abs(delta) <= 1e-12:
+                    wins += 0.5
+                elif (delta > 0) == maximize:
+                    wins += 1.0
+                comparisons += 1
+
+        score = wins / comparisons if comparisons else 1.0
+        scored.append({**candidate, "selection_score": score})
+    return scored
+
+
+def choose_full_validation_candidate(candidates: list[dict]) -> tuple[dict, list[dict]]:
+    """Choose the top-ranked full-validation candidate with deterministic ties."""
+    scored = score_full_validation_candidates(candidates)
+    selected = max(
+        scored,
+        key=lambda row: (
+            row["selection_score"],
+            float(row["metrics"]["val_semantic_cosine"]),
+            float(row["metrics"]["val_retrieval_recall@1"]),
+            float(row["metrics"]["val_article_retrieval_recall@1"]),
+            -float(row["metrics"]["val_commitment_loss"]),
+            int(row["global_step"]),
+        ),
+    )
+    return selected, scored
+
+
+
 @torch.no_grad()
 def evaluate(
     tokenizer, teacher, merger, loader, *,
@@ -510,6 +603,83 @@ def main(argv=None):
     merger = build_model(tokenizer_config, args).to(device)
 
     if args.eval_only:
+        checkpoint_paths = [args.checkpoint, *args.compare_checkpoint]
+        unique_paths = []
+        seen_paths = set()
+        for path in checkpoint_paths:
+            key = str(path.expanduser())
+            if key not in seen_paths:
+                unique_paths.append(path)
+                seen_paths.add(key)
+
+        if len(unique_paths) > 1:
+            # Candidate comparison must always use the full validation split,
+            # even if --eval-batches was supplied for ordinary quick checks.
+            selection_args = argparse.Namespace(**vars(args))
+            selection_args.eval_batches = 0
+            candidates = []
+            for checkpoint_path in unique_paths:
+                checkpoint = torch.load(
+                    checkpoint_path, map_location="cpu", weights_only=True
+                )
+                if checkpoint.get("stage") != "semantic_embedding_merger_v2":
+                    raise RuntimeError(
+                        f"{checkpoint_path} is not a SEM v2 checkpoint"
+                    )
+                if checkpoint.get("tokenizer_checkpoint_sha256") != tokenizer_sha256:
+                    raise RuntimeError(
+                        f"{checkpoint_path} uses a different tokenizer checkpoint"
+                    )
+                if checkpoint.get("teacher_checkpoint_sha256") != teacher_sha256:
+                    raise RuntimeError(
+                        f"{checkpoint_path} uses a different teacher checkpoint"
+                    )
+                candidate_merger = SemanticEmbeddingMerger(
+                    **checkpoint["model_config"]
+                ).to(device)
+                candidate_merger.load_state_dict(checkpoint["model"], strict=True)
+                candidate_metrics = evaluate(
+                    tokenizer, teacher, candidate_merger, validation_loader,
+                    device=device, pad_token_id=tokenizer_config.pad_token_id,
+                    amp_enabled=amp_enabled, args=selection_args,
+                )
+                candidates.append({
+                    "checkpoint": str(checkpoint_path),
+                    "global_step": int(checkpoint["global_step"]),
+                    "metrics": candidate_metrics,
+                })
+
+            selected, scored_candidates = choose_full_validation_candidate(candidates)
+            saved_path = None
+            if args.save_selected_checkpoint is not None:
+                saved_path = args.save_selected_checkpoint
+                if saved_path.exists():
+                    raise FileExistsError(
+                        f"refusing to overwrite selected checkpoint: {saved_path}"
+                    )
+                saved_path.parent.mkdir(parents=True, exist_ok=True)
+                selected_payload = torch.load(
+                    selected["checkpoint"], map_location="cpu", weights_only=True
+                )
+                selected_payload["checkpoint_selection_score"] = float(
+                    selected["selection_score"]
+                )
+                selected_payload["full_validation_metrics"] = selected["metrics"]
+                temporary = saved_path.with_suffix(saved_path.suffix + ".tmp")
+                torch.save(selected_payload, temporary)
+                temporary.replace(saved_path)
+
+            print(json.dumps({
+                "event": "sem_v2_checkpoint_comparison",
+                "selection_policy": "pairwise rank aggregation over 11 full-validation metrics",
+                "selected_checkpoint": selected["checkpoint"],
+                "selected_step": selected["global_step"],
+                "selection_score": selected["selection_score"],
+                "saved_selected_checkpoint": str(saved_path) if saved_path else None,
+                "candidates": scored_candidates,
+            }, ensure_ascii=False, indent=2))
+            return 0
+
         checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
         if checkpoint.get("stage") != "semantic_embedding_merger_v2":
             raise RuntimeError("checkpoint is not a SEM v2 checkpoint")
@@ -571,6 +741,7 @@ def main(argv=None):
     train_iter = iter(train_loader)
     metrics_path = args.run_dir / "metrics.jsonl"
     preview_best_loss = float("inf")
+    preview_candidates = []
     merger.train()
 
     for step in range(1, args.steps + 1):
@@ -619,15 +790,40 @@ def main(argv=None):
                 device=device, pad_token_id=tokenizer_config.pad_token_id,
                 amp_enabled=amp_enabled, args=args,
             )
-            record = {"event": "validation", "global_step": step, "metrics": metrics}
+            validation_loss = float(metrics["val_loss"])
+            preview_best_loss = min(preview_best_loss, validation_loss)
+            preview_score = preview_selection_score(metrics)
+            record = {
+                "event": "validation",
+                "global_step": step,
+                "preview_selection_score": preview_score,
+                "metrics": metrics,
+            }
             with metrics_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
             print(json.dumps(record, ensure_ascii=False))
-            validation_loss = float(metrics["val_loss"])
-            if validation_loss < preview_best_loss:
-                preview_best_loss = validation_loss
+
+            candidate_path = (
+                args.run_dir / "checkpoints" / f"selection_candidate_{step:06d}.pt"
+            )
+            preview_candidates.append({
+                "preview_score": preview_score,
+                "global_step": step,
+                "path": candidate_path,
+            })
+            preview_candidates.sort(
+                key=lambda row: (row["preview_score"], row["global_step"]),
+                reverse=True,
+            )
+            retained_candidates = preview_candidates[:3]
+            retained_paths = {row["path"] for row in retained_candidates}
+            for discarded in preview_candidates[3:]:
+                if discarded["path"].exists():
+                    discarded["path"].unlink()
+            preview_candidates = retained_candidates
+            if candidate_path in retained_paths:
                 save_checkpoint(
-                    args.run_dir / "checkpoints" / "selection_candidate.pt", merger,
+                    candidate_path, merger,
                     step=step, best_loss=preview_best_loss, model_config=model_config,
                     tokenizer_sha256=tokenizer_sha256,
                     teacher_sha256=teacher_sha256,
@@ -644,17 +840,22 @@ def main(argv=None):
             )
             merger.train()
 
-    # Re-score the best short-validation candidate and final checkpoint on the
-    # complete validation set. Only this full pass is allowed to write best.pt.
+    # Re-score the top three preview candidates and the final checkpoint on
+    # the complete validation set. The preview subset only narrows the shortlist;
+    # final selection uses a unit-balanced rank aggregation over full metrics.
     selection_args = argparse.Namespace(**vars(args))
     selection_args.eval_batches = 0
     candidate_paths = [
-        args.run_dir / "checkpoints" / "selection_candidate.pt",
-        args.run_dir / "checkpoints" / "latest.pt",
-    ]
+        row["path"] for row in preview_candidates
+    ] + [args.run_dir / "checkpoints" / "latest.pt"]
     full_results = []
+    seen_steps = set()
     for candidate_path in candidate_paths:
         checkpoint = torch.load(candidate_path, map_location="cpu", weights_only=True)
+        candidate_step = int(checkpoint["global_step"])
+        if candidate_step in seen_steps:
+            continue
+        seen_steps.add(candidate_step)
         merger.load_state_dict(checkpoint["model"], strict=True)
         full_metrics = evaluate(
             tokenizer, teacher, merger, validation_loader,
@@ -663,10 +864,10 @@ def main(argv=None):
         )
         full_results.append({
             "checkpoint": str(candidate_path),
-            "global_step": int(checkpoint["global_step"]),
+            "global_step": candidate_step,
             "metrics": full_metrics,
         })
-    selected = min(full_results, key=lambda row: row["metrics"]["val_loss"])
+    selected, scored_full_results = choose_full_validation_candidate(full_results)
     selected_checkpoint = torch.load(
         selected["checkpoint"], map_location="cpu", weights_only=True
     )
@@ -683,9 +884,11 @@ def main(argv=None):
     )
     selection_record = {
         "event": "full_validation_checkpoint_selection",
+        "selection_policy": "pairwise rank aggregation over 11 full-validation metrics",
         "selected_checkpoint": "best.pt",
         "selected_step": selected["global_step"],
-        "candidates": full_results,
+        "selected_selection_score": selected["selection_score"],
+        "candidates": scored_full_results,
     }
     with metrics_path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(selection_record, ensure_ascii=False) + "\n")
