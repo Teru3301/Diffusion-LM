@@ -1,6 +1,7 @@
 import torch
+from pathlib import Path
 
-from scripts.train_merge_srm import make_contiguous_pairs
+from scripts.train_merge_srm import make_contiguous_pairs, parse_args
 
 
 def test_stage_a_pair_generator_splits_into_adjacent_nonempty_prefix_and_suffix():
@@ -43,3 +44,9 @@ def test_stage_a_random_boundary_never_adds_overlap_or_gap():
         assert torch.equal(torch.cat((first, second)), source)
         assert first.numel() >= 2
         assert second.numel() >= 2
+
+
+
+def test_stage_a_v2_defaults_to_a_separate_run_directory():
+    args = parse_args(["--tokenizer-checkpoint", "unused-tokenizer.pt"])
+    assert args.run_dir == Path("runs/merge-srm-stage-a-v2")

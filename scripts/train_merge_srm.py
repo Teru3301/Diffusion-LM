@@ -31,7 +31,7 @@ def parse_args(argv=None):
     parser.add_argument("--tokenizer-checkpoint", type=Path, required=True)
     parser.add_argument("--tokenizer-dir", type=Path, default=Path("data/ncm-wikipedia-ru-128"))
     parser.add_argument("--data-dir", type=Path, default=Path("data/merge-sentences-128"))
-    parser.add_argument("--run-dir", type=Path, default=Path("runs/merge-srm-stage-a"))
+    parser.add_argument("--run-dir", type=Path, default=Path("runs/merge-srm-stage-a-v2"))
     parser.add_argument("--checkpoint", type=Path, default=None, help="Merge checkpoint to load for evaluation")
     parser.add_argument("--eval-only", action="store_true")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
@@ -522,10 +522,55 @@ def main(argv=None):
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_scale)
     iterator = iter(train_loader)
     pair_generator = torch.Generator().manual_seed(args.seed + 1009)
-    best_ce = math.inf
     metrics_path = args.run_dir / "metrics.jsonl"
-    merge.train()
     tokenizer.eval()
+
+    # Evaluate and checkpoint the exact copy-preserving initialization before
+    # any optimizer update. This is the explicit Stage-A concatenation control
+    # and guarantees that training cannot erase the best identity baseline.
+    initial_metrics = evaluate(
+        tokenizer, merge, validation_loader, device=device,
+        pad_token_id=pad_id, amp_enabled=amp_enabled,
+        latent_weight=args.latent_weight, max_batches=args.eval_batches,
+    )
+    best_ce = float(initial_metrics["val_ce"])
+    initial_record = {
+        "event": "validation",
+        "global_step": 0,
+        "checkpoint_kind": "identity_initialization",
+        **initial_metrics,
+    }
+    metrics_path.write_text(
+        json.dumps(initial_record, ensure_ascii=False) + "\\n",
+        encoding="utf-8",
+    )
+    save_checkpoint(
+        args.run_dir / "checkpoints" / "initial.pt", merge,
+        step=0, best_ce=best_ce, args=args,
+        tokenizer_checkpoint_sha256=tokenizer_checkpoint_sha256,
+        model_config=model_config,
+    )
+    save_checkpoint(
+        args.run_dir / "checkpoints" / "best.pt", merge,
+        step=0, best_ce=best_ce, args=args,
+        tokenizer_checkpoint_sha256=tokenizer_checkpoint_sha256,
+        model_config=model_config,
+    )
+    save_checkpoint(
+        args.run_dir / "checkpoints" / "latest.pt", merge,
+        step=0, best_ce=best_ce, args=args,
+        tokenizer_checkpoint_sha256=tokenizer_checkpoint_sha256,
+        model_config=model_config,
+    )
+    print(
+        f"[Merge/A val] step=0 CE={initial_metrics['val_ce']:.6f} "
+        f"token_acc={initial_metrics['val_token_accuracy']:.3%} "
+        f"exact={initial_metrics['val_exact_sequence_accuracy']:.3%} "
+        f"concat_ce={initial_metrics['concat_baseline_ce']:.6f} "
+        f"concat_acc={initial_metrics['concat_baseline_token_accuracy']:.3%} "
+        f"full_ce={initial_metrics['full_context_baseline_ce']:.6f}"
+    )
+    merge.train()
 
     for step in range(1, args.steps + 1):
         optimizer.zero_grad(set_to_none=True)
